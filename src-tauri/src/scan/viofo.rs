@@ -109,6 +109,14 @@ pub(crate) fn is_read_only_path(path: &std::path::Path) -> bool {
     })
 }
 
+/// True for parking clips (`P` before the channel letter), protected or not.
+pub(crate) fn is_parking_path(path: &std::path::Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .and_then(parse)
+        .is_some_and(|parsed| parsed.event_mode == EventMode::Parking)
+}
+
 pub(crate) fn apply_path_context(mut parsed: ParsedName, path: &std::path::Path) -> ParsedName {
     if parsed.camera_kind == CameraKind::Viofo && is_read_only_path(path) {
         match parsed.event_mode {
@@ -135,6 +143,20 @@ fn strip_mp4_ext(filename: &str) -> Option<&str> {
 mod tests {
     use super::*;
     use chrono::NaiveDate;
+    use std::path::Path;
+
+    #[test]
+    fn accepts_all_parking_channels_and_counter_generations() {
+        for name in [
+            "2020_0101_000000_PF.MP4",
+            "2020_0101_000000_01PI.MP4",
+            "2020_0101_000000_02PR.MP4",
+        ] {
+            assert!(is_parking_path(Path::new(name)));
+        }
+        assert!(!is_parking_path(Path::new("2020_0101_000000_01F.MP4")));
+        assert!(!is_parking_path(Path::new("unrelated_PF.MP4")));
+    }
 
     #[test]
     fn parses_a229_pro_normal_triplet() {

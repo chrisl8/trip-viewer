@@ -183,6 +183,31 @@ fn merge_fuzzy_neighbors(segments: Vec<(Segment, EventMode)>) -> Vec<Segment> {
     out.into_iter().map(|(segment, _)| segment).collect()
 }
 
+/// Whether `next` starts a new trip instead of continuing `prev`'s, which
+/// ends at `prev_end`. Besides the time gap, a VIOFO camera entering or
+/// leaving parking mode ends the trip: it keeps recording after the drive, so
+/// the gap alone would attach parked footage to the drive. Other cameras are
+/// grouped by time only.
+pub(crate) fn starts_new_trip(
+    prev: &Segment,
+    prev_end: NaiveDateTime,
+    next: &Segment,
+    trip_gap_s: i64,
+) -> bool {
+    if (next.start_time - prev_end).num_seconds() > trip_gap_s {
+        return true;
+    }
+    let is_viofo = |s: &Segment| s.camera_kind == naming::CameraKind::Viofo;
+    is_viofo(prev) && is_viofo(next) && is_parking_segment(prev) != is_parking_segment(next)
+}
+
+fn is_parking_segment(segment: &Segment) -> bool {
+    segment
+        .channels
+        .first()
+        .is_some_and(|c| super::viofo::is_parking_path(Path::new(&c.file_path)))
+}
+
 fn merge_into_trips(segments: Vec<Segment>, trip_gap_s: i64) -> Vec<Trip> {
     let mut trips: Vec<Trip> = Vec::new();
     let mut current: Vec<Segment> = Vec::new();
@@ -203,15 +228,12 @@ fn merge_into_trips(segments: Vec<Segment>, trip_gap_s: i64) -> Vec<Trip> {
                 current_end = Some(seg_end);
             }
             Some(prev_end) => {
-                let gap = (seg_start - prev_end).num_seconds();
-                if gap <= trip_gap_s {
-                    current.push(seg);
-                    current_end = Some(seg_end);
-                } else {
+                let prev = current.last().expect("current_end implies a segment");
+                if starts_new_trip(prev, prev_end, &seg, trip_gap_s) {
                     trips.push(close_trip(std::mem::take(&mut current)));
-                    current.push(seg);
-                    current_end = Some(seg_end);
                 }
+                current.push(seg);
+                current_end = Some(seg_end);
             }
         }
     }
@@ -446,6 +468,64 @@ mod tests {
             find_sibling_file(&ro.join("2020_0101_120000_PF.MP4"), LABEL_REAR).unwrap(),
             Some(ro.join("2020_0101_120001_PR.MP4"))
         );
+    }
+
+    #[test]
+    fn viofo_parking_gets_its_own_trip() {
+        let names = [
+            "2020_0101_120000_001F.MP4",
+            "2020_0101_120300_002F.MP4",
+            "2020_0101_120600_003PF.MP4",
+            "2020_0101_120900_004PF.MP4",
+            "2020_0101_121200_005F.MP4",
+        ];
+        let output = group(
+            names
+                .map(|name| GroupingInput {
+                    // `input` uses Windows paths, which have no file name on Linux.
+                    path: Path::new("/source").join(name),
+                    parsed: naming::parse(name).unwrap(),
+                })
+                .to_vec(),
+            DEFAULT_TRIP_GAP_SECONDS,
+            Path::new("/source"),
+        );
+        let sizes: Vec<_> = output.trips.iter().map(|t| t.segments.len()).collect();
+        assert_eq!(sizes, [2, 2, 1]);
+
+        // The scanner regroups after probing real durations; same rule there.
+        let segments = output.trips.into_iter().flat_map(|t| t.segments).collect();
+        let trips = crate::scan::remerge_trips(segments, DEFAULT_TRIP_GAP_SECONDS);
+        let sizes: Vec<_> = trips.iter().map(|t| t.segments.len()).collect();
+        assert_eq!(sizes, [2, 2, 1]);
+    }
+
+    #[test]
+    fn protected_viofo_parking_stays_with_the_parking_trip() {
+        let mut protected = input("2020_0101_120300_002PF.MP4");
+        protected.path = PathBuf::from("/source/RO/2020_0101_120300_002PF.MP4");
+        let mut parking = input("2020_0101_120000_001PF.MP4");
+        parking.path = PathBuf::from("/source/DCIM/2020_0101_120000_001PF.MP4");
+        let output = group(
+            vec![parking, protected],
+            DEFAULT_TRIP_GAP_SECONDS,
+            Path::new("/source"),
+        );
+        assert_eq!(output.trips.len(), 1);
+        assert_eq!(output.trips[0].segments.len(), 2);
+    }
+
+    #[test]
+    fn wolf_box_parking_still_groups_by_time_only() {
+        let output = group(
+            vec![
+                input("2026_03_23_094634_00_F.MP4"),
+                input("2026_03_23_094934_02_F.MP4"),
+            ],
+            DEFAULT_TRIP_GAP_SECONDS,
+            Path::new("/source"),
+        );
+        assert_eq!(output.trips.len(), 1);
     }
 
     #[test]

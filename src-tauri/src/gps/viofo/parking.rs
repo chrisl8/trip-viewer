@@ -5,16 +5,6 @@
 //! GPS wall time into playback duration or silently trimming most fixes.
 
 use super::TimedGpsPoint;
-use std::path::Path;
-
-pub(crate) fn is_parking(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .and_then(crate::scan::viofo::parse)
-        // The validated parser encodes the explicit P suffix in its group key.
-        // This also works in the full fork without changing its camera enum.
-        .is_some_and(|name| name.group_key.ends_with("_P"))
-}
 
 /// Select an actual validated fix nearest the coordinate-wise median. This
 /// reduces isolated endpoint influence without inventing coordinates, a capture
@@ -71,19 +61,6 @@ mod tests {
                 fix_ok: true,
             },
         }
-    }
-
-    #[test]
-    fn accepts_all_parking_channels_and_counter_generations() {
-        for name in [
-            "2020_0101_000000_PF.MP4",
-            "2020_0101_000000_01PI.MP4",
-            "2020_0101_000000_02PR.MP4",
-        ] {
-            assert!(is_parking(Path::new(name)));
-        }
-        assert!(!is_parking(Path::new("2020_0101_000000_01F.MP4")));
-        assert!(!is_parking(Path::new("unrelated_PF.MP4")));
     }
 
     #[test]

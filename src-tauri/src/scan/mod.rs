@@ -257,15 +257,12 @@ fn remerge_trips(segments: Vec<Segment>, trip_gap_s: i64) -> Vec<Trip> {
                 current_end = Some(seg_end);
             }
             Some(prev_end) => {
-                let gap = (seg_start - prev_end).num_seconds();
-                if gap <= trip_gap_s {
-                    current.push(seg);
-                    current_end = Some(seg_end);
-                } else {
+                let prev = current.last().expect("current_end implies a segment");
+                if grouping::starts_new_trip(prev, prev_end, &seg, trip_gap_s) {
                     trips.push(close_trip(std::mem::take(&mut current)));
-                    current.push(seg);
-                    current_end = Some(seg_end);
                 }
+                current.push(seg);
+                current_end = Some(seg_end);
             }
         }
     }

@@ -679,7 +679,7 @@ mod tests {
 
 /// Decode a real clip with the accepted duration-bound validator and timing.
 pub(crate) fn extract_video_timed(path: &Path) -> Result<Vec<TimedGpsPoint>, AppError> {
-    if parking::is_parking(path) {
+    if crate::scan::viofo::is_parking_path(path) {
         return Ok(parking::location(extract_timed(path, None)?));
     }
     let duration_s = crate::metadata::mp4_probe::probe(path)?.duration_s;
