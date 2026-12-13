@@ -11,6 +11,7 @@
 //! field must not be allowed to move a damaged point to another part of a trip.
 
 use crate::error::AppError;
+mod parking;
 mod validation;
 use self::validation::{FieldConsistency, GpsObservation, ValidationContext};
 use crate::model::GpsPoint;
@@ -52,9 +53,9 @@ pub(crate) struct TimedGpsPoint {
 /// Extract VIOFO points while retaining each surviving record's UTC timestamp.
 ///
 /// `duration_s` is the measured duration of this exact MP4. When supplied, it
-/// becomes a camera-neutral temporal constraint: two UTC observations from the
-/// same clip cannot be farther apart than the clip itself. The bound is rounded
-/// up to whole seconds because the Novatek GPS clock is second-resolution.
+/// constrains recordings whose GPS clock and playback clock advance together.
+/// Parking capture may compress wall time, so its caller must pass `None`.
+/// The bound is rounded up for the second-resolution Novatek clock.
 pub(crate) fn extract_timed(
     path: &Path,
     duration_s: Option<f64>,
@@ -265,11 +266,10 @@ fn read_gps_free_box(
     offset: u64,
     descriptor_size: u64,
 ) -> Result<Option<RawGpsRecord>, AppError> {
-    // Records are about 48 bytes; tolerate vendor headers without allocating
-    // arbitrary file-sized payloads for a corrupt descriptor.
-    const MAX_GPS_PAYLOAD_BYTES: u64 = 4096;
-    if offset.saturating_add(descriptor_size) > file_len
-        || !(12..=12 + MAX_GPS_PAYLOAD_BYTES).contains(&descriptor_size)
+    if descriptor_size < 12
+        || offset
+            .checked_add(descriptor_size)
+            .is_none_or(|end| end > file_len)
     {
         return Ok(None);
     }
@@ -282,10 +282,29 @@ fn read_gps_free_box(
         return Ok(None);
     }
 
-    let payload_len = descriptor_size.saturating_sub(12) as usize;
-    let mut payload = vec![0u8; payload_len];
-    file.read_exact(&mut payload)?;
-    Ok(decode_packet(&payload))
+    // The enclosing vendor box can be much larger than its 44-byte record.
+    // Preserve the original decoder's last-marker rule without allocating a
+    // buffer proportional to the declared box size. Adjacent reverse windows
+    // overlap by record_size - 1, so a record crossing a boundary is retained.
+    const RECORD_SIZE: u64 = 44;
+    const WINDOW_SIZE: u64 = 4096;
+    let mut buffer = [0u8; WINDOW_SIZE as usize];
+    let payload_start = offset + 12;
+    let mut end = descriptor_size - 12;
+    while end > 0 {
+        let start = end.saturating_sub(WINDOW_SIZE);
+        let len = (end - start) as usize;
+        file.seek(SeekFrom::Start(payload_start + start))?;
+        file.read_exact(&mut buffer[..len])?;
+        if find_record_offset(&buffer[..len]).is_some() {
+            return Ok(decode_packet(&buffer[..len]));
+        }
+        if start == 0 {
+            break;
+        }
+        end = start + RECORD_SIZE - 1;
+    }
+    Ok(None)
 }
 
 fn decode_packet(data: &[u8]) -> Option<RawGpsRecord> {
@@ -454,6 +473,51 @@ mod tests {
     }
 
     #[test]
+    fn parking_wall_clock_survives_without_fabricating_playback_timing() {
+        for (count, duration) in [(119u32, 119.933), (19, 19.8)] {
+            let gps_size = 16 + count * 8;
+            let first_free = 16 + gps_size;
+            let free_size = 60u32;
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(&8u32.to_be_bytes());
+            bytes.extend_from_slice(b"ftyp");
+            bytes.extend_from_slice(&(8 + gps_size).to_be_bytes());
+            bytes.extend_from_slice(b"moov");
+            bytes.extend_from_slice(&gps_size.to_be_bytes());
+            bytes.extend_from_slice(b"gps ");
+            bytes.extend_from_slice(&[0; 8]);
+            for i in 0..count {
+                bytes.extend_from_slice(&(first_free + i * free_size).to_be_bytes());
+                bytes.extend_from_slice(&free_size.to_be_bytes());
+            }
+            for i in 0..count {
+                let mut packet = sample_packet();
+                let elapsed = i * 15;
+                packet[0..4].copy_from_slice(&(elapsed / 3600).to_le_bytes());
+                packet[4..8].copy_from_slice(&((elapsed / 60) % 60).to_le_bytes());
+                packet[8..12].copy_from_slice(&(elapsed % 60).to_le_bytes());
+                packet[28..32].copy_from_slice(&100.0f32.to_le_bytes());
+                packet[32..36].copy_from_slice(&100.0f32.to_le_bytes());
+                packet[36..40].copy_from_slice(&0.0f32.to_le_bytes());
+                bytes.extend_from_slice(&free_size.to_be_bytes());
+                bytes.extend_from_slice(b"freeGPS ");
+                bytes.extend_from_slice(&packet);
+            }
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("2020_0101_000000_001PF.MP4");
+            std::fs::write(&path, bytes).unwrap();
+            // Reproduce the old real-time assumption, then check the actual
+            // parking dispatch keeps valid observations before aggregation.
+            assert!(extract_timed(&path, Some(duration)).unwrap().len() < count as usize);
+            assert_eq!(extract_timed(&path, None).unwrap().len(), count as usize);
+            let parking = extract_video_timed(&path).unwrap();
+            assert_eq!(parking.len(), 1);
+            assert_eq!(parking[0].point.lat, 1.0);
+            assert_eq!(parking[0].point.t_offset_s, 0.0);
+        }
+    }
+
+    #[test]
     fn converts_south_and_west() {
         assert!((nmea_coord_to_degrees(5332.5, b'S').unwrap() + 53.5416667).abs() < 0.00001);
         assert!((nmea_coord_to_degrees(1001.5, b'W').unwrap() + 10.025).abs() < 0.00001);
@@ -502,13 +566,60 @@ mod tests {
     }
 
     #[test]
-    fn oversized_gps_payload_is_rejected_before_reading_or_allocating() {
+    fn padded_gps_boxes_preserve_records_across_read_windows() {
+        // Former 4-KB rejection dropped all of these valid records. Cover the
+        // reverse window seam, including every byte of a record straddling it.
+        for record_start in (0..48)
+            .chain(4140..4226)
+            .chain(8190..8279)
+            .chain(12240..12335)
+            .chain([8150, 16300])
+        {
+            let mut payload = vec![0u8; 16384];
+            let record = sample_packet();
+            payload[record_start..record_start + record.len()].copy_from_slice(&record);
+            let size = (payload.len() + 12) as u32;
+            let mut file = tempfile::tempfile().unwrap();
+            file.write_all(&size.to_be_bytes()).unwrap();
+            file.write_all(b"freeGPS ").unwrap();
+            file.write_all(&payload).unwrap();
+            let streamed = read_gps_free_box(&mut file, u64::from(size), 0, u64::from(size))
+                .unwrap()
+                .unwrap();
+            let original = decode_packet(&payload).unwrap();
+            assert_eq!(streamed.utc, original.utc, "record start {record_start}");
+            assert_eq!(streamed.latitude, original.latitude);
+            assert_eq!(streamed.longitude, original.longitude);
+        }
+    }
+
+    #[test]
+    fn padded_box_preserves_the_original_last_marker_selection() {
+        let mut payload = vec![0u8; 16384];
+        let first = sample_packet();
+        let mut last = first.clone();
+        last[8..12].copy_from_slice(&30u32.to_le_bytes());
+        payload[1..1 + first.len()].copy_from_slice(&first);
+        payload[8000..8000 + last.len()].copy_from_slice(&last);
+        let size = (payload.len() + 12) as u32;
         let mut file = tempfile::tempfile().unwrap();
-        // An empty file suffices: acceptance would attempt a header read and
-        // error. The claimed descriptor lies inside the supplied file bound.
-        assert!(read_gps_free_box(&mut file, 8192, 0, 8192)
+        file.write_all(&size.to_be_bytes()).unwrap();
+        file.write_all(b"freeGPS ").unwrap();
+        file.write_all(&payload).unwrap();
+        let streamed = read_gps_free_box(&mut file, u64::from(size), 0, u64::from(size))
             .unwrap()
-            .is_none());
+            .unwrap();
+        assert_eq!(streamed.utc, decode_packet(&payload).unwrap().utc);
+    }
+
+    #[test]
+    fn invalid_box_bounds_are_rejected_before_reading() {
+        let mut file = tempfile::tempfile().unwrap();
+        for (file_len, offset, size) in [(8192, 0, 8193), (8192, u64::MAX - 2, 12), (8192, 0, 11)] {
+            assert!(read_gps_free_box(&mut file, file_len, offset, size)
+                .unwrap()
+                .is_none());
+        }
     }
 
     #[test]
@@ -568,6 +679,9 @@ mod tests {
 
 /// Decode a real clip with the accepted duration-bound validator and timing.
 pub(crate) fn extract_video_timed(path: &Path) -> Result<Vec<TimedGpsPoint>, AppError> {
+    if parking::is_parking(path) {
+        return Ok(parking::location(extract_timed(path, None)?));
+    }
     let duration_s = crate::metadata::mp4_probe::probe(path)?.duration_s;
     let mut timed = extract_timed(path, Some(duration_s))?;
     if let Some(first) = timed.first() {
