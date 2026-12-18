@@ -1,0 +1,321 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useStore } from "../state/store";
+import { SyncEngine } from "./SyncEngine";
+
+vi.hoisted(() => {
+  vi.stubGlobal("navigator", { userAgent: "Linux" });
+});
+
+// Model play() changing the media state immediately while its Promise waits
+// for the decoder. Pause can happen before that Promise settles.
+class FakeVideo extends EventTarget {
+  paused = true;
+  ended = false;
+  readyState = 4;
+  duration = 300;
+  currentTime = 0;
+  playbackRate = 1;
+  seeking = false;
+  play = vi.fn(() => {
+    this.paused = false;
+    return this.pendingPlay ?? Promise.resolve();
+  });
+  pause = vi.fn(() => {
+    this.paused = true;
+    this.dispatchEvent(new Event("pause"));
+  });
+  pendingPlay: Promise<void> | null = null;
+
+  asMedia(): HTMLVideoElement {
+    return this as unknown as HTMLVideoElement;
+  }
+}
+
+function deferredPlay(video: FakeVideo) {
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  video.pendingPlay = new Promise<void>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { resolve, reject };
+}
+
+const engines: SyncEngine[] = [];
+
+function engineFor(master: FakeVideo, slaves: FakeVideo[] = []) {
+  const engine = new SyncEngine(
+    master.asMedia(),
+    slaves.map((video) => video.asMedia()),
+  );
+  engines.push(engine);
+  return engine;
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  useStore.setState({ isPlaying: false, speed: 1, error: null });
+});
+
+afterEach(() => {
+  for (const engine of engines.splice(0)) engine.dispose();
+  vi.useRealTimers();
+});
+
+describe("SyncEngine playback lifecycle", () => {
+  it("starts all cameras without waiting for the master's play Promise", async () => {
+    const master = new FakeVideo();
+    const slave = new FakeVideo();
+    const pending = deferredPlay(master);
+    const playback = engineFor(master, [slave]).play();
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(master.play).toHaveBeenCalledOnce();
+    expect(slave.play).toHaveBeenCalledOnce();
+    pending.resolve();
+    await playback;
+  });
+
+  it("keeps Pause authoritative while the master is still starting", async () => {
+    const master = new FakeVideo();
+    const slave = new FakeVideo();
+    const pending = deferredPlay(master);
+    const engine = engineFor(master, [slave]);
+    const playback = engine.play();
+    await vi.advanceTimersByTimeAsync(0);
+    engine.pause();
+    pending.resolve();
+    await playback;
+
+    expect(useStore.getState().isPlaying).toBe(false);
+    expect(master.paused).toBe(true);
+    expect(slave.paused).toBe(true);
+  });
+
+  it("ignores a rejected play from a disposed source", async () => {
+    const master = new FakeVideo();
+    const pending = deferredPlay(master);
+    const engine = engineFor(master);
+    const playback = engine.play();
+    await vi.advanceTimersByTimeAsync(0);
+    engine.dispose();
+    useStore.setState({ isPlaying: false, error: null });
+    pending.reject(new Error("old source failed"));
+    await playback;
+
+    expect(useStore.getState().error).toBeNull();
+    expect(useStore.getState().isPlaying).toBe(false);
+  });
+
+  it("stops a disposed source without overwriting the next source's state", async () => {
+    const master = new FakeVideo();
+    const slave = new FakeVideo();
+    const engine = engineFor(master, [slave]);
+    await engine.play();
+    useStore.setState({ isPlaying: true });
+    engine.dispose();
+
+    expect(master.paused).toBe(true);
+    expect(slave.paused).toBe(true);
+    expect(useStore.getState().isPlaying).toBe(true);
+    await engine.play();
+    expect(master.paused).toBe(true);
+    expect(slave.paused).toBe(true);
+  });
+
+  it("stops the other channels if the master cannot start", async () => {
+    const master = new FakeVideo();
+    const slave = new FakeVideo();
+    const pending = deferredPlay(master);
+    const engine = engineFor(master, [slave]);
+    const playback = engine.play();
+    await vi.advanceTimersByTimeAsync(0);
+    pending.reject(new DOMException("start interrupted", "AbortError"));
+    await playback;
+
+    expect(master.paused).toBe(true);
+    expect(slave.paused).toBe(true);
+    expect(useStore.getState().isPlaying).toBe(false);
+  });
+
+  it("continues the master when a slave's play rejects", async () => {
+    const master = new FakeVideo();
+    const slave = new FakeVideo();
+    slave.play.mockImplementation(() => Promise.reject(new Error("slave failed")));
+    await engineFor(master, [slave]).play();
+
+    expect(master.paused).toBe(false);
+    expect(useStore.getState().isPlaying).toBe(true);
+    expect(useStore.getState().error).toBeNull();
+  });
+
+  it("waits for every pending seek before starting the cameras", async () => {
+    const master = new FakeVideo();
+    const slave = new FakeVideo();
+    master.seeking = true;
+    slave.seeking = true;
+    const playback = engineFor(master, [slave]).play();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(master.play).not.toHaveBeenCalled();
+    master.seeking = false;
+    master.dispatchEvent(new Event("seeked"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(slave.play).not.toHaveBeenCalled();
+    slave.seeking = false;
+    slave.dispatchEvent(new Event("seeked"));
+    await playback;
+
+    expect(master.play).toHaveBeenCalledOnce();
+    expect(slave.play).toHaveBeenCalledOnce();
+  });
+
+  it("cancels a seek wait when Pause supersedes Play", async () => {
+    const master = new FakeVideo();
+    master.seeking = true;
+    const engine = engineFor(master);
+    const timerCount = vi.getTimerCount();
+    const playback = engine.play();
+    engine.pause();
+    await playback;
+    master.seeking = false;
+    master.dispatchEvent(new Event("seeked"));
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(master.play).not.toHaveBeenCalled();
+    expect(useStore.getState().isPlaying).toBe(false);
+    expect(vi.getTimerCount()).toBe(timerCount);
+  });
+
+  it("does not wait forever for a seeking slave", async () => {
+    const master = new FakeVideo();
+    const slave = new FakeVideo();
+    slave.seeking = true;
+    const playback = engineFor(master, [slave]).play();
+    await vi.advanceTimersByTimeAsync(5000);
+    await playback;
+
+    expect(master.play).toHaveBeenCalledOnce();
+    expect(slave.play).not.toHaveBeenCalled();
+    expect(useStore.getState().isPlaying).toBe(true);
+  });
+
+  it("keeps a newer Play authoritative when an older start rejects", async () => {
+    const master = new FakeVideo();
+    const pending = deferredPlay(master);
+    const engine = engineFor(master);
+    const first = engine.play();
+    await vi.advanceTimersByTimeAsync(0);
+    master.pendingPlay = null;
+    await engine.play();
+    pending.reject(new Error("superseded start"));
+    await first;
+
+    expect(master.paused).toBe(false);
+    expect(useStore.getState().isPlaying).toBe(true);
+    expect(useStore.getState().error).toBeNull();
+  });
+
+  it("does not start a camera held in a timelapse coverage gap", async () => {
+    const master = new FakeVideo();
+    const slave = new FakeVideo();
+    const engine = new SyncEngine(
+      master.asMedia(),
+      [slave.asMedia()],
+      ["Rear"],
+      [{ concatStart: 0, concatEnd: 100, rate: 10 }],
+      [[{ concatStart: 50, concatEnd: 100, rate: 10 }]],
+    );
+    engines.push(engine);
+    await engine.play();
+
+    expect(master.play).toHaveBeenCalledOnce();
+    expect(slave.play).not.toHaveBeenCalled();
+    expect(useStore.getState().gappedChannels.Rear).toBe(true);
+  });
+
+
+  it.each([1, 2, 3, 4])("starts %i channels and pauses them together", async (count) => {
+    const cameras = Array.from({ length: count }, () => new FakeVideo());
+    const engine = engineFor(cameras[0], cameras.slice(1));
+    await engine.play();
+    for (const camera of cameras) expect(camera.paused).toBe(false);
+    engine.pause();
+    for (const camera of cameras) expect(camera.paused).toBe(true);
+    expect(useStore.getState().isPlaying).toBe(false);
+  });
+
+  it("does not revive slaves after a cancelled pause-guard restart", async () => {
+    const master = new FakeVideo();
+    const slave = new FakeVideo();
+    const engine = engineFor(master, [slave]);
+    await engine.play();
+    const pending = deferredPlay(master);
+    master.pause();
+    await vi.advanceTimersByTimeAsync(0);
+    engine.pause();
+    pending.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(master.paused).toBe(true);
+    expect(slave.paused).toBe(true);
+    expect(useStore.getState().isPlaying).toBe(false);
+  });
+
+
+  it("ignores a successful start after its source is disposed", async () => {
+    const master = new FakeVideo();
+    const slave = new FakeVideo();
+    const pending = deferredPlay(master);
+    const engine = engineFor(master, [slave]);
+    const playback = engine.play();
+    await vi.advanceTimersByTimeAsync(0);
+    engine.dispose();
+    useStore.setState({ isPlaying: false });
+    pending.resolve();
+    await playback;
+
+    expect(master.paused).toBe(true);
+    expect(slave.paused).toBe(true);
+    expect(useStore.getState().isPlaying).toBe(false);
+  });
+
+  it("reports a master seek timeout without starting any cameras", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const master = new FakeVideo();
+    const slave = new FakeVideo();
+    master.seeking = true;
+    const playback = engineFor(master, [slave]).play();
+    await vi.advanceTimersByTimeAsync(5000);
+    await playback;
+
+    expect(master.play).not.toHaveBeenCalled();
+    expect(slave.play).not.toHaveBeenCalled();
+    expect(useStore.getState().isPlaying).toBe(false);
+    expect(useStore.getState().error).toBe("Video seek did not complete");
+    log.mockRestore();
+  });
+
+
+  it("keeps a tier seek from bypassing a pending Play barrier", async () => {
+    const master = new FakeVideo();
+    const slave = new FakeVideo();
+    const engine = new SyncEngine(
+      master.asMedia(),
+      [slave.asMedia()],
+      ["Rear"],
+      [{ concatStart: 0, concatEnd: 100, rate: 10 }],
+      [[{ concatStart: 50, concatEnd: 100, rate: 10 }]],
+    );
+    engines.push(engine);
+    master.seeking = true;
+    const playback = engine.play();
+    engine.seek(6);
+    expect(slave.play).not.toHaveBeenCalled();
+    master.seeking = false;
+    master.dispatchEvent(new Event("seeked"));
+    await playback;
+    expect(master.play).toHaveBeenCalledOnce();
+    expect(slave.play).toHaveBeenCalledOnce();
+  });
+
+});
