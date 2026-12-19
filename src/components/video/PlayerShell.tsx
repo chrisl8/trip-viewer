@@ -423,13 +423,13 @@ export function PlayerShell() {
   // Auto-play after segment advance, cross-segment seek, or source switch.
   useEffect(() => {
     if (!engine) return;
-    if (shouldAutoPlay.current) {
-      shouldAutoPlay.current = false;
-      void engine.play();
-    }
     if (pendingSeekRef.current !== null) {
       engine.seek(pendingSeekRef.current);
       pendingSeekRef.current = null;
+    }
+    if (shouldAutoPlay.current) {
+      shouldAutoPlay.current = false;
+      void engine.play();
     }
   }, [engine]);
 
