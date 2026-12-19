@@ -319,6 +319,7 @@ export function TripList() {
         {visibleTrips.map((trip) => {
           const active = trip.id === selectedTripId;
           const archive = trip.archiveOnly === true;
+          const protectedCount = trip.segments.filter((s) => s.isEvent).length;
           const selected = selectedTripIds.has(trip.id);
           const archiveBytes = archive
             ? tripTimelapseBytes(trip.id, timelapseJobs)
@@ -376,6 +377,11 @@ export function TripList() {
                       ? `Timelapse only · ${formatBytes(archiveBytes)}`
                       : `${trip.segments.length} ${trip.segments.length === 1 ? "segment" : "segments"} · ${formatDuration(trip)} · ${formatBytes(originalsBytes)}`}
                   </div>
+                  {protectedCount > 0 && (
+                    <div className="text-xs text-amber-400">
+                      {protectedCount} protected
+                    </div>
+                  )}
                   <TripBadges tripId={trip.id} />
                 </button>
                 <div className="absolute right-1 top-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
