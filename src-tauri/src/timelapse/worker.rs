@@ -27,6 +27,7 @@ use crate::model::GpsPoint;
 use crate::scan::naming::CameraKind;
 use crate::timelapse::events;
 use crate::timelapse::ffmpeg::{self, EncodeArgs, Encoder};
+use crate::timelapse::gpu_gate::GpuGate;
 use crate::timelapse::types::{Channel, EventWindow, FfmpegCapabilities, JobScope, Tier};
 use crate::timelapse::CancelFlag;
 
@@ -180,6 +181,12 @@ fn run_inner(
     let chunks = group_work_by_trip(&work);
     let pool_size = concurrency.max(1);
 
+    // Shared by all workers: lets the UI show the batch as paused rather
+    // than stalled while encodes wait for GPU memory.
+    let gpu_gate = GpuGate::new(|waiting| {
+        let _ = app.emit("timelapse:gpu-wait", waiting);
+    });
+
     for chunk in &chunks {
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -272,6 +279,7 @@ fn run_inner(
                             caps,
                             &output_root,
                             cpu_pool_threads,
+                            &gpu_gate,
                         ) {
                             ProcessOutcome::Done => {
                                 done.fetch_add(1, Ordering::Relaxed);
@@ -409,6 +417,7 @@ fn process_item(
     caps: &FfmpegCapabilities,
     output_root: &Path,
     cpu_pool_threads: Option<usize>,
+    gpu_gate: &GpuGate<'_>,
 ) -> ProcessOutcome {
     if let Err(e) = mark_running(db, item) {
         eprintln!("[timelapse] mark_running failed: {e}");
@@ -535,6 +544,7 @@ fn process_item(
         scratch_dir: &scratch_dir,
         cpu_pool_threads,
         software_input,
+        gpu_gate,
     };
     let started = Instant::now();
     let encode_result = ffmpeg::encode_trip_channel(&args, cancel);

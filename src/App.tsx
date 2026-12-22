@@ -32,6 +32,7 @@ import {
   onTimelapseProgress,
   onTimelapseDone,
   onTimelapseScanning,
+  onTimelapseGpuWait,
 } from "./ipc/timelapse";
 import {
   getStartupStatus,
@@ -198,6 +199,11 @@ function App() {
     unlisteners.push(
       onTimelapseScanning((active) => {
         useStore.setState({ timelapseScanning: active });
+      }),
+    );
+    unlisteners.push(
+      onTimelapseGpuWait((waiting) => {
+        useStore.setState({ timelapseGpuWaiting: waiting });
       }),
     );
     unlisteners.push(
