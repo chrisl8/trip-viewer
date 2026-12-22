@@ -115,6 +115,7 @@ export function TimelapseView() {
   const caps = useStore((s) => s.ffmpegCapabilities);
   const running = useStore((s) => s.timelapseRunning);
   const scanning = useStore((s) => s.timelapseScanning);
+  const gpuWaiting = useStore((s) => s.timelapseGpuWaiting);
   const progress = useStore((s) => s.timelapseProgress);
   const lastResult = useStore((s) => s.timelapseLastResult);
   const startMs = useStore((s) => s.timelapseStartMs);
@@ -527,6 +528,13 @@ export function TimelapseView() {
                       <span>{progress?.failed ?? 0} failed</span>
                     </div>
                   </div>
+                  {running && gpuWaiting && (
+                    <div className="mt-1 text-xs text-amber-400">
+                      Waiting for free GPU memory. Encoding continues on its
+                      own once there is enough; closing other apps that use
+                      the GPU can help.
+                    </div>
+                  )}
                   {progress?.currentTripId && (
                     <div className="mt-1 truncate text-xs text-neutral-500">
                       trip {progress.currentTripId.slice(0, 8)}… · tier{" "}

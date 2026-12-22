@@ -358,6 +358,7 @@ export const useStore = create<AppState>((set) => ({
 
   timelapseRunning: false,
   timelapseScanning: false,
+  timelapseGpuWaiting: false,
   timelapseProgress: null,
   timelapseLastResult: null,
   timelapseStartMs: null,

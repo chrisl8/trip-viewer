@@ -28,6 +28,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::error::AppError;
+use crate::timelapse::gpu_gate::{GpuGate, RunError};
 use crate::timelapse::speed_curve::{self, CurveSegment};
 use crate::timelapse::types::{Channel, FfmpegCapabilities, Tier};
 use crate::timelapse::CancelFlag;
@@ -231,6 +232,8 @@ pub struct EncodeArgs<'a> {
     /// flag rather than a global setting so the common (no-pad) case
     /// keeps the fast end-to-end CUDA path.
     pub software_input: bool,
+    /// Holds GPU encodes back while VRAM is short. Unused on the CPU path.
+    pub gpu_gate: &'a GpuGate<'a>,
 }
 
 /// Encode one (trip, tier, channel) output. Blocks until the encode
@@ -288,6 +291,7 @@ pub fn encode_trip_channel(
         scratch_dir: args.scratch_dir,
         cpu_pool_threads: args.cpu_pool_threads,
         software_input: args.software_input,
+        gpu_gate: args.gpu_gate,
     };
 
     let encode_result = if args.curve.len() <= 1 {
@@ -374,7 +378,7 @@ fn encode_single_shot(args: &EncodeArgs<'_>, cancel: &CancelFlag) -> Result<Path
 
     cmd.arg(args.output_path);
 
-    let result = run_ffmpeg_with_cancel(cmd, cancel);
+    let result = run_encode(cmd, args.encoder, args.gpu_gate, cancel);
     let _ = fs::remove_file(&source_path);
 
     match result {
@@ -461,6 +465,7 @@ fn encode_multi_window(args: &EncodeArgs<'_>, cancel: &CancelFlag) -> Result<Pat
             &window_path,
             args.ffmpeg_path,
             args.cpu_pool_threads,
+            args.gpu_gate,
             cancel,
         ) {
             Ok(()) => window_paths.push(window_path),
@@ -539,9 +544,9 @@ fn prepare_concat_source(
         .arg("-an")
         .arg(output);
 
-    let result = run_ffmpeg_with_cancel(cmd, cancel);
+    let result = run_ffmpeg_with_cancel(&mut cmd, cancel);
     let _ = fs::remove_file(&list_path);
-    result
+    Ok(result?)
 }
 
 /// Phase 2 of the multi-window pipeline: encode one curve segment as
@@ -562,6 +567,7 @@ fn encode_window(
     output: &Path,
     ffmpeg_path: &str,
     cpu_pool_threads: Option<usize>,
+    gpu_gate: &GpuGate<'_>,
     cancel: &CancelFlag,
 ) -> Result<(), AppError> {
     if output.exists() {
@@ -597,7 +603,7 @@ fn encode_window(
 
     cmd.arg(output);
 
-    match run_ffmpeg_with_cancel(cmd, cancel) {
+    match run_encode(cmd, encoder, gpu_gate, cancel) {
         Ok(()) => Ok(()),
         Err(e) => {
             if output.exists() {
@@ -644,9 +650,9 @@ fn concat_window_outputs(
         .arg("-an")
         .arg(output);
 
-    let result = run_ffmpeg_with_cancel(cmd, cancel);
+    let result = run_ffmpeg_with_cancel(&mut cmd, cancel);
     let _ = fs::remove_file(&list_path);
-    result
+    Ok(result?)
 }
 
 /// Write a concat-demuxer list file. Paths are wrapped in single
@@ -725,24 +731,40 @@ fn apply_encoder_flags(cmd: &mut Command, encoder: Encoder, cpu_pool_threads: Op
     cmd.arg("-tag:v").arg("hvc1");
 }
 
+/// Run an encode command, going through the GPU memory gate when the
+/// encoder uses the GPU. Relaunching the same command is safe because
+/// `-y` overwrites whatever a failed attempt left behind.
+fn run_encode(
+    mut cmd: Command,
+    encoder: Encoder,
+    gpu_gate: &GpuGate<'_>,
+    cancel: &CancelFlag,
+) -> Result<(), AppError> {
+    if encoder.needs_cuda_hwaccel() {
+        gpu_gate.run(cancel, || run_ffmpeg_with_cancel(&mut cmd, cancel))
+    } else {
+        Ok(run_ffmpeg_with_cancel(&mut cmd, cancel)?)
+    }
+}
+
 /// Spawn `cmd`, drain its stderr to a bounded tail, and poll `cancel`
 /// every 500 ms until the child exits or the user aborts. On clean
 /// exit returns `Ok(())`. On cancel returns
-/// `Err(AppError::Internal("cancelled"))` — the literal string is
+/// `AppError::Internal("cancelled")` — the literal string is
 /// matched by the worker to distinguish cancel from a real failure.
-/// On non-zero exit returns the last 8 lines of stderr.
+/// On non-zero exit the error carries the last 8 lines of stderr.
 ///
 /// The child's stdout is wired to /dev/null and stderr is piped into
 /// a `drain_to_tail` reader thread; this caps captured stderr at
 /// 64 KB regardless of how chatty the child gets, which is the fix
 /// for the parent-process OOM that hit when CUDA exhaustion made
 /// ffmpeg emit one error line per frame.
-fn run_ffmpeg_with_cancel(mut cmd: Command, cancel: &CancelFlag) -> Result<(), AppError> {
+fn run_ffmpeg_with_cancel(cmd: &mut Command, cancel: &CancelFlag) -> Result<(), RunError> {
     cmd.stdout(Stdio::null()).stderr(Stdio::piped());
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| AppError::Internal(format!("failed to spawn ffmpeg: {e}")))?;
+        .map_err(|e| RunError::Other(AppError::Internal(format!("failed to spawn ffmpeg: {e}"))))?;
 
     const STDERR_TAIL_BYTES: usize = 64 * 1024;
     let stderr_handle = child
@@ -764,31 +786,32 @@ fn run_ffmpeg_with_cancel(mut cmd: Command, cancel: &CancelFlag) -> Result<(), A
             Ok(Some(_status)) => break false,
             Ok(None) => thread::sleep(Duration::from_millis(500)),
             Err(e) => {
-                return Err(AppError::Internal(format!(
+                return Err(RunError::Other(AppError::Internal(format!(
                     "error waiting on ffmpeg: {e}"
-                )));
+                ))));
             }
         }
     };
 
     let exit_status = child
         .wait()
-        .map_err(|e| AppError::Internal(format!("ffmpeg wait failed: {e}")))?;
+        .map_err(|e| RunError::Other(AppError::Internal(format!("ffmpeg wait failed: {e}"))))?;
 
     let stderr_tail = stderr_handle
         .map(|h| h.join().unwrap_or_default())
         .unwrap_or_default();
 
     if cancelled {
-        return Err(AppError::Internal("cancelled".into()));
+        return Err(RunError::Other(AppError::Internal("cancelled".into())));
     }
 
     if !exit_status.success() {
-        let stderr = String::from_utf8_lossy(&stderr_tail);
+        let stderr = String::from_utf8_lossy(&stderr_tail).into_owned();
         let tail = tail_lines(&stderr, 8);
-        return Err(AppError::Internal(format!(
-            "ffmpeg exited with {exit_status}: {tail}"
-        )));
+        return Err(RunError::Exit {
+            error: AppError::Internal(format!("ffmpeg exited with {exit_status}: {tail}")),
+            stderr,
+        });
     }
 
     Ok(())

@@ -17,6 +17,8 @@ export interface TimelapseSlice {
    *  "Scanning library for new trips…" indicator in TimelapseView; the
    *  scan runs inside the timelapse worker before the encode loop. */
   timelapseScanning: boolean;
+  /** True while encodes are held back waiting for free GPU memory. */
+  timelapseGpuWaiting: boolean;
   /** Progress event from the last `timelapse:progress` tick. */
   timelapseProgress: TimelapseProgressEvent | null;
   /** Set when `timelapse:done` fires; cleared when a new run starts. */

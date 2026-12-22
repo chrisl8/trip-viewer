@@ -197,3 +197,11 @@ export function onTimelapseScanning(
 ): Promise<UnlistenFn> {
   return listen<boolean>("timelapse:scanning", (e) => cb(e.payload));
 }
+
+/** Fires `true` when encodes start waiting for free GPU memory, `false`
+ *  when they resume (or the run ends). */
+export function onTimelapseGpuWait(
+  cb: (waiting: boolean) => void,
+): Promise<UnlistenFn> {
+  return listen<boolean>("timelapse:gpu-wait", (e) => cb(e.payload));
+}
