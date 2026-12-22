@@ -1,6 +1,14 @@
-import { forwardRef, useCallback, useEffect, useRef, useState } from "react";
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import clsx from "clsx";
 import { useStore } from "../../state/store";
+import { releaseVideo, restoreVideo } from "../../utils/videoLifecycle";
 
 // Diagnostic toggles. Both default off so production builds stay silent.
 //
@@ -71,6 +79,18 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
       },
       [ref],
     );
+
+    // Free the decoder on unmount (leaving the Player tab, or a channel
+    // disappearing). Deliberately not keyed on `src`: swapping `src` on a
+    // live element already replaces its pipeline without leaking.
+    const srcRef = useRef(src);
+    srcRef.current = src;
+    useLayoutEffect(() => {
+      const video = localRef.current;
+      if (!video) return;
+      restoreVideo(video, srcRef.current);
+      return () => releaseVideo(video);
+    }, []);
 
     useEffect(() => {
       setError(null);
