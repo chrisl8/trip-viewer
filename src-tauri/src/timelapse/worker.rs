@@ -957,6 +957,15 @@ fn sibling_counts_as_covered(real_dur: Option<f64>, front_dur: f64) -> bool {
     }
 }
 
+/// Whether the encoder uses this sibling rather than skipping it as a
+/// stub. Opens the file.
+pub(crate) fn is_covering_sibling(sibling: &Path, front_dur: f64) -> bool {
+    let real_dur = crate::metadata::mp4_probe::probe(sibling)
+        .map(|m| m.duration_s)
+        .ok();
+    sibling_counts_as_covered(real_dur, front_dur)
+}
+
 fn resolve_channel_sources(
     front_sources: &[String],
     front_durations: &[f64],
@@ -973,18 +982,8 @@ fn resolve_channel_sources(
         // A sibling that exists but is a degenerate stub (probed duration
         // far below the front segment) is treated as missing — see
         // `MIN_COVERAGE_FRACTION`. Probe failures keep "exists ⇒ present".
-        let present = match resolve_sibling_path(path, channel)? {
-            Some(sibling) => {
-                let real_dur =
-                    crate::metadata::mp4_probe::probe(&sibling).map(|m| m.duration_s).ok();
-                if sibling_counts_as_covered(real_dur, duration) {
-                    Some(sibling)
-                } else {
-                    None
-                }
-            }
-            None => None,
-        };
+        let present = resolve_sibling_path(path, channel)?
+            .filter(|sibling| is_covering_sibling(sibling, duration));
         match present {
             Some(sibling) => {
                 res.sources.push(sibling.to_string_lossy().into_owned());

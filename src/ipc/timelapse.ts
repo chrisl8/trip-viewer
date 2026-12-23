@@ -115,12 +115,16 @@ export function listTimelapseJobs(): Promise<TimelapseJobRow[]> {
 }
 
 /** Timelapse completeness of one trip. `expected` covers every speed for
- *  every camera that recorded; `missing` is what isn't finished or whose
- *  file is gone from disk. */
+ *  every camera that recorded; `missing` is what isn't finished, whose
+ *  file is gone from disk, or (`outdated`) lacks some of the footage. */
 export interface TripCoverage {
   tripId: string;
   expected: number;
-  missing: { tier: TimelapseTier; channel: TimelapseChannel }[];
+  missing: {
+    tier: TimelapseTier;
+    channel: TimelapseChannel;
+    outdated: boolean;
+  }[];
 }
 
 export function tripTimelapseCoverage(
