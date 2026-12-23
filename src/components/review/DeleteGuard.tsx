@@ -81,7 +81,7 @@ export function DeleteGuardNotice({ guard }: { guard: DeleteGuard }) {
         <>
           <p className="font-semibold">
             {incomplete[0].missing.length} of {incomplete[0].expected}{" "}
-            timelapses are missing:
+            timelapses are missing or out of date:
           </p>
           <ul className="mt-1 list-disc pl-4">
             {describeMissing(incomplete[0]).map((line) => (
@@ -91,11 +91,13 @@ export function DeleteGuardNotice({ guard }: { guard: DeleteGuard }) {
         </>
       ) : (
         <p className="font-semibold">
-          {incomplete.length} of {coverage.length} trips have missing
-          timelapses.
+          {incomplete.length} of {coverage.length} trips have missing or
+          out-of-date timelapses.
         </p>
       )}
       <p className="mt-1">
+        {incomplete.some((c) => c.missing.some((m) => m.outdated)) &&
+          "Rebuilding the timelapses usually adds the footage they lack. "}
         Once the trash is emptied, that footage can&apos;t be recovered.
       </p>
       <label className="mt-2 flex cursor-pointer items-start gap-2">

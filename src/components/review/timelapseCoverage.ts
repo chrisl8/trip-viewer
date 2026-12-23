@@ -11,16 +11,29 @@ const CAMERA_NAMES: Record<TimelapseChannel, string> = {
 };
 const TIER_COUNT = 3;
 
-/** One line per camera that would lose footage, e.g. "No front camera
- *  timelapse at all" or "Rear camera: no 16x or 60x". */
+/** One line per camera and problem, e.g. "No front camera timelapse at
+ *  all", "Rear camera: no 16x or 60x" or "Front camera: 8x lacks some
+ *  footage". */
 export function describeMissing(coverage: TripCoverage): string[] {
-  const byChannel = new Map<TimelapseChannel, TimelapseTier[]>();
-  for (const { channel, tier } of coverage.missing) {
-    byChannel.set(channel, [...(byChannel.get(channel) ?? []), tier]);
-  }
-  return [...byChannel].map(([channel, tiers]) => {
+  const lines: string[] = [];
+  for (const channel of ["F", "I", "R"] as const) {
     const name = CAMERA_NAMES[channel];
-    if (tiers.length === TIER_COUNT) return `No ${name} camera timelapse at all`;
-    return `${name[0].toUpperCase()}${name.slice(1)} camera: no ${tiers.join(" or ")}`;
-  });
+    const label = `${name[0].toUpperCase()}${name.slice(1)} camera`;
+    const tiers = (outdated: boolean): TimelapseTier[] =>
+      coverage.missing
+        .filter((m) => m.channel === channel && m.outdated === outdated)
+        .map((m) => m.tier);
+    const absent = tiers(false);
+    const outdated = tiers(true);
+    if (absent.length === TIER_COUNT) {
+      lines.push(`No ${name} camera timelapse at all`);
+    } else if (absent.length > 0) {
+      lines.push(`${label}: no ${absent.join(" or ")}`);
+    }
+    if (outdated.length > 0) {
+      const verb = outdated.length === 1 ? "lacks" : "lack";
+      lines.push(`${label}: ${outdated.join(" and ")} ${verb} some footage`);
+    }
+  }
+  return lines;
 }
