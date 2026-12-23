@@ -1,17 +1,15 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo } from "react";
 import clsx from "clsx";
-import { useStore } from "../../state/store";
 import type { Trip } from "../../types/model";
 import { formatBytes } from "../../utils/format";
-import { type ArchiveOnDisk, tripArchiveOnDisk } from "../../ipc/timelapse";
-import { computeTripArchiveStatus } from "./tripArchiveStatus";
+import { DeleteGuardNotice, useDeleteGuard } from "./DeleteGuard";
 
 interface Props {
   trip: Trip;
   busy: boolean;
   errorMessage: string | null;
   onCancel: () => void;
-  onConfirm: () => void;
+  onConfirm: (acceptIncomplete: boolean) => void;
 }
 
 function formatDuration(s: number): string {
@@ -62,41 +60,7 @@ export function DeleteOriginalsDialog({
     [trip.segments],
   );
   const originalsBytes = useMemo(() => trashedBytes(trip), [trip]);
-  const jobs = useStore((s) => s.timelapseJobs);
-  const { archiveExists, archiveBytes } = useMemo(
-    () => computeTripArchiveStatus(jobs, trip.id),
-    [jobs, trip.id],
-  );
-
-  // Live on-disk verification. The DB `status='done'` can lie: the file
-  // may have been deleted out from under us, or sit on an unplugged
-  // drive. Block the irreversible delete on the insidious case — an
-  // archive that *claims* to exist but whose files are gone — without
-  // touching the legitimate "no archive, discard this footage" choice.
-  const [onDisk, setOnDisk] = useState<ArchiveOnDisk | null>(null);
-  const [checking, setChecking] = useState(true);
-  useEffect(() => {
-    let active = true;
-    setChecking(true);
-    tripArchiveOnDisk(trip.id)
-      .then((r) => active && setOnDisk(r))
-      .catch(() => active && setOnDisk(null))
-      .finally(() => active && setChecking(false));
-    return () => {
-      active = false;
-    };
-  }, [trip.id]);
-
-  const blockReason = checking
-    ? "Verifying the timelapse archive on disk…"
-    : !onDisk
-      ? "Couldn't verify the timelapse archive — try again."
-      : !onDisk.archiveReachable && onDisk.doneJobs > 0
-        ? "Can't reach the archive drive. Connect it so the timelapse can be verified before deleting originals."
-        : onDisk.missingFiles.length > 0
-          ? `${onDisk.missingFiles.length} timelapse file(s) for this trip are missing on disk — the archive is incomplete. Rebuild this trip before deleting its originals.`
-          : null;
-  const blocked = blockReason !== null;
+  const guard = useDeleteGuard([trip.id]);
 
   return (
     <div
@@ -116,26 +80,7 @@ export function DeleteOriginalsDialog({
           {originalsBytes != null && ` (${formatBytes(originalsBytes)})`} will
           be moved to the OS trash. Recoverable from there.
         </p>
-        {archiveExists ? (
-          <p className="mt-2 rounded-md bg-emerald-950 px-2 py-1 text-xs text-emerald-300">
-            The timelapse archive
-            {archiveBytes != null && ` (${formatBytes(archiveBytes)})`} will
-            be kept and stays playable in this trip.
-          </p>
-        ) : (
-          <p className="mt-2 rounded-md bg-amber-950 px-2 py-1 text-xs text-amber-300">
-            This trip has no timelapse archive. Once the OS trash is emptied,
-            this footage won't be recoverable.
-          </p>
-        )}
-        {/* Hard block — only for an archive that should exist but whose
-            files are missing/unverifiable. Distinct (red) from the soft
-            amber "no archive" choice above. */}
-        {blocked && archiveExists && (
-          <p className="mt-2 rounded-md bg-red-950 px-2 py-1 text-xs text-red-300">
-            {blockReason}
-          </p>
-        )}
+        <DeleteGuardNotice guard={guard} />
         {errorMessage && (
           <p className="mt-2 rounded-md bg-red-950 px-2 py-1 text-xs text-red-300">
             {errorMessage}
@@ -150,20 +95,16 @@ export function DeleteOriginalsDialog({
             Cancel
           </button>
           <button
-            onClick={onConfirm}
-            disabled={busy || (blocked && archiveExists)}
+            onClick={() => onConfirm(guard.accepted)}
+            disabled={busy || guard.blocked}
             className={clsx(
               "rounded-md px-3 py-1 text-sm text-white",
-              busy || (blocked && archiveExists)
+              busy || guard.blocked
                 ? "cursor-not-allowed bg-neutral-700"
                 : "bg-red-700 hover:bg-red-600",
             )}
           >
-            {busy
-              ? "Deleting…"
-              : checking && archiveExists
-                ? "Verifying…"
-                : "Move originals to trash"}
+            {busy ? "Deleting…" : "Move originals to trash"}
           </button>
         </div>
       </div>

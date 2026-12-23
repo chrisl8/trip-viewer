@@ -2,13 +2,15 @@ import { useEffect } from "react";
 import clsx from "clsx";
 import type { Segment } from "../../types/model";
 import { CATEGORY_COLORS } from "../../utils/tagColors";
+import { DeleteGuardNotice, useDeleteGuard } from "./DeleteGuard";
 
 interface Props {
+  tripId: string;
   segment: Segment;
   hasKeepTag: boolean;
   busy: boolean;
   onCancel: () => void;
-  onConfirm: () => void;
+  onConfirm: (acceptIncomplete: boolean) => void;
 }
 
 function formatTime(iso: string): string {
@@ -34,6 +36,7 @@ function formatDuration(s: number): string {
  * deliberately preserved.
  */
 export function DeleteSegmentDialog({
+  tripId,
   segment,
   hasKeepTag,
   busy,
@@ -49,6 +52,7 @@ export function DeleteSegmentDialog({
   }, [onCancel]);
 
   const fileCount = segment.channels.length;
+  const guard = useDeleteGuard([tripId]);
 
   return (
     <div
@@ -68,6 +72,7 @@ export function DeleteSegmentDialog({
           {fileCount} {fileCount === 1 ? "channel file" : "channel files"} will
           move to the OS trash. Recoverable from there.
         </p>
+        <DeleteGuardNotice guard={guard} />
         {hasKeepTag && (
           <p className="mt-2 rounded-md bg-amber-950 px-2 py-1 text-xs text-amber-300">
             This segment is marked{" "}
@@ -84,11 +89,11 @@ export function DeleteSegmentDialog({
             Cancel
           </button>
           <button
-            onClick={onConfirm}
-            disabled={busy}
+            onClick={() => onConfirm(guard.accepted)}
+            disabled={busy || guard.blocked}
             className={clsx(
               "rounded-md px-3 py-1 text-sm text-white",
-              busy
+              busy || guard.blocked
                 ? "cursor-not-allowed bg-neutral-700"
                 : "bg-red-700 hover:bg-red-600",
             )}

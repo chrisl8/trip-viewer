@@ -91,7 +91,7 @@ export function SegmentTagBar({ segment }: Props) {
     });
   }
 
-  async function onConfirmDelete() {
+  async function onConfirmDelete(acceptIncomplete: boolean) {
     if (!selectedTripId) return;
     // Read current trip from store at the moment of click — `segment`
     // is a stale prop after the splice fires, but we need the index now
@@ -113,6 +113,7 @@ export function SegmentTagBar({ segment }: Props) {
       const report = await deleteSegmentsToTrash(
         [segment.id],
         { [segment.id]: channelPaths },
+        acceptIncomplete,
       );
       if (report.failures.length > 0) {
         // Backend leaves the segment row intact when nothing trashed,
@@ -155,7 +156,7 @@ export function SegmentTagBar({ segment }: Props) {
     }
   }
 
-  async function onConfirmBulkDelete() {
+  async function onConfirmBulkDelete(acceptIncomplete: boolean) {
     if (!selectedTripId) return;
     const trip = useStore
       .getState()
@@ -206,7 +207,11 @@ export function SegmentTagBar({ segment }: Props) {
     setDeleteBusy(true);
     setDeleteError(null);
     try {
-      const report = await deleteSegmentsToTrash(idsToDelete, inMemoryPaths);
+      const report = await deleteSegmentsToTrash(
+        idsToDelete,
+        inMemoryPaths,
+        acceptIncomplete,
+      );
       // Splice every segment the backend successfully removed. The
       // backend returns segmentsRemoved as a count, not a list, so use
       // the per-file failure list as the inverse: anything still
@@ -316,7 +321,7 @@ export function SegmentTagBar({ segment }: Props) {
           <DeleteSelectedSegmentsDialog
             busy={deleteBusy}
             onCancel={() => setConfirmBulkDelete(false)}
-            onConfirm={() => void onConfirmBulkDelete()}
+            onConfirm={(accept) => void onConfirmBulkDelete(accept)}
           />
         )}
         {deleteError && (
@@ -420,13 +425,14 @@ export function SegmentTagBar({ segment }: Props) {
           onSaved={() => void refreshPlaces()}
         />
       )}
-      {confirmDelete && (
+      {confirmDelete && selectedTripId && (
         <DeleteSegmentDialog
+          tripId={selectedTripId}
           segment={segment}
           hasKeepTag={tags.some((t) => t.name === "keep")}
           busy={deleteBusy}
           onCancel={() => setConfirmDelete(false)}
-          onConfirm={() => void onConfirmDelete()}
+          onConfirm={(accept) => void onConfirmDelete(accept)}
         />
       )}
       {deleteError && (

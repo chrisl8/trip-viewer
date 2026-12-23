@@ -62,11 +62,11 @@ export function TripActionsMenu({ trip, variant = "kebab" }: Props) {
 
   const archive = trip.archiveOnly === true;
 
-  async function onConfirmDeleteOriginals() {
+  async function onConfirmDeleteOriginals(acceptIncomplete: boolean) {
     setBusy(true);
     setErrorMessage(null);
     try {
-      const report = await deleteOriginalsForTrip(trip.id);
+      const report = await deleteOriginalsForTrip(trip.id, acceptIncomplete);
       if (report.failures.length > 0) {
         setErrorMessage(
           report.failures.length === 1
@@ -177,7 +177,7 @@ export function TripActionsMenu({ trip, variant = "kebab" }: Props) {
           onCancel={() => {
             if (!busy) setShowDeleteOriginals(false);
           }}
-          onConfirm={() => void onConfirmDeleteOriginals()}
+          onConfirm={(accept) => void onConfirmDeleteOriginals(accept)}
         />
       )}
       {showDeleteTrip && (

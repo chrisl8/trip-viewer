@@ -179,19 +179,21 @@ export function TripList() {
     void onSelectTrip(tripId);
   }
 
-  async function onConfirmBulkDelete() {
+  async function onConfirmBulkDelete(
+    ids: string[],
+    acceptIncomplete: boolean,
+  ) {
     if (!bulkMode) return;
     setBulkBusy(true);
     setBulkError(null);
     try {
-      const ids = bulkTrips.map((t) => t.id);
       const result =
         bulkMode === "trip"
           ? await deleteTripsCompletely(ids)
-          : await deleteOriginalsForTrips(ids);
+          : await deleteOriginalsForTrips(ids, acceptIncomplete);
       if (result.failures.length > 0) {
         setBulkError(
-          `${result.failures.length} of ${ids.length} ${ids.length === 1 ? "trip" : "trips"} had files that couldn't be moved to trash`,
+          `${result.failures.length} of ${ids.length} ${ids.length === 1 ? "trip" : "trips"} had files that couldn't be moved to trash: ${result.failures[0].message}`,
         );
         // Selection is already cleared by the action; keep the dialog open
         // on the captured snapshot so the failure stays visible.
@@ -402,7 +404,7 @@ export function TripList() {
           onCancel={() => {
             if (!bulkBusy) setBulkMode(null);
           }}
-          onConfirm={() => void onConfirmBulkDelete()}
+          onConfirm={(ids, accept) => void onConfirmBulkDelete(ids, accept)}
         />
       )}
     </>
