@@ -48,7 +48,8 @@ jobs:
           case "${{ matrix.platform }}" in
             windows-latest)
               curl -fsSL -o "$SANDBOX/ms.zip" https://github.com/jedisct1/minisign/releases/download/0.11/minisign-0.11-win64.zip
-              unzip -q "$SANDBOX/ms.zip" -d "$SANDBOX"
+              # See verify-updater.sh for why this isn't `unzip`.
+              "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$SANDBOX/ms.zip")" -C "$(cygpath -w "$SANDBOX")"
               MS="$SANDBOX/minisign-win64/minisign.exe"
               ;;
             ubuntu-22.04)
