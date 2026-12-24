@@ -56,6 +56,7 @@ export type MainView =
   | "scan"
   | "review"
   | "places"
+  | "settings"
   | "timelapse";
 
 export interface LibrarySlice {

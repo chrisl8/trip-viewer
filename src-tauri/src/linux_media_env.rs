@@ -15,8 +15,8 @@
 //! 2. WebKit's DMABuf video sink. With VA decoders it hands decoder surfaces
 //!    to the compositor zero-copy; surfaces get recycled while still on
 //!    screen, which shows up as flicker / stale frames reappearing. The GL
-//!    sink copies instead. Respected if the user already set
-//!    `WEBKIT_GST_DMABUF_SINK_DISABLED`.
+//!    sink copies instead. This is the default of a user setting; see
+//!    `video_display`.
 
 use std::env;
 use std::ffi::OsString;
@@ -29,10 +29,10 @@ const LIBVA_DIRS: &[&str] = &["/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/l
 const LIBVA_LIBS: &[&str] = &["libva.so.2", "libva-drm.so.2", "libva-x11.so.2"];
 
 pub fn prepare() {
-    if env::var_os("WEBKIT_GST_DMABUF_SINK_DISABLED").is_none() {
-        env::set_var("WEBKIT_GST_DMABUF_SINK_DISABLED", "1");
-    }
+    // First, because it may start this process over. The video display
+    // settings keep track of how often the app has started with them.
     preload_system_libva();
+    crate::video_display::prepare_environment();
 }
 
 fn preload_system_libva() {

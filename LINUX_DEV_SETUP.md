@@ -177,18 +177,12 @@ A proper fix — bundling GStreamer plugins via `linuxdeploy-plugin-gstreamer` a
 
 WebKitGTK 2.42+ uses a DMA-BUF renderer by default that doesn't play well with the proprietary NVIDIA driver. Symptom: the title bar appears but the WebView area renders as a solid dark grey rectangle. The console may also log lines like `Failed to create GBM buffer of size … : Invalid argument`.
 
-Fix: set `WEBKIT_DISABLE_DMABUF_RENDERER=1` in the environment that launches the app. For one-off use:
+The app handles this itself: on NVIDIA with X11 it switches to a compatible drawing mode at startup, and **Settings → Video display** lets you choose. If you can't see the window to get there, start with `--safe-video`:
 
 ```bash
-WEBKIT_DISABLE_DMABUF_RENDERER=1 npm run tauri dev
+npm run tauri dev -- -- -- --safe-video
 ```
 
-Only set it if you actually get the blank window, and prefer the one-off form over adding it to your shell config or session environment. It has a real cost: it turns off WebKit's faster rendering path, which made 4K playback visibly choppy on an NVIDIA RTX 3080 Ti under Wayland (WebKitGTK 2.54), where the workaround turned out not to be needed.
-
-If playback is choppy on Linux, check whether it is set (`printenv WEBKIT_DISABLE_DMABUF_RENDERER`) and try a run without it:
-
-```bash
-env -u WEBKIT_DISABLE_DMABUF_RENDERER npm run tauri dev
-```
+Don't set `WEBKIT_DISABLE_DMABUF_RENDERER` in your shell config or session environment. It overrides the app's setting, and turning off WebKit's faster rendering path made 4K playback visibly choppy on an NVIDIA RTX 3080 Ti under Wayland (WebKitGTK 2.54), where the workaround isn't needed. If playback is choppy, check for it with `printenv WEBKIT_DISABLE_DMABUF_RENDERER`; the Settings page also says when it is set.
 
 The released AppImage isn't affected (its WebKit bundle predates the DMA-BUF renderer change).

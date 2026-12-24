@@ -19,6 +19,8 @@ import { ScanView } from "./components/scan/ScanView";
 import { ReviewView } from "./components/review/ReviewView";
 import { PlacesView } from "./components/places/PlacesView";
 import { TimelapseView } from "./components/timelapse/TimelapseView";
+import { SettingsView } from "./components/settings/SettingsView";
+import { VideoDisplayTrial } from "./components/settings/VideoDisplayTrial";
 import { useStore } from "./state/store";
 import { formatBytes } from "./utils/format";
 import { KIND_META, kindCounts } from "./utils/issueKinds";
@@ -272,6 +274,10 @@ function App() {
   const showSplash = startupRunning || libraryLoading;
 
   return (
+    <>
+    {/* Outside the gate and above the splash: whether the window can be
+        seen at all has to be settled before anything else. */}
+    <VideoDisplayTrial />
     <HevcSupportGate>
     <>
     {showSplash && (
@@ -382,6 +388,8 @@ function App() {
             <ReviewView />
           ) : mainView === "places" ? (
             <PlacesView />
+          ) : mainView === "settings" ? (
+            <SettingsView />
           ) : mainView === "timelapse" ? (
             <TimelapseView />
           ) : (
@@ -399,6 +407,7 @@ function App() {
     <UpdateChecker />
     </>
     </HevcSupportGate>
+    </>
   );
 }
 
