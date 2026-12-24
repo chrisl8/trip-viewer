@@ -40,6 +40,11 @@ pub enum AppError {
     #[error("archive schema is newer than this app supports (found {found}, this build expects ≤ {expected})")]
     ArchiveSchemaTooNew { found: i32, expected: i32 },
 
+    /// Originals were about to be deleted from a trip whose timelapses are
+    /// incomplete, without the user having accepted the loss.
+    #[error("not deleted, timelapses are incomplete: {0}")]
+    IncompleteTimelapses(String),
+
     /// A command that operates on the active archive was invoked while
     /// no archive is open. The frontend's empty state catches this and
     /// prompts the user to open an archive.

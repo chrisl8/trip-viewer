@@ -211,7 +211,12 @@ export function MapPanel({ activeSegment }: Props) {
       >
         <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
         <MapResizeObserver />
-        {hasTripGps && <TrackPolyline points={tripGpsPoints} />}
+        {hasTripGps && (
+          <TrackPolyline
+            points={tripGpsPoints}
+            cameraKind={activeSegment?.cameraKind ?? "generic"}
+          />
+        )}
         {hasTripGps && (
           <VehicleMarker
             gpsPoints={consumerGpsPoints}

@@ -114,19 +114,23 @@ export function listTimelapseJobs(): Promise<TimelapseJobRow[]> {
   return invoke<TimelapseJobRow[]>("list_timelapse_jobs");
 }
 
-/** Live on-disk archive check for one trip. Used to hard-block
- *  delete-originals when a usable timelapse doesn't actually exist on
- *  disk (file deleted, or — `archiveReachable=false` — the drive is
- *  unplugged, in which case the result is "unknown", not "missing"). */
-export interface ArchiveOnDisk {
-  doneJobs: number;
-  filesPresent: number;
-  missingFiles: string[];
-  archiveReachable: boolean;
+/** Timelapse completeness of one trip. `expected` covers every speed for
+ *  every camera that recorded; `missing` is what isn't finished, whose
+ *  file is gone from disk, or (`outdated`) lacks some of the footage. */
+export interface TripCoverage {
+  tripId: string;
+  expected: number;
+  missing: {
+    tier: TimelapseTier;
+    channel: TimelapseChannel;
+    outdated: boolean;
+  }[];
 }
 
-export function tripArchiveOnDisk(tripId: string): Promise<ArchiveOnDisk> {
-  return invoke<ArchiveOnDisk>("trip_archive_on_disk", { tripId });
+export function tripTimelapseCoverage(
+  tripIds: string[],
+): Promise<TripCoverage[]> {
+  return invoke<TripCoverage[]>("trip_timelapse_coverage", { tripIds });
 }
 
 export interface PruneSummary {
@@ -196,4 +200,12 @@ export function onTimelapseScanning(
   cb: (active: boolean) => void,
 ): Promise<UnlistenFn> {
   return listen<boolean>("timelapse:scanning", (e) => cb(e.payload));
+}
+
+/** Fires `true` when encodes start waiting for free GPU memory, `false`
+ *  when they resume (or the run ends). */
+export function onTimelapseGpuWait(
+  cb: (waiting: boolean) => void,
+): Promise<UnlistenFn> {
+  return listen<boolean>("timelapse:gpu-wait", (e) => cb(e.payload));
 }

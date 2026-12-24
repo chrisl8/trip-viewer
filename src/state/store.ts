@@ -208,7 +208,10 @@ export interface AppState
    *  action — calls the existing per-segment IPC under the hood with
    *  every segment ID for the trip, then updates the in-memory trips
    *  to leave it as archive-only. */
-  deleteOriginalsForTrip: (tripId: string) => Promise<DeleteReport>;
+  deleteOriginalsForTrip: (
+    tripId: string,
+    acceptIncomplete: boolean,
+  ) => Promise<DeleteReport>;
   /** Wholesale "delete this trip" — sources, timelapse pre-renders,
    *  and DB rows. Removes the trip from the in-memory list on success
    *  and advances the selection to the next adjacent trip. The only
@@ -249,6 +252,7 @@ export interface AppState
    *  and returns the per-trip failures so the dialog can surface them. */
   deleteOriginalsForTrips: (
     tripIds: string[],
+    acceptIncomplete: boolean,
   ) => Promise<{ failures: { tripId: string; message: string }[] }>;
   /** Bulk "Delete trip…" across the selected trips. Trashes originals AND
    *  timelapse archives, removing the trips from the library. */
@@ -358,6 +362,7 @@ export const useStore = create<AppState>((set) => ({
 
   timelapseRunning: false,
   timelapseScanning: false,
+  timelapseGpuWaiting: false,
   timelapseProgress: null,
   timelapseLastResult: null,
   timelapseStartMs: null,
@@ -524,7 +529,7 @@ export const useStore = create<AppState>((set) => ({
       return { trips: nextTrips };
     });
   },
-  deleteOriginalsForTrip: async (tripId) => {
+  deleteOriginalsForTrip: async (tripId, acceptIncomplete) => {
     const trip = useStore.getState().trips.find((t) => t.id === tripId);
     if (!trip) {
       return {
@@ -541,7 +546,11 @@ export const useStore = create<AppState>((set) => ({
         .map((c) => c.filePath)
         .filter((p): p is string => Boolean(p));
     }
-    const report = await ipcDeleteSegmentsToTrash(segmentIds, inMemoryPaths);
+    const report = await ipcDeleteSegmentsToTrash(
+      segmentIds,
+      inMemoryPaths,
+      acceptIncomplete,
+    );
     // Splice out everything that didn't fail. Mirrors the per-segment
     // path's optimistic update; survivors stay in the list and the
     // failure list surfaces in the dialog so the user can retry.
@@ -667,14 +676,16 @@ export const useStore = create<AppState>((set) => ({
       tripSelectionAnchorId: null,
     }),
 
-  deleteOriginalsForTrips: async (tripIds) => {
+  deleteOriginalsForTrips: async (tripIds, acceptIncomplete) => {
     const failures: { tripId: string; message: string }[] = [];
     // Sequential — each trip's delete optimistically rewrites the trip
     // list, and running them serially keeps those updates from racing.
     for (const tripId of tripIds) {
       try {
         const report =
-          await useStore.getState().deleteOriginalsForTrip(tripId);
+          await useStore
+            .getState()
+            .deleteOriginalsForTrip(tripId, acceptIncomplete);
         if (report.failures.length > 0) {
           failures.push({
             tripId,

@@ -2,10 +2,12 @@
 //! "X GB used · Y GB reclaimable" and the click-to-filter list of
 //! reclaimable trips.
 //!
-//! "Reclaimable" = a trip has at least one done timelapse_jobs row AND
-//! still has source segments on disk. Deleting the originals on such a
+//! "Reclaimable" = a trip still has source segments on disk AND every
+//! timelapse it should have is finished (see `timelapse::coverage`). Deleting the originals on such a
 //! trip leaves the timelapse archive in place — that's the disk-reclaim
 //! workflow this surface exists to advertise.
+
+use std::path::Path;
 
 use rusqlite::params;
 use serde::Serialize;
@@ -14,6 +16,7 @@ use tauri::State;
 use crate::archive::{require_db, ArchiveSlot};
 use crate::db;
 use crate::error::AppError;
+use crate::timelapse::coverage;
 
 #[derive(Debug, Default, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,11 +45,12 @@ pub async fn get_library_storage_summary(
     let conn = db
         .lock()
         .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
-    compute_summary(&conn)
+    compute_summary(&conn, db.archive_root())
 }
 
 pub(crate) fn compute_summary(
     conn: &rusqlite::Connection,
+    archive_root: &Path,
 ) -> Result<LibraryStorageSummary, AppError> {
     let originals_bytes: i64 = conn.query_row(
         "SELECT COALESCE(SUM(size_bytes), 0) FROM segments",
@@ -58,30 +62,35 @@ pub(crate) fn compute_summary(
         [],
         |r| r.get(0),
     )?;
-    let reclaimable_bytes: i64 = conn.query_row(
-        "SELECT COALESCE(SUM(s.size_bytes), 0)
-         FROM segments s
-         WHERE EXISTS (
-             SELECT 1 FROM timelapse_jobs j
-             WHERE j.trip_id = s.trip_id AND j.status = ?1
-         )",
-        params![db::timelapse_jobs::STATUS_DONE],
-        |r| r.get(0),
-    )?;
+    // A finished timelapse is necessary but not sufficient; use it to
+    // narrow the list before the per-trip disk check.
     let mut stmt = conn.prepare(
-        "SELECT DISTINCT s.trip_id
+        "SELECT s.trip_id, COALESCE(SUM(s.size_bytes), 0)
          FROM segments s
-         WHERE EXISTS (
+         WHERE s.is_tombstone = 0 AND EXISTS (
              SELECT 1 FROM timelapse_jobs j
              WHERE j.trip_id = s.trip_id AND j.status = ?1
          )
+         GROUP BY s.trip_id
          ORDER BY s.trip_id",
     )?;
-    let mapped =
-        stmt.query_map(params![db::timelapse_jobs::STATUS_DONE], |r| r.get::<_, String>(0))?;
+    let (candidates, sizes): (Vec<String>, Vec<i64>) = stmt
+        .query_map(params![db::timelapse_jobs::STATUS_DONE], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<Result<Vec<(String, i64)>, _>>()?
+        .into_iter()
+        .unzip();
+    let mut reclaimable_bytes = 0;
     let mut reclaimable_trip_ids = Vec::new();
-    for row in mapped {
-        reclaimable_trip_ids.push(row?);
+    for (trip, size) in coverage::assess_trips(conn, archive_root, &candidates)?
+        .into_iter()
+        .zip(sizes)
+    {
+        if trip.is_complete() {
+            reclaimable_bytes += size;
+            reclaimable_trip_ids.push(trip.trip_id);
+        }
     }
     Ok(LibraryStorageSummary {
         total_bytes: originals_bytes + timelapse_bytes,
@@ -96,6 +105,7 @@ pub(crate) fn compute_summary(
 mod tests {
     use super::*;
     use crate::db::open_in_memory;
+    use crate::timelapse::coverage::test_support::TestArchive;
     use rusqlite::params;
 
     fn insert_trip(conn: &rusqlite::Connection, trip_id: &str) {
@@ -144,7 +154,7 @@ mod tests {
     fn empty_library_is_all_zero() {
         let db = open_in_memory().unwrap();
         let conn = db.lock().unwrap();
-        let s = compute_summary(&conn).unwrap();
+        let s = compute_summary(&conn, Path::new("/nonexistent")).unwrap();
         assert_eq!(s.total_bytes, 0);
         assert_eq!(s.originals_bytes, 0);
         assert_eq!(s.timelapse_bytes, 0);
@@ -163,44 +173,28 @@ mod tests {
         insert_done_timelapse(&conn, "t1", "8x", "F", Some(500));
         insert_done_timelapse(&conn, "t1", "8x", "I", None);
 
-        let s = compute_summary(&conn).unwrap();
+        let s = compute_summary(&conn, Path::new("/nonexistent")).unwrap();
         assert_eq!(s.originals_bytes, 3_000);
         assert_eq!(s.timelapse_bytes, 500);
         assert_eq!(s.total_bytes, 3_500);
     }
 
     #[test]
-    fn reclaimable_includes_only_trips_with_at_least_one_done_timelapse() {
+    fn reclaimable_includes_only_trips_with_every_timelapse_done() {
         let db = open_in_memory().unwrap();
         let conn = db.lock().unwrap();
+        let archive = TestArchive::new();
 
-        // Trip A: has a done timelapse + originals → reclaimable.
-        insert_trip(&conn, "A");
-        insert_segment(&conn, "sa1", "A", Some(10_000));
-        insert_segment(&conn, "sa2", "A", Some(5_000));
-        insert_done_timelapse(&conn, "A", "8x", "F", Some(400));
+        archive.add_trip(&conn, "complete", 1, "FIR");
+        archive.add_all_done(&conn, "complete", "FIR");
+        archive.add_trip(&conn, "partial", 5, "FIR");
+        archive.add_done(&conn, "partial", "8x", "I");
+        archive.add_trip(&conn, "none", 9, "FIR");
 
-        // Trip B: no timelapse at all → not reclaimable, but still
-        // contributes to originals_bytes / total_bytes.
-        insert_trip(&conn, "B");
-        insert_segment(&conn, "sb1", "B", Some(20_000));
-
-        // Trip C: only a pending timelapse → not reclaimable.
-        insert_trip(&conn, "C");
-        insert_segment(&conn, "sc1", "C", Some(7_000));
-        conn.execute(
-            "INSERT INTO timelapse_jobs
-                (trip_id, tier, channel, status, output_path, created_at_ms)
-             VALUES ('C', '8x', 'F', 'pending', NULL, 1500)",
-            [],
-        )
-        .unwrap();
-
-        let s = compute_summary(&conn).unwrap();
-        assert_eq!(s.reclaimable_trip_ids, vec!["A".to_string()]);
-        assert_eq!(s.reclaimable_bytes, 15_000);
-        assert_eq!(s.originals_bytes, 42_000);
-        assert_eq!(s.timelapse_bytes, 400);
+        let s = compute_summary(&conn, &archive.0).unwrap();
+        assert_eq!(s.reclaimable_trip_ids, vec!["complete".to_string()]);
+        assert_eq!(s.reclaimable_bytes, 1_000);
+        assert_eq!(s.originals_bytes, 3_000);
     }
 
     #[test]
@@ -212,7 +206,7 @@ mod tests {
         insert_trip(&conn, "archived");
         insert_done_timelapse(&conn, "archived", "8x", "F", Some(800));
 
-        let s = compute_summary(&conn).unwrap();
+        let s = compute_summary(&conn, Path::new("/nonexistent")).unwrap();
         assert!(s.reclaimable_trip_ids.is_empty());
         assert_eq!(s.reclaimable_bytes, 0);
         assert_eq!(s.timelapse_bytes, 800);

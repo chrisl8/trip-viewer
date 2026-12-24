@@ -3,6 +3,7 @@ import clsx from "clsx";
 import { useStore } from "../../state/store";
 import type { Trip } from "../../types/model";
 import { formatBytes } from "../../utils/format";
+import { DeleteGuardNotice, useDeleteGuard } from "./DeleteGuard";
 
 interface Props {
   trips: Trip[];
@@ -12,7 +13,9 @@ interface Props {
   busy: boolean;
   errorMessage: string | null;
   onCancel: () => void;
-  onConfirm: () => void;
+  /** Called with the trips to act on: in "originals" mode, incomplete
+   *  ones are left out unless the user accepted losing them. */
+  onConfirm: (tripIds: string[], acceptIncomplete: boolean) => void;
 }
 
 /** Sum a field across segments, returning null if *any* contributing
@@ -38,7 +41,7 @@ function originalsBytes(trips: Trip[]): number | null {
  * that out, same as `DeleteTripDialog`.
  */
 export function BulkDeleteTripsDialog({
-  trips,
+  trips: selectedTrips,
   mode,
   busy,
   errorMessage,
@@ -52,6 +55,19 @@ export function BulkDeleteTripsDialog({
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [onCancel]);
+
+  const isTrip = mode === "trip";
+  const guard = useDeleteGuard(isTrip ? [] : selectedTrips.map((t) => t.id));
+  const { incomplete, accepted } = guard;
+  const trips = useMemo(() => {
+    if (isTrip || accepted) return selectedTrips;
+    const skip = new Set(incomplete.map((c) => c.tripId));
+    return selectedTrips.filter((t) => !skip.has(t.id));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isTrip, accepted, guard.coverage, selectedTrips]);
+  const skipped = selectedTrips.length - trips.length;
+  const blocked =
+    !isTrip && (guard.coverage === null || trips.length === 0);
 
   const tripIds = useMemo(() => new Set(trips.map((t) => t.id)), [trips]);
 
@@ -80,7 +96,6 @@ export function BulkDeleteTripsDialog({
     return jobs.reduce((sum, j) => sum + (j.outputSizeBytes ?? 0), 0);
   });
 
-  const isTrip = mode === "trip";
   const title = isTrip
     ? `Delete ${trips.length} ${trips.length === 1 ? "trip" : "trips"}?`
     : `Delete originals for ${trips.length} ${trips.length === 1 ? "trip" : "trips"}?`;
@@ -146,6 +161,13 @@ export function BulkDeleteTripsDialog({
             selection are skipped.
           </p>
         )}
+        {!isTrip && <DeleteGuardNotice guard={guard} />}
+        {skipped > 0 && (
+          <p className="mt-2 text-xs text-amber-300">
+            {skipped === 1 ? "That trip" : `Those ${skipped} trips`} will be
+            skipped unless you tick the box.
+          </p>
+        )}
         {errorMessage && (
           <p className="mt-2 rounded-md bg-red-950 px-2 py-1 text-xs text-red-300">
             {errorMessage}
@@ -160,11 +182,11 @@ export function BulkDeleteTripsDialog({
             Cancel
           </button>
           <button
-            onClick={onConfirm}
-            disabled={busy}
+            onClick={() => onConfirm(trips.map((t) => t.id), accepted)}
+            disabled={busy || blocked}
             className={clsx(
               "rounded-md px-3 py-1 text-sm text-white",
-              busy
+              busy || blocked
                 ? "cursor-not-allowed bg-neutral-700"
                 : isTrip
                   ? "bg-red-700 hover:bg-red-600"

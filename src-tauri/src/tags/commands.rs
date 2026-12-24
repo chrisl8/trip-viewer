@@ -103,10 +103,14 @@ pub struct DeleteFailure {
 /// then delete the segment rows (which cascades to tags + scan_runs).
 /// Returns a per-file report so the UI can surface any paths that
 /// couldn't be trashed (drive disconnected, permission denied, etc.).
+///
+/// Refuses, before touching any file, if a trip's timelapses are
+/// incomplete and `accept_incomplete` is false.
 #[tauri::command]
 pub async fn delete_segments_to_trash(
     segment_ids: Vec<String>,
     in_memory_paths: HashMap<String, Vec<String>>,
+    accept_incomplete: bool,
     slot: State<'_, ArchiveSlot>,
 ) -> Result<DeleteReport, AppError> {
     let db = require_db(&slot)?;
@@ -121,6 +125,12 @@ pub async fn delete_segments_to_trash(
         let conn = db
             .lock()
             .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
+        crate::timelapse::coverage::ensure_originals_deletable(
+            &conn,
+            db.archive_root(),
+            &segment_ids,
+            accept_incomplete,
+        )?;
         for seg_id in &segment_ids {
             if let Some(paths) = in_memory_paths.get(seg_id) {
                 resolved.push((seg_id.clone(), paths.clone()));
