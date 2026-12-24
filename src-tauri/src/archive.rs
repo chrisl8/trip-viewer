@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use serde::Serialize;
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::app_settings::{AppSettingsHandle, RecentArchive};
 use crate::db::{self, DbHandle};
@@ -80,6 +80,7 @@ const RECENT_ARCHIVES_MAX: usize = 20;
 /// cross-OS rewrite if it hasn't run for this root yet.
 #[tauri::command]
 pub async fn open_archive(
+    app: tauri::AppHandle,
     path: String,
     slot: State<'_, ArchiveSlot>,
     settings: State<'_, AppSettingsHandle>,
@@ -97,6 +98,16 @@ pub async fn open_archive(
             raw_root.display()
         ))
     })?;
+
+    // Must come before `db::open`, which creates an empty DB if the folder
+    // doesn't have one yet.
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| AppError::Internal(format!("app data folder: {e}")))?;
+    if crate::migration_v2::adopt_legacy_db(&app_data_dir, &archive_root)? {
+        eprintln!("[archive] moved the legacy DB into {}", archive_root.display());
+    }
 
     let handle = db::open(&archive_root)?;
     if let Err(e) = crate::timelapse::cleanup::cleanup_stale_jobs(&handle) {
