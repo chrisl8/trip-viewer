@@ -183,6 +183,12 @@ Fix: set `WEBKIT_DISABLE_DMABUF_RENDERER=1` in the environment that launches the
 WEBKIT_DISABLE_DMABUF_RENDERER=1 npm run tauri dev
 ```
 
-For permanent use on a dev machine, add it to your shell config (e.g. `set -gx WEBKIT_DISABLE_DMABUF_RENDERER 1` in `~/.config/fish/config.fish`, or `export WEBKIT_DISABLE_DMABUF_RENDERER=1` in `~/.bashrc`/`~/.zshrc`). Harmless on non-NVIDIA setups — WebKit ignores the variable when the DMA-BUF path was working anyway.
+Only set it if you actually get the blank window, and prefer the one-off form over adding it to your shell config or session environment. It has a real cost: it turns off WebKit's faster rendering path, which made 4K playback visibly choppy on an NVIDIA RTX 3080 Ti under Wayland (WebKitGTK 2.54), where the workaround turned out not to be needed.
+
+If playback is choppy on Linux, check whether it is set (`printenv WEBKIT_DISABLE_DMABUF_RENDERER`) and try a run without it:
+
+```bash
+env -u WEBKIT_DISABLE_DMABUF_RENDERER npm run tauri dev
+```
 
 The released AppImage isn't affected (its WebKit bundle predates the DMA-BUF renderer change).
