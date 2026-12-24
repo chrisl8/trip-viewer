@@ -77,8 +77,8 @@ pub fn run_if_needed(
     // pipeline produces. `SegmentParent` (no Videos/ ancestor) means
     // the user scanned in place from an arbitrary folder; auto-moving
     // their DB into a hidden subfolder there would be surprising, so
-    // we leave it alone and let PR 3's archive picker handle that
-    // case explicitly.
+    // we leave it alone until they open that folder themselves (see
+    // `adopt_legacy_db`).
     let archive_root: PathBuf = {
         let conn = Connection::open(&legacy_db_path)?;
         match discover_library_root(&conn) {
@@ -88,7 +88,7 @@ pub fn run_if_needed(
                     reason: format!(
                         "segments live under {} but no Videos/ ancestor — \
                          auto-migration only handles structured archives. \
-                         Use the upcoming Open Archive UI.",
+                         It moves when the user opens that folder.",
                         p.display()
                     ),
                 });
@@ -103,8 +103,7 @@ pub fn run_if_needed(
 
     // Pre-flight: refuse if the chosen folder already has a per-archive
     // DB. Better safe than overwriting.
-    let new_db_dir = archive_root.join(".tripviewer");
-    let new_db_path = new_db_dir.join("tripviewer.db");
+    let new_db_path = archive_root.join(".tripviewer").join("tripviewer.db");
     if new_db_path.exists() {
         return Ok(MigrationOutcome::Skipped {
             reason: format!(
@@ -114,6 +113,62 @@ pub fn run_if_needed(
             ),
         });
     }
+
+    move_legacy_db(app_data_dir, &archive_root)?;
+
+    settings.update(|s| {
+        s.last_archive = Some(archive_root.to_string_lossy().into_owned());
+    })?;
+
+    Ok(MigrationOutcome::Migrated { archive_root })
+}
+
+/// Called when the user opens `archive_root` by hand. If the legacy DB is
+/// still in `app_data_dir` and describes this folder, move it in, so the
+/// archive opens with its tags, places and timelapses instead of a new
+/// empty DB. Returns whether it was moved.
+///
+/// `run_if_needed` leaves the legacy DB behind when the videos aren't
+/// under a `Videos/` folder, or when the drive was offline at launch.
+///
+/// Only an exact match counts: timelapses are looked up in
+/// `<archive_root>/Timelapses`, so moving the DB to a parent folder would
+/// break those links.
+///
+/// Callers must not open the archive if this fails. That would create an
+/// empty DB there, and the legacy one could then never be moved in.
+pub fn adopt_legacy_db(app_data_dir: &Path, archive_root: &Path) -> Result<bool, AppError> {
+    let legacy_db_path = app_data_dir.join("tripviewer.db");
+    if !legacy_db_path.exists() || archive_root.join(".tripviewer/tripviewer.db").exists() {
+        return Ok(false);
+    }
+    let legacy_root = {
+        let conn = Connection::open(&legacy_db_path)?;
+        match discover_library_root(&conn) {
+            Ok(DiscoveredRoot::Library(p) | DiscoveredRoot::SegmentParent(p)) => p,
+            // No segments, so nothing ties it to this or any folder.
+            Err(_) => return Ok(false),
+        }
+    };
+    // Compare canonical paths: the user may reach the folder through a
+    // symlink or, on Windows, with different letter case.
+    let same = match (dunce::canonicalize(&legacy_root), dunce::canonicalize(archive_root)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    if !same {
+        return Ok(false);
+    }
+    move_legacy_db(app_data_dir, archive_root)?;
+    Ok(true)
+}
+
+/// Copy the legacy DB to `<archive_root>/.tripviewer/`, verify the copy,
+/// then delete the original. The caller has checked there's no DB there.
+fn move_legacy_db(app_data_dir: &Path, archive_root: &Path) -> Result<(), AppError> {
+    let legacy_db_path = app_data_dir.join("tripviewer.db");
+    let new_db_dir = archive_root.join(".tripviewer");
+    let new_db_path = new_db_dir.join("tripviewer.db");
 
     // Checkpoint the WAL into the main file so the rename is safe to
     // do on the .db alone. Without this, an outstanding WAL would
@@ -137,7 +192,12 @@ pub fn run_if_needed(
         conn.query_row("SELECT COUNT(*) FROM segments", [], |r| r.get(0))?
     };
 
-    std::fs::copy(&legacy_db_path, &new_db_path)?;
+    if let Err(e) = std::fs::copy(&legacy_db_path, &new_db_path) {
+        // A partial file here would look like an existing archive DB and
+        // block every later attempt.
+        let _ = std::fs::remove_file(&new_db_path);
+        return Err(e.into());
+    }
 
     // Sanity-check the destination before unlinking the source. If
     // anything's off (truncated copy, schema corruption, segment count
@@ -180,11 +240,7 @@ pub fn run_if_needed(
         }
     }
 
-    settings.update(|s| {
-        s.last_archive = Some(archive_root.to_string_lossy().into_owned());
-    })?;
-
-    Ok(MigrationOutcome::Migrated { archive_root })
+    Ok(())
 }
 
 /// Rewrite `segments.master_path` to archive-relative form *and*
@@ -419,5 +475,117 @@ pub fn cleanup_orphan_files(app_data_dir: &Path) {
             Ok(()) => eprintln!("[migration_v2] removed orphan {}", orphan.display()),
             Err(e) => eprintln!("[migration_v2] could not remove {}: {e}", orphan.display()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db;
+
+    const TRIP: &str = "11111111-1111-4111-8111-111111111111";
+    const SEG: &str = "22222222-2222-4222-8222-222222222222";
+
+    /// Legacy DB in `<tmp>/appdata` describing one tagged clip in `videos`,
+    /// with a finished timelapse and a saved place.
+    fn legacy(tmp: &Path, videos: &Path) -> PathBuf {
+        let app = tmp.join("appdata");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(videos).unwrap();
+        let h = db::open_at_path(&app.join("tripviewer.db"), videos).unwrap();
+        let c = h.lock().unwrap();
+        c.execute(
+            "INSERT INTO trips (id, start_time_ms, end_time_ms, last_seen_ms) VALUES (?1, 1000, 2000, 0)",
+            [TRIP],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO segments (id, trip_id, start_time_ms, duration_s, master_path, last_seen_ms)
+             VALUES (?1, ?2, 1000, 1.0, ?3, 0)",
+            params![SEG, TRIP, videos.join("clip_F.MP4").to_string_lossy()],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO tags (segment_id, name, category, source, created_ms) VALUES (?1, 'keep', 'user', 'user', 0)",
+            [SEG],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO timelapse_jobs (trip_id, tier, channel, status, output_path, created_at_ms)
+             VALUES (?1, '8x', 'F', 'done', 'Timelapses/a.mp4', 0)",
+            [TRIP],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO places (name, lat, lon, created_ms) VALUES ('Home', 1.0, 2.0, 0)",
+            [],
+        )
+        .unwrap();
+        app
+    }
+
+    fn count(conn: &Connection, sql: &str) -> i64 {
+        conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn flat_folder_keeps_its_data_when_opened_by_hand() {
+        let tmp = tempfile::tempdir().unwrap();
+        let videos = tmp.path().join("My Dashcam");
+        let app = legacy(tmp.path(), &videos);
+        let settings = AppSettingsHandle::load(&app);
+
+        // Launch leaves a folder without Videos/ alone...
+        assert!(matches!(
+            run_if_needed(&app, &settings).unwrap(),
+            MigrationOutcome::Skipped { .. }
+        ));
+        assert!(app.join("tripviewer.db").exists());
+
+        // ...and opening it brings the data along.
+        assert!(adopt_legacy_db(&app, &videos).unwrap());
+        assert!(!app.join("tripviewer.db").exists());
+
+        let h = db::open(&videos).unwrap();
+        rebuild_for_cross_os(&h, &settings).unwrap();
+        let c = h.lock().unwrap();
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM segments WHERE master_path = 'clip_F.MP4'"), 1);
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM tags t JOIN segments s ON s.id = t.segment_id"), 1);
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM timelapse_jobs j JOIN trips t ON t.id = j.trip_id"), 1);
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM places"), 1);
+    }
+
+    #[test]
+    fn library_that_was_offline_at_launch_is_adopted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        let app = legacy(tmp.path(), &lib.join("Videos"));
+        assert!(adopt_legacy_db(&app, &lib).unwrap());
+        assert!(lib.join(".tripviewer/tripviewer.db").exists());
+    }
+
+    #[test]
+    fn opening_another_folder_leaves_the_legacy_db_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let videos = tmp.path().join("My Dashcam");
+        let app = legacy(tmp.path(), &videos);
+        let other = tmp.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        assert!(!adopt_legacy_db(&app, &other).unwrap());
+        assert!(!adopt_legacy_db(&app, tmp.path()).unwrap());
+        assert!(app.join("tripviewer.db").exists());
+        assert!(!other.join(".tripviewer").exists());
+    }
+
+    #[test]
+    fn existing_archive_db_is_never_overwritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let videos = tmp.path().join("My Dashcam");
+        let app = legacy(tmp.path(), &videos);
+        drop(db::open(&videos).unwrap());
+        assert!(!adopt_legacy_db(&app, &videos).unwrap());
+        assert!(app.join("tripviewer.db").exists());
+        let c = Connection::open(videos.join(".tripviewer/tripviewer.db")).unwrap();
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM segments"), 0);
     }
 }
