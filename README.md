@@ -47,15 +47,9 @@ The macOS build is code-signed and notarized by Apple, so you won't see Gatekeep
 3. Make it executable: `chmod +x trip-viewer_*_amd64.AppImage`
 4. Run it: `./trip-viewer_*_amd64.AppImage`
 
-**One extra requirement on Linux:** HEVC playback needs GStreamer's libav plugin. Trip Viewer will check on startup and show an install hint if it's missing. On Debian/Ubuntu:
-
-```bash
-sudo apt install gstreamer1.0-libav gstreamer1.0-plugins-bad
-```
+The AppImage includes the video decoders it needs. On newer distros, playback may be choppy, at least with NVIDIA graphics cards: the AppImage has to use an older WebKit than your system's. Running from source uses your system's WebKit and plays smoothly; see [LINUX_DEV_SETUP.md](LINUX_DEV_SETUP.md).
 
 If the window is blank, or playback is choppy or flickers, look under **Settings → Video display**. Can't see the window at all? Start Trip Viewer from a terminal with `--safe-video`.
-
-By default on Linux, only the primary channel is shown — press **M** to enable multi-channel view. This is opt-in because on some older integrated GPUs, multiple concurrent HEVC streams can overwhelm video memory. On typical modern hardware it works fine.
 
 ## What it does
 
