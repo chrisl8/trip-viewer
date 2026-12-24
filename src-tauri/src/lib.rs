@@ -19,6 +19,7 @@ mod storage;
 mod tags;
 mod timelapse;
 mod trips;
+mod video_display;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod video_server;
 mod window_fit;
@@ -80,6 +81,13 @@ fn install_panic_hook(log_dir: std::path::PathBuf) {
     }));
 }
 
+/// Persist window size/position across runs. Skip VISIBLE so a window
+/// closed while hidden (e.g., after a crash) doesn't come back invisible.
+fn window_state_flags() -> tauri_plugin_window_state::StateFlags {
+    use tauri_plugin_window_state::StateFlags;
+    StateFlags::all() - StateFlags::VISIBLE
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -94,10 +102,7 @@ pub fn run() {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let video_port: u16 = 0;
 
-    // Persist window size/position across runs. Skip VISIBLE so a window
-    // closed while hidden (e.g., after a crash) doesn't come back invisible.
-    let window_state_flags =
-        tauri_plugin_window_state::StateFlags::all() - tauri_plugin_window_state::StateFlags::VISIBLE;
+    let window_state_flags = window_state_flags();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -303,6 +308,10 @@ pub fn run() {
             storage::get_library_storage_summary,
             startup::get_startup_status,
             get_video_port,
+            video_display::get_video_display,
+            video_display::set_video_display,
+            video_display::confirm_video_display,
+            video_display::restart_for_video_display,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -53,6 +53,8 @@ The macOS build is code-signed and notarized by Apple, so you won't see Gatekeep
 sudo apt install gstreamer1.0-libav gstreamer1.0-plugins-bad
 ```
 
+If the window is blank, or playback is choppy or flickers, look under **Settings → Video display**. Can't see the window at all? Start Trip Viewer from a terminal with `--safe-video`.
+
 By default on Linux, only the primary channel is shown — press **M** to enable multi-channel view. This is opt-in because on some older integrated GPUs, multiple concurrent HEVC streams can overwhelm video memory. On typical modern hardware it works fine.
 
 ## What it does
