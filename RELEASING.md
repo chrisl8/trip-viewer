@@ -49,7 +49,11 @@ Go to [github.com/chrisl8/trip-viewer](https://github.com/chrisl8/trip-viewer) >
 
 ## Before tagging: pre-flight check
 
-Two checks run automatically on every push to `main` and every PR, in the `Verify updater (dry run)` workflow:
+Two workflows run automatically on every push to `main` and every PR. Wait for both to be green on `main` before tagging.
+
+**`Build and test`** compiles the app and runs clippy and all tests on Windows, Linux and Apple Silicon macOS, and checks that the Intel Mac target compiles. It skips changes that only touch Markdown files, and it doesn't build installers. GitHub sometimes has no Mac runner free: a *cancelled* Mac job means re-run it, not that the code is broken. See [github.com/chrisl8/trip-viewer/actions/workflows/ci.yml](https://github.com/chrisl8/trip-viewer/actions/workflows/ci.yml).
+
+**`Verify updater (dry run)`** makes two checks:
 
 - Signs and verifies a throwaway stub artifact end-to-end via `scripts/verify-updater.sh`.
 - Exercises `scripts/check-signing-key.sh` against a throwaway tauri-generated keypair — the same script the release workflow runs against the real GitHub secret before building.

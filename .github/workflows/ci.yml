@@ -1,0 +1,104 @@
+name: Build and test
+
+# Compiles and tests the app on every platform we ship, so a break shows up on
+# the push that caused it instead of on release day. Builds no installers and
+# uses no secrets; release.yml covers packaging and signing.
+
+on:
+  push:
+    branches:
+      - main
+      - ci/build-and-test  # TEMPORARY: first run only, remove before merging
+    paths-ignore: ['**.md']
+  pull_request:
+    branches: [main]
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: lts/*
+
+      - run: npm ci
+
+      - name: Type-check and build
+        run: npm run build
+
+      - run: npm test
+
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        # No Intel Mac runner: its release build takes over 40 minutes. The
+        # Apple Silicon job checks that the Intel target still compiles.
+        platform: [windows-latest, ubuntu-22.04, macos-latest]
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: lts/*
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: ${{ matrix.platform == 'macos-latest' && 'x86_64-apple-darwin' || '' }}
+
+      # Keep in step with the list in release.yml.
+      - name: Install Linux system dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt update
+          sudo apt install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            pkg-config \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libxdo-dev \
+            file \
+            gstreamer1.0-libav \
+            gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad \
+            gstreamer1.0-plugins-ugly
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - run: npm ci
+
+      # Tauri embeds dist/ at compile time, so this has to come before cargo.
+      - run: npm run build
+
+      - name: Clippy
+        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml -- -W clippy::all -D warnings
+
+      # Still worth knowing when clippy has already failed the job.
+      - name: Tests
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+
+      - name: Check the Intel Mac target compiles
+        if: ${{ !cancelled() && matrix.platform == 'macos-latest' }}
+        run: cargo check --locked --manifest-path src-tauri/Cargo.toml --target x86_64-apple-darwin
