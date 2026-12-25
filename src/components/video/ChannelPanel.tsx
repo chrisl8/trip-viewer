@@ -235,7 +235,7 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
         onClick={onClick}
         onDoubleClick={onDoubleClick}
         className={clsx(
-          "group relative h-full w-full overflow-hidden rounded-md bg-black fullscreen:rounded-none",
+          "group relative h-full w-full overflow-hidden rounded-md bg-black [&:fullscreen]:rounded-none",
           (onClick || onDoubleClick) && "cursor-pointer",
         )}
       >
@@ -327,7 +327,7 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
           </div>
         )}
 
-        <div className="absolute left-2 top-2 flex flex-col items-start gap-1 group-fullscreen:hidden">
+        <div className="absolute left-2 top-2 flex flex-col items-start gap-1 group-[:fullscreen]:hidden">
           <div
             className={clsx(
               "rounded px-2 py-1 text-xs font-medium uppercase tracking-wide backdrop-blur",
