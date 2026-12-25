@@ -6,9 +6,7 @@ name: Build and test
 
 on:
   push:
-    branches:
-      - main
-      - ci/build-and-test  # TEMPORARY: first run only, remove before merging
+    branches: [main]
     paths-ignore: ['**.md']
   pull_request:
     branches: [main]
