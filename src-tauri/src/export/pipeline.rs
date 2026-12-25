@@ -183,6 +183,19 @@ fn render_map_video(
     Ok(())
 }
 
+/// ffmpeg doesn't reliably fail when a file in a concat list is missing: it
+/// can stop that camera early and still report success.
+fn check_recordings_exist(prepared: &Prepared) -> Result<(), AppError> {
+    for file in prepared.channel_files.iter().flatten() {
+        if !Path::new(file).is_file() {
+            return Err(err(format!(
+                "a recording in this part of the trip is missing: {file}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub fn run_export(
     args: &StartExportArgs,
     ffmpeg_path: &str,
@@ -191,6 +204,7 @@ pub fn run_export(
     on_progress: Arc<dyn Fn(f64) + Send + Sync>,
 ) -> Result<ExportOutcome, AppError> {
     let mut prepared = prepare(args)?;
+    check_recordings_exist(&prepared)?;
     let output = normalize_output_path(&args.output_path);
 
     // Never write over a source recording.
@@ -469,5 +483,24 @@ mod tests {
             partial_path(Path::new("/a/clip.mp4")),
             PathBuf::from("/a/.clip.mp4.partial.mp4")
         );
+    }
+
+    #[test]
+    fn a_missing_recording_is_reported_before_anything_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out").join("clip.mp4");
+        let json = serde_json::json!({
+            "outputPath": out, "cameraKind": "wolfBox",
+            "segments": [{"durationS": 60.0, "files": [
+                {"label": "Front", "path": dir.path().join("gone_F.MP4")}]}],
+            "startS": 0, "durationS": 10, "layout": "side", "slotSize": "medium",
+            "pipEdge": "top", "quality": "balanced", "mainLabel": "Front",
+            "slotLabels": null, "showMap": false, "audio": []
+        });
+        let args: StartExportArgs = serde_json::from_value(json).unwrap();
+        let cancel = CancelFlag::default();
+        let e = run_export(&args, "ffmpeg", &cancel, None, Arc::new(|_| {})).unwrap_err();
+        assert!(e.to_string().contains("gone_F.MP4"), "{e}");
+        assert!(!out.parent().unwrap().exists());
     }
 }

@@ -17,17 +17,26 @@ export function compareLabels(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+/**
+ * Clips that can be exported. An unreadable recording (typically the last
+ * one, cut off when the car lost power) is kept in the trip with a length
+ * of 0; it adds no time, so leaving it out doesn't move anything else.
+ */
+function playableSegments(trip: Trip): Trip["segments"] {
+  return trip.segments.filter((seg) => seg.durationS > 0);
+}
+
 /** Every channel label that appears in the trip, in canonical order. */
 export function tripChannelLabels(trip: Trip): string[] {
   const seen = new Set<string>();
-  for (const seg of trip.segments) {
+  for (const seg of playableSegments(trip)) {
     for (const ch of seg.channels) seen.add(ch.label);
   }
   return [...seen].sort(compareLabels);
 }
 
 export function tripSegmentsForExport(trip: Trip): ExportSegmentArg[] {
-  return trip.segments.map((seg) => ({
+  return playableSegments(trip).map((seg) => ({
     durationS: seg.durationS,
     files: seg.channels.map((ch) => ({ label: ch.label, path: ch.filePath })),
   }));

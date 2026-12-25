@@ -103,6 +103,18 @@ describe("tripSegmentsForExport", () => {
   });
 });
 
+describe("a trip with an unreadable recording", () => {
+  const cutOff: Trip = {
+    ...trip,
+    segments: [...trip.segments, seg("c", 0, [ch("Other", "/o/c.mp4")])],
+  };
+
+  it("leaves it out of the export", () => {
+    expect(tripSegmentsForExport(cutOff)).toEqual(tripSegmentsForExport(trip));
+    expect(tripChannelLabels(cutOff)).toEqual(tripChannelLabels(trip));
+  });
+});
+
 describe("defaultClipFileName", () => {
   it("uses the trip's wall-clock time plus the offset", () => {
     expect(defaultClipFileName(trip, 0)).toBe("TripViewer_20261023-142100.mp4");
