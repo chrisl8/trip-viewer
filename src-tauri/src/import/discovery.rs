@@ -1,3 +1,6 @@
+// SD-card detection isn't implemented on macOS yet, so nothing calls these there.
+#![cfg_attr(target_os = "macos", allow(dead_code))]
+
 use crate::error::AppError;
 use crate::import::types::ImportSource;
 use crate::scan::naming::CameraKind;

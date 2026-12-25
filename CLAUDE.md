@@ -31,6 +31,8 @@ cargo test --manifest-path src-tauri/Cargo.toml test_copy_and_hash_matches_hash_
 cargo clippy --manifest-path src-tauri/Cargo.toml -- -W clippy::all
 ```
 
+`.github/workflows/ci.yml` runs these checks on Windows, Linux and macOS for every push to `main` and every PR, with clippy warnings as errors.
+
 ## Architecture
 
 Trip Viewer is a **Tauri v2** desktop app: Rust backend (`src-tauri/src/`) communicates with a React/TypeScript frontend (`src/`) via Tauri commands and events. Targets Windows (NSIS installer) and Linux (AppImage; Flatpak planned). Windows is the primary development platform; the Linux port relies on WebKitGTK 4.1 and GStreamer for video rendering.
