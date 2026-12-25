@@ -163,8 +163,11 @@ pub fn adopt_legacy_db(app_data_dir: &Path, archive_root: &Path) -> Result<bool,
     Ok(true)
 }
 
+/// The 0.3.x DB as it was before the update, kept in `app_data_dir`.
+const LEGACY_BACKUP: &str = "tripviewer-before-0.4.db";
+
 /// Copy the legacy DB to `<archive_root>/.tripviewer/`, verify the copy,
-/// then delete the original. The caller has checked there's no DB there.
+/// then set the original aside as [`LEGACY_BACKUP`]. The caller has checked there's no DB there.
 fn move_legacy_db(app_data_dir: &Path, archive_root: &Path) -> Result<(), AppError> {
     let legacy_db_path = app_data_dir.join("tripviewer.db");
     let new_db_dir = archive_root.join(".tripviewer");
@@ -227,8 +230,10 @@ fn move_legacy_db(app_data_dir: &Path, archive_root: &Path) -> Result<(), AppErr
         )));
     }
 
-    // Self-check passed. Now safe to delete the legacy file.
-    std::fs::remove_file(&legacy_db_path)?;
+    // Self-check passed. Set the legacy file aside under a name nothing
+    // reads, rather than deleting it: tags can't be recreated, so if a later
+    // step of the update goes wrong this is the only way to get them back.
+    std::fs::rename(&legacy_db_path, app_data_dir.join(LEGACY_BACKUP))?;
 
     // Sweep stale WAL/SHM files left at the legacy location. After
     // wal_checkpoint(TRUNCATE) and the source delete these have no
@@ -249,7 +254,7 @@ fn move_legacy_db(app_data_dir: &Path, archive_root: &Path) -> Result<(), AppErr
 ///
 /// Cascades through every FK column so tag and timelapse-job links
 /// survive: `tags.segment_id`, `tags.trip_id`, `scan_runs.segment_id`,
-/// `segments.trip_id`, `timelapse_jobs.trip_id`,
+/// `segments.trip_id`, `timelapse_jobs.trip_id`, `trip_gps.trip_id`,
 /// `manual_trip_merges.{primary,absorbed}_trip_id`.
 ///
 /// Idempotent at the call site: gated by
@@ -282,6 +287,15 @@ pub fn rebuild_for_cross_os(
     })?;
 
     Ok(RebuildOutcome::Migrated { segments_remapped })
+}
+
+/// Whether stored paths and ids are known to match what a scan produces.
+///
+/// Until they are, a scan must not save: it deletes rows for clips it didn't
+/// see, and every clip looks unseen if its row still has the old id.
+pub fn is_rebuilt(settings: &AppSettingsHandle, archive_root: &Path) -> bool {
+    let root = archive_root.to_string_lossy();
+    settings.read().cross_os_migrated_archives.iter().any(|p| *p == root)
 }
 
 pub enum RebuildOutcome {
@@ -454,9 +468,13 @@ fn rebuild_in_transaction(db: &DbHandle, archive_str: &str) -> Result<usize, App
         .lock()
         .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
     let tx = conn.transaction()?;
+    // `trip_gps.trip_id` is a real foreign key, and startup may already have
+    // saved tracks under the old ids. Child and parent can't change in one
+    // statement, so check the key at commit. Resets itself after the commit.
+    tx.pragma_update(None, "defer_foreign_keys", "ON")?;
 
-    // Cascade FK-style references first (while old IDs still resolve
-    // in segments/trips). No FK CONSTRAINTs in our schema, so the
+    // Cascade references first (while old IDs still resolve in
+    // segments/trips). Only `trip_gps` has a constraint; for the rest the
     // ordering is for code-level consistency rather than DB safety.
     for (old_id, new_id) in &seg_id_remap {
         tx.execute(
@@ -471,6 +489,10 @@ fn rebuild_in_transaction(db: &DbHandle, archive_str: &str) -> Result<usize, App
     for (old_id, new_id) in &trip_id_remap {
         tx.execute(
             "UPDATE tags SET trip_id = ?1 WHERE trip_id = ?2",
+            params![new_id, old_id],
+        )?;
+        tx.execute(
+            "UPDATE trip_gps SET trip_id = ?1 WHERE trip_id = ?2",
             params![new_id, old_id],
         )?;
         tx.execute(
@@ -592,12 +614,16 @@ mod tests {
         ));
         assert!(app.join("tripviewer.db").exists());
 
-        // ...and opening it brings the data along.
+        // ...and opening it brings the data along, keeping the original.
+        assert!(!is_rebuilt(&settings, &dunce::canonicalize(&videos).unwrap()));
         assert!(adopt_legacy_db(&app, &videos).unwrap());
         assert!(!app.join("tripviewer.db").exists());
+        let backup = Connection::open(app.join(LEGACY_BACKUP)).unwrap();
+        assert_eq!(count(&backup, "SELECT COUNT(*) FROM tags"), 1);
 
         let h = db::open(&videos).unwrap();
         rebuild_for_cross_os(&h, &settings).unwrap();
+        assert!(is_rebuilt(&settings, h.archive_root()));
         let c = h.lock().unwrap();
         assert_eq!(count(&c, "SELECT COUNT(*) FROM segments WHERE master_path = 'clip_F.MP4'"), 1);
         assert_eq!(count(&c, "SELECT COUNT(*) FROM tags t JOIN segments s ON s.id = t.segment_id"), 1);
@@ -738,5 +764,34 @@ mod tests {
         assert_eq!(count(&c, "SELECT COUNT(*) FROM trips"), 1);
         assert_eq!(count(&c, "SELECT COUNT(*) FROM tags t JOIN segments s ON s.id = t.segment_id"), 1);
         assert_eq!(count(&c, "SELECT COUNT(*) FROM timelapse_jobs j JOIN trips t ON t.id = j.trip_id"), 1);
+    }
+
+    /// Startup works out each trip's GPS track before the ids change, so the
+    /// tracks (a real foreign key to `trips`) have to move with them.
+    #[test]
+    fn trip_with_a_saved_gps_track_keeps_its_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = dunce::canonicalize(tmp.path()).unwrap().join("lib");
+        let app = legacy(tmp.path(), &lib.join("Videos"));
+        let settings = AppSettingsHandle::load(&app);
+        assert!(matches!(
+            run_if_needed(&app, &settings).unwrap(),
+            MigrationOutcome::Migrated { .. }
+        ));
+        let h = db::open(&lib).unwrap();
+        h.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO trip_gps (trip_id, points_json, point_count, parser_version, created_at_ms)
+                 VALUES (?1, '[]', 0, 1, 0)",
+                [TRIP],
+            )
+            .unwrap();
+
+        rebuild_for_cross_os(&h, &settings).unwrap();
+        let c = h.lock().unwrap();
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM segments WHERE master_path = 'Videos/clip_F.MP4'"), 1);
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM tags t JOIN segments s ON s.id = t.segment_id"), 1);
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM trip_gps g JOIN trips t ON t.id = g.trip_id"), 1);
     }
 }
