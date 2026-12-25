@@ -366,6 +366,7 @@ export const useStore = create<AppState>((set) => ({
 
   timelapseRunning: false,
   timelapseScanning: false,
+  timelapseGpuFellBack: false,
   timelapseGpuWaiting: false,
   timelapseProgress: null,
   timelapseLastResult: null,
@@ -1104,11 +1105,14 @@ export const useStore = create<AppState>((set) => ({
     set({
       timelapseRunning: true,
       timelapseScanning: true,
+      timelapseGpuFellBack: false,
       timelapseProgress: null,
       timelapseLastResult: null,
     });
     try {
-      await ipcStartTimelapse(args);
+      const { gpuFellBack } = await ipcStartTimelapse(args);
+      set({ timelapseGpuFellBack: gpuFellBack });
+      void useStore.getState().refreshTimelapseSettings();
     } catch (e) {
       console.error("startTimelapseRun failed", e);
       set({ timelapseRunning: false, timelapseScanning: false });

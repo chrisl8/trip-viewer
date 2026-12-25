@@ -140,16 +140,7 @@ pub fn probe_ffmpeg(path: &str) -> Result<FfmpegCapabilities, AppError> {
     // existing upstream capability shape and CPU fallback. A compiled NVENC
     // entry is not evidence that a usable NVIDIA device is installed.
     let nvenc_hevc = if encoders_text.contains("hevc_nvenc") {
-        match verify_nvenc_pipeline(path) {
-            Ok(()) => true,
-            Err(error) => {
-                eprintln!(
-                    "[timelapse] NVENC runtime probe unavailable; using CPU: {}",
-                    AppError::from(error)
-                );
-                false
-            }
-        }
+        nvenc_usable(path)
     } else {
         false
     };
@@ -163,6 +154,29 @@ pub fn probe_ffmpeg(path: &str) -> Result<FfmpegCapabilities, AppError> {
         version: version_line,
         nvenc_hevc,
     })
+}
+
+/// One failed test encode shouldn't move a whole batch to the CPU, so a
+/// failure is tried again. A GPU that is merely out of memory counts as
+/// usable: `GpuGate` makes the encodes wait until there is room.
+fn nvenc_usable(path: &str) -> bool {
+    for attempt in 1..=2 {
+        if attempt > 1 {
+            thread::sleep(Duration::from_secs(1));
+        }
+        match verify_nvenc_pipeline(path) {
+            Ok(()) => return true,
+            Err(error) if error.is_gpu_busy() => {
+                eprintln!("[timelapse] NVENC test ran out of GPU memory; encodes will wait");
+                return true;
+            }
+            Err(error) => eprintln!(
+                "[timelapse] NVENC test failed (attempt {attempt}/2): {}",
+                AppError::from(error)
+            ),
+        }
+    }
+    false
 }
 
 fn verify_nvenc_pipeline(path: &str) -> Result<(), RunError> {
@@ -962,6 +976,42 @@ exit 1
         let caps = probe_ffmpeg(binary.to_str().unwrap()).unwrap();
         assert!(!caps.nvenc_hevc);
         assert!(matches!(Encoder::pick(&caps), Encoder::LibX265));
+    }
+
+    /// A fake ffmpeg that lists NVENC and runs `encode` for test encodes.
+    /// `$DIR` is its own folder.
+    #[cfg(unix)]
+    fn nvenc_result_when(encode: &str) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("synthetic-ffmpeg");
+        let script = format!(
+            r#"#!/bin/sh
+DIR=$(dirname "$0")
+if [ "$1" = -version ]; then echo 'ffmpeg version synthetic'; exit 0; fi
+if [ "$2" = -encoders ]; then echo 'hevc_nvenc libx265'; exit 0; fi
+{encode}
+"#
+        );
+        fs::write(&binary, script).unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+        probe_ffmpeg(binary.to_str().unwrap()).unwrap().nvenc_hevc
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn one_failed_nvenc_test_is_tried_again() {
+        assert!(nvenc_result_when(
+            r#"[ -e "$DIR/failed" ] && exit 0; touch "$DIR/failed"; exit 1"#
+        ));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_gpu_that_is_only_out_of_memory_is_still_used() {
+        assert!(nvenc_result_when(
+            "echo 'cuvidCreateDecoder failed: CUDA_ERROR_OUT_OF_MEMORY' >&2; exit 1"
+        ));
     }
 
     #[test]

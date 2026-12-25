@@ -202,7 +202,7 @@ export function FfmpegConfig({ onClose }: Props) {
               <span className="ml-2 text-neutral-400">
                 {caps.nvencHevc
                   ? "· NVENC available (fast GPU encoding)"
-                  : "· NVENC not found (will use CPU encoding)"}
+                  : "· NVENC not usable (will use CPU encoding)"}
               </span>
             </div>
           )}

@@ -102,8 +102,12 @@ export function clearFfmpegQuarantine(path: string): Promise<void> {
   return invoke<void>("clear_ffmpeg_quarantine", { path });
 }
 
-export function startTimelapse(args: StartTimelapseArgs): Promise<void> {
-  return invoke<void>("start_timelapse", { args });
+/** `gpuFellBack`: NVENC worked when ffmpeg was set up but not now, so
+ *  this run uses the much slower CPU encoder. */
+export function startTimelapse(
+  args: StartTimelapseArgs,
+): Promise<{ gpuFellBack: boolean }> {
+  return invoke("start_timelapse", { args });
 }
 
 export function cancelTimelapse(): Promise<void> {

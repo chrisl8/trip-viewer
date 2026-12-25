@@ -62,6 +62,16 @@ impl From<RunError> for AppError {
     }
 }
 
+impl RunError {
+    /// The GPU works but is full right now, so waiting would help.
+    pub fn is_gpu_busy(&self) -> bool {
+        match self {
+            RunError::Exit { stderr, .. } => is_out_of_memory(stderr, query_gpu_memory()),
+            RunError::Other(_) => false,
+        }
+    }
+}
+
 type Probe<'a> = Box<dyn Fn() -> Option<GpuMemory> + Sync + 'a>;
 type Notify<'a> = Box<dyn Fn(bool) + Sync + 'a>;
 

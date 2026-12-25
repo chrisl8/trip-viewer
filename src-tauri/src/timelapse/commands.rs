@@ -131,6 +131,14 @@ pub struct StartTimelapseArgs {
     pub scope: JobScope,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelapseStarted {
+    /// NVENC worked when ffmpeg was set up but not now, so this run uses
+    /// the much slower CPU encoder.
+    pub gpu_fell_back: bool,
+}
+
 /// Kick off a background timelapse run. Returns immediately; progress
 /// arrives via `timelapse:start` / `timelapse:progress` / `timelapse:done`
 /// events. Errors if ffmpeg is not yet configured or another run is
@@ -142,8 +150,17 @@ pub async fn start_timelapse(
     slot: State<'_, ArchiveSlot>,
     settings: State<'_, AppSettingsHandle>,
     worker_state: State<'_, SharedWorkerState>,
-) -> Result<(), AppError> {
+) -> Result<TimelapseStarted, AppError> {
     let db = require_db(&slot)?;
+    // Checked again when the run is claimed below; this avoids testing the
+    // GPU while another run is using it.
+    if worker_state
+        .lock()
+        .map_err(|_| AppError::Internal("timelapse worker state poisoned".into()))?
+        .running
+    {
+        return Err(AppError::Internal("timelapse already running".into()));
+    }
     let s = settings.read();
     let ffmpeg_path = s.ffmpeg_path.ok_or_else(|| {
         AppError::Internal("ffmpeg not configured — set path in settings first".into())
@@ -154,11 +171,17 @@ pub async fn start_timelapse(
     let caps = tauri::async_runtime::spawn_blocking(move || ffmpeg::probe_ffmpeg(&probe_path))
         .await
         .map_err(|error| AppError::Internal(format!("FFmpeg probe failed: {error}")))??;
-    let refreshed = caps.clone();
-    settings.update(move |s| {
-        s.ffmpeg_version = Some(refreshed.version);
-        s.nvenc_hevc = Some(refreshed.nvenc_hevc);
-    })?;
+    // The failure may be temporary, so keep the saved result: the next run
+    // tests again and can still tell the user if it falls back. Only the
+    // Test button turns NVENC off for good.
+    let gpu_fell_back = s.nvenc_hevc == Some(true) && !caps.nvenc_hevc;
+    if !gpu_fell_back {
+        let refreshed = caps.clone();
+        settings.update(move |s| {
+            s.ffmpeg_version = Some(refreshed.version);
+            s.nvenc_hevc = Some(refreshed.nvenc_hevc);
+        })?;
+    }
     let concurrency_override = s.timelapse_max_concurrent_jobs.map(|n| n as usize);
 
     // Concurrency: explicit override wins, otherwise auto-detect from
@@ -239,7 +262,7 @@ pub async fn start_timelapse(
         );
     });
 
-    Ok(())
+    Ok(TimelapseStarted { gpu_fell_back })
 }
 
 #[tauri::command]

@@ -19,6 +19,9 @@ export interface TimelapseSlice {
   timelapseScanning: boolean;
   /** True while encodes are held back waiting for free GPU memory. */
   timelapseGpuWaiting: boolean;
+  /** The current (or last) run uses the CPU because the graphics card
+   *  that used to work failed its test. */
+  timelapseGpuFellBack: boolean;
   /** Progress event from the last `timelapse:progress` tick. */
   timelapseProgress: TimelapseProgressEvent | null;
   /** Set when `timelapse:done` fires; cleared when a new run starts. */

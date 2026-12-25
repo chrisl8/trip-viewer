@@ -116,6 +116,7 @@ export function TimelapseView() {
   const running = useStore((s) => s.timelapseRunning);
   const scanning = useStore((s) => s.timelapseScanning);
   const gpuWaiting = useStore((s) => s.timelapseGpuWaiting);
+  const gpuFellBack = useStore((s) => s.timelapseGpuFellBack);
   const progress = useStore((s) => s.timelapseProgress);
   const lastResult = useStore((s) => s.timelapseLastResult);
   const startMs = useStore((s) => s.timelapseStartMs);
@@ -545,6 +546,21 @@ export function TimelapseView() {
               )}
             </div>
           </section>
+        )}
+
+        {gpuFellBack && (
+          <div className="mb-6 rounded-md border border-amber-700 bg-amber-950/60 px-3 py-2 text-xs text-amber-200">
+            <div className="font-medium text-amber-100">
+              {running
+                ? "Encoding on the CPU, which is much slower"
+                : "The last run used the CPU, which is much slower"}
+            </div>
+            <div className="mt-1">
+              The graphics card worked before, but failed its test when this
+              run started. A driver update that needs a restart is a common
+              cause. The next run will try the graphics card again.
+            </div>
+          </div>
         )}
 
         {lastResult && !running && (
