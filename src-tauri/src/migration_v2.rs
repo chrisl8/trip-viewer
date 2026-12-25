@@ -26,7 +26,7 @@
 //! discovery fails), the legacy file stays where it is and we re-check
 //! every launch.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection};
@@ -289,6 +289,55 @@ pub enum RebuildOutcome {
     Migrated { segments_remapped: usize },
 }
 
+/// Relativizes stored paths that may reach the archive root by another name.
+///
+/// 0.3.x stored paths the way the user reached the folder, while the root
+/// here is resolved. They differ for a symlink, a Windows drive letter mapped
+/// to a network share, or `/home` on distros where it links to `/var/home`.
+struct RootAliases {
+    root: PathBuf,
+    /// Names for the root seen so far, starting with the resolved one.
+    known: Vec<String>,
+    /// Folders already checked and found to be outside the archive, so a
+    /// library with many such rows doesn't hit the disk for each one.
+    outside: HashSet<PathBuf>,
+}
+
+impl RootAliases {
+    fn new(archive_str: &str) -> Self {
+        Self {
+            root: PathBuf::from(archive_str),
+            known: vec![archive_str.to_string()],
+            outside: HashSet::new(),
+        }
+    }
+
+    fn relativize(&mut self, stored: &str) -> Option<String> {
+        if let Some(rel) = self.known.iter().find_map(|k| paths::relativize_str(stored, k)) {
+            return Some(rel);
+        }
+        let path = Path::new(stored);
+        let parent = path.parent().filter(|_| path.is_absolute())?;
+        if self.outside.contains(parent) {
+            return None;
+        }
+        // Look for the ancestor that *is* the root, rather than resolving the
+        // file itself: the file may be gone, and a link inside the archive
+        // must stay in the path because that's how the scanner sees it.
+        let alias = parent
+            .ancestors()
+            .find(|a| dunce::canonicalize(a).is_ok_and(|c| c == self.root));
+        let Some(alias) = alias else {
+            self.outside.insert(parent.to_path_buf());
+            return None;
+        };
+        let alias = alias.to_string_lossy().into_owned();
+        let rel = paths::relativize_str(stored, &alias);
+        self.known.push(alias);
+        rel
+    }
+}
+
 fn rebuild_in_transaction(db: &DbHandle, archive_str: &str) -> Result<usize, AppError> {
     // Snapshot rows we may need to remap. Done with a short-lived lock
     // so we can release before re-locking for the transaction; SQLite
@@ -351,9 +400,10 @@ fn rebuild_in_transaction(db: &DbHandle, archive_str: &str) -> Result<usize, App
 
     let mut seg_id_remap: HashMap<String, String> = HashMap::new();
     let mut seg_path_remap: HashMap<String, String> = HashMap::new();
+    let mut aliases = RootAliases::new(archive_str);
 
     for s in &segs {
-        let Some(rel) = paths::relativize_str(&s.master_path, archive_str) else {
+        let Some(rel) = aliases.relativize(&s.master_path) else {
             // Path doesn't live under archive_root — leave the row
             // alone. Its UUID stays absolute-derived, which is OS-
             // specific but at least internally consistent. PR 3's
@@ -587,5 +637,71 @@ mod tests {
         assert!(app.join("tripviewer.db").exists());
         let c = Connection::open(videos.join(".tripviewer/tripviewer.db")).unwrap();
         assert_eq!(count(&c, "SELECT COUNT(*) FROM segments"), 0);
+    }
+
+    /// 0.3.x stored paths the way the user reached the folder. Through a
+    /// symlink or a mapped network drive that isn't the resolved path
+    /// `db::open` uses, and rows left unmatched are deleted by the next scan.
+    #[cfg(unix)]
+    #[test]
+    fn library_reached_through_a_symlink_keeps_its_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        std::fs::create_dir_all(real.join("Videos")).unwrap();
+        let alias = tmp.path().join("alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let app = legacy(tmp.path(), &alias.join("Videos"));
+        let settings = AppSettingsHandle::load(&app);
+        assert!(matches!(
+            run_if_needed(&app, &settings).unwrap(),
+            MigrationOutcome::Migrated { .. }
+        ));
+
+        let h = db::open(&alias).unwrap();
+        rebuild_for_cross_os(&h, &settings).unwrap();
+        let mut c = h.lock().unwrap();
+        let path: String = c
+            .query_row("SELECT master_path FROM segments", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(path, "Videos/clip_F.MP4");
+
+        // A scan now finds the same clip under the same id, so its clean-up
+        // of rows it didn't see has nothing to delete.
+        let root = h.archive_root().to_path_buf();
+        let start_time = chrono::DateTime::from_timestamp_millis(1000).unwrap().naive_utc();
+        let id = derive_segment_id("Videos/clip_F.MP4", start_time);
+        let kind = crate::scan::naming::CameraKind::WolfBox;
+        let trip = crate::model::Trip {
+            id: derive_trip_id(id),
+            start_time,
+            end_time: start_time,
+            segments: vec![crate::model::Segment {
+                id,
+                start_time,
+                duration_s: 1.0,
+                is_event: false,
+                channels: vec![crate::model::Channel {
+                    label: "Front".into(),
+                    file_path: root.join("Videos/clip_F.MP4").to_string_lossy().into_owned(),
+                    width: None,
+                    height: None,
+                    fps_num: None,
+                    fps_den: None,
+                    codec: None,
+                    has_gpmd_track: false,
+                }],
+                gps_supported: true,
+                camera_kind: kind,
+                size_bytes: None,
+                is_tombstone: false,
+            }],
+            camera_kind: kind,
+            gps_supported: true,
+            archive_only: false,
+        };
+        db::segments::persist_and_gc(&mut c, &[trip], 5000, &root).unwrap();
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM trips"), 1);
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM tags t JOIN segments s ON s.id = t.segment_id"), 1);
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM timelapse_jobs j JOIN trips t ON t.id = j.trip_id"), 1);
     }
 }
