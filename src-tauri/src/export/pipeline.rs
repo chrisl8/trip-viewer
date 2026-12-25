@@ -4,18 +4,20 @@
 //! way out, success or not.
 
 use std::fs;
-use std::io::BufWriter;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use crate::error::AppError;
-use crate::export::layout::{build_args, map_tile_size, ExportSpec};
+use crate::export::layout::{build_args, map_tile_size, ExportSpec, MAP_FPS};
 use crate::export::minimap::{render_frames, Backdrop, TrackPoint};
 use crate::export::plan::{prepare, MapStyle, Prepared, StartExportArgs};
 use crate::export::runner::run_with_progress;
 use crate::export::tiles::{choose_view, render_backdrop, HttpTiles, TileSource, TILE_URL};
 use crate::gps;
-use crate::timelapse::ffmpeg::ffmpeg_command;
+use crate::timelapse::ffmpeg::{ffmpeg_command, tail_lines};
 use crate::timelapse::CancelFlag;
 
 #[derive(Debug)]
@@ -88,10 +90,104 @@ fn build_backdrop(
     Ok(Backdrop { rgb, view })
 }
 
+/// True when `path` has an audio stream (or when that can't be told, so
+/// the real run reports the problem). Run without an output file ffmpeg
+/// only lists the streams and exits with an error, which is fine here.
+fn has_audio_stream(ffmpeg_path: &str, path: &str) -> bool {
+    let out = ffmpeg_command(ffmpeg_path)
+        .args(["-hide_banner", "-nostdin", "-i"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output();
+    let Ok(out) = out else {
+        return true;
+    };
+    let text = String::from_utf8_lossy(&out.stderr);
+    let mut streams = text
+        .lines()
+        .filter(|l| l.trim_start().starts_with("Stream #"))
+        .peekable();
+    streams.peek().is_none() || streams.any(|l| l.contains(" Audio:"))
+}
+
+/// Leave out the sound of channels whose recordings have no audio track
+/// (the filter graph needs one), with a warning.
+fn drop_channels_without_sound(prepared: &mut Prepared, ffmpeg_path: &str) {
+    let mut kept = Vec::new();
+    let mut warnings = Vec::new();
+    for &(idx, vol) in &prepared.audio {
+        if prepared.channel_files[idx]
+            .iter()
+            .all(|f| has_audio_stream(ffmpeg_path, f))
+        {
+            kept.push((idx, vol));
+        } else {
+            warnings.push(format!(
+                "{} has no sound in this clip: its audio was left out",
+                prepared.labels[idx]
+            ));
+        }
+    }
+    prepared.audio = kept;
+    prepared.warnings.extend(warnings);
+}
+
+/// Draw the mini-map frames and store them as a small lossless video:
+/// the raw frames would take hundreds of MB per hour of clip. They are
+/// piped to a second ffmpeg, so they never exist uncompressed on disk.
+fn render_map_video(
+    ffmpeg_path: &str,
+    track: &[TrackPoint],
+    (w, h): (u32, u32),
+    duration_s: f64,
+    backdrop: Option<&Backdrop>,
+    out: &Path,
+) -> Result<(), AppError> {
+    let mut child = ffmpeg_command(ffmpeg_path)
+        .args(["-y", "-hide_banner", "-nostdin", "-loglevel", "error"])
+        .args(["-f", "rawvideo", "-pixel_format", "rgb24", "-video_size"])
+        .arg(format!("{w}x{h}"))
+        .arg("-framerate")
+        .arg(MAP_FPS.to_string())
+        .args(["-i", "pipe:0", "-c:v", "ffv1", "-level", "3"])
+        .arg(out)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| err(format!("failed to spawn ffmpeg: {e}")))?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| err("no pipe to ffmpeg for the mini-map"))?;
+    // The writer (and with it ffmpeg's stdin) is closed when this block ends.
+    let rendered = {
+        let mut sink = BufWriter::new(stdin);
+        render_frames(track, w, h, duration_s, backdrop, &mut sink).and_then(|n| {
+            sink.flush()?;
+            Ok(n)
+        })
+    };
+    let done = child
+        .wait_with_output()
+        .map_err(|e| err(format!("error waiting on ffmpeg: {e}")))?;
+    if !done.status.success() {
+        return Err(err(format!(
+            "could not encode the mini-map: {}",
+            tail_lines(&String::from_utf8_lossy(&done.stderr), 4)
+        )));
+    }
+    rendered.map_err(|e| err(format!("could not draw the mini-map: {e}")))?;
+    Ok(())
+}
+
 pub fn run_export(
     args: &StartExportArgs,
     ffmpeg_path: &str,
     cancel: &CancelFlag,
+    tile_cache: Option<PathBuf>,
     on_progress: Arc<dyn Fn(f64) + Send + Sync>,
 ) -> Result<ExportOutcome, AppError> {
     let mut prepared = prepare(args)?;
@@ -121,8 +217,11 @@ pub fn run_export(
         ffmpeg_path,
         cancel,
         on_progress,
-        &scratch,
-        &partial,
+        Work {
+            scratch: &scratch,
+            partial: &partial,
+            tile_cache,
+        },
     );
     let _ = fs::remove_dir_all(&scratch);
 
@@ -144,15 +243,31 @@ pub fn run_export(
     }
 }
 
+/// Where one export keeps its files.
+struct Work<'a> {
+    /// Removed when the export ends.
+    scratch: &'a Path,
+    /// The hidden file ffmpeg writes before it is renamed into place.
+    partial: &'a Path,
+    /// Where downloaded map tiles are kept between exports.
+    tile_cache: Option<PathBuf>,
+}
+
 fn run_inner(
     args: &StartExportArgs,
     prepared: &mut Prepared,
     ffmpeg_path: &str,
     cancel: &CancelFlag,
     on_progress: Arc<dyn Fn(f64) + Send + Sync>,
-    scratch: &Path,
-    partial: &Path,
+    work: Work<'_>,
 ) -> Result<(), AppError> {
+    let Work {
+        scratch,
+        partial,
+        tile_cache,
+    } = work;
+    drop_channels_without_sound(prepared, ffmpeg_path);
+
     let mut lists: Vec<PathBuf> = Vec::new();
     for (i, text) in prepared.list_texts.iter().enumerate() {
         let p = scratch.join(format!("channel{i}.txt"));
@@ -160,8 +275,8 @@ fn run_inner(
         lists.push(p);
     }
 
-    // Mini-map: render to a raw file that ffmpeg reads as a 1 fps video.
-    let mut map_raw: Option<(PathBuf, u32, u32)> = None;
+    // Mini-map: a small lossless 1 fps video that the main run reads.
+    let mut map_video: Option<PathBuf> = None;
     if args.show_map {
         let track = gather_track(args, prepared);
         if track.is_empty() {
@@ -176,8 +291,15 @@ fn run_inner(
                 prepared.slots.len(),
             );
             let backdrop = if args.map_style == MapStyle::Streets {
-                match build_backdrop(&track, w, h, &HttpTiles::new(TILE_URL)) {
+                let mut tiles = HttpTiles::new(TILE_URL).with_cancel(cancel.clone());
+                if let Some(dir) = tile_cache {
+                    tiles = tiles.with_cache(dir);
+                }
+                match build_backdrop(&track, w, h, &tiles) {
                     Ok(b) => Some(b),
+                    Err(_) if cancel.load(Ordering::Relaxed) => {
+                        return Err(err("cancelled"));
+                    }
                     Err(e) => {
                         prepared
                             .warnings
@@ -188,18 +310,16 @@ fn run_inner(
             } else {
                 None
             };
-            let path = scratch.join("map.raw");
-            let mut out = BufWriter::new(fs::File::create(&path)?);
-            render_frames(
+            let path = scratch.join("map.mkv");
+            render_map_video(
+                ffmpeg_path,
                 &track,
-                w,
-                h,
+                (w, h),
                 prepared.duration_s,
                 backdrop.as_ref(),
-                &mut out,
+                &path,
             )?;
-            std::io::Write::flush(&mut out)?;
-            map_raw = Some((path, w, h));
+            map_video = Some(path);
         }
     }
 
@@ -214,7 +334,7 @@ fn run_inner(
         channel_lists: &lists,
         main: prepared.main,
         slots: &prepared.slots,
-        map: map_raw.as_ref().map(|(p, w, h)| (p.as_path(), *w, *h)),
+        map: map_video.as_deref(),
         audio: &prepared.audio,
         delays_s: &prepared.delays_s,
         output: partial,
@@ -264,6 +384,83 @@ mod tests {
             build_backdrop(&track, 384, 216, &Down).err().as_deref(),
             Some("offline")
         );
+    }
+
+    /// The ffmpeg on PATH, if any (the tests that need it are skipped
+    /// without one).
+    fn which_ffmpeg() -> Result<String, ()> {
+        let ok = ffmpeg_command("ffmpeg")
+            .arg("-version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            Ok("ffmpeg".to_string())
+        } else {
+            Err(())
+        }
+    }
+
+    #[test]
+    fn the_map_video_is_small_and_has_one_frame_per_second() {
+        let Ok(ff) = which_ffmpeg() else {
+            return; // no ffmpeg on this machine: nothing to check
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("map.mkv");
+        let track: Vec<TrackPoint> = (0..60)
+            .map(|i| TrackPoint {
+                t: f64::from(i),
+                lat: 45.0 + f64::from(i) * 1e-4,
+                lon: 12.0 + f64::from(i) * 1e-4,
+            })
+            .collect();
+        render_map_video(&ff, &track, (640, 360), 60.0, None, &out).unwrap();
+        let size = fs::metadata(&out).unwrap().len();
+        // 60 raw frames would be 41 MB.
+        assert!(size < 2_000_000, "{size} bytes");
+    }
+
+    #[test]
+    fn a_file_without_an_audio_track_is_detected() {
+        let Ok(ff) = which_ffmpeg() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let silent = dir.path().join("silent.mp4");
+        let with = dir.path().join("with.mp4");
+        let run = |args: &[&str]| {
+            ffmpeg_command(&ff)
+                .args(["-y", "-v", "error"])
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(run(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:d=1",
+            "-an",
+            silent.to_str().unwrap()
+        ]));
+        assert!(run(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=d=1",
+            "-shortest",
+            with.to_str().unwrap()
+        ]));
+        assert!(!has_audio_stream(&ff, silent.to_str().unwrap()));
+        assert!(has_audio_stream(&ff, with.to_str().unwrap()));
     }
 
     #[test]

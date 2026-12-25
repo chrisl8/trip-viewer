@@ -110,10 +110,7 @@ fn read_audio(ffmpeg_path: &str, path: &str, ss: f64, len: f64) -> Result<Vec<f3
         .collect())
 }
 
-pub fn detect_sync(
-    args: &DetectSyncArgs,
-    ffmpeg_path: &str,
-) -> Result<Vec<ChannelSync>, AppError> {
+pub fn detect_sync(args: &DetectSyncArgs, ffmpeg_path: &str) -> Result<Vec<ChannelSync>, AppError> {
     if !args.start_s.is_finite() || args.start_s < 0.0 {
         return Err(err("invalid clip start"));
     }
@@ -132,7 +129,9 @@ pub fn detect_sync(
     }
     let seg = found.ok_or_else(|| err("the clip starts after the end of the trip"))?;
     let window = WINDOW_S.min(seg.duration_s);
-    let ss = (args.start_s - seg_start).min(seg.duration_s - window).max(0.0);
+    let ss = (args.start_s - seg_start)
+        .min(seg.duration_s - window)
+        .max(0.0);
 
     let main_file = seg
         .files

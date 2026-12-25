@@ -180,8 +180,8 @@ pub fn plan_layout(kind: LayoutKind, size: SlotSize, edge: PipEdge, n_slots: usi
 }
 
 /// Everything `build_args` needs. Channel inputs are numbered by their
-/// position in `channel_lists`; the optional map raw input comes right
-/// after them.
+/// position in `channel_lists`; the optional map video comes right after
+/// them.
 pub struct ExportSpec<'a> {
     pub layout: LayoutKind,
     pub slot_size: SlotSize,
@@ -197,9 +197,9 @@ pub struct ExportSpec<'a> {
     pub main: usize,
     /// Indices into `channel_lists` of the small tiles, in display order.
     pub slots: &'a [usize],
-    /// Raw rgb24 mini-map frames (1 fps) and their size. The map takes the
-    /// last small slot.
-    pub map: Option<(&'a Path, u32, u32)>,
+    /// The mini-map as a small lossless video (1 fps, see `MAP_FPS`). The
+    /// map takes the last small slot.
+    pub map: Option<&'a Path>,
     /// (channel index, volume multiplier). Empty = no audio track.
     pub audio: &'a [(usize, f64)],
     /// Time shift in seconds per channel (same order as `channel_lists`;
@@ -350,14 +350,9 @@ pub fn build_args(spec: &ExportSpec<'_>) -> Vec<String> {
         a.extend(["-f", "concat", "-safe", "0", "-i"].map(String::from));
         a.push(list.to_string_lossy().into_owned());
     }
-    if let Some((raw, w, h)) = spec.map {
-        a.extend(["-f", "rawvideo", "-pixel_format", "rgb24"].map(String::from));
-        a.push("-video_size".into());
-        a.push(format!("{w}x{h}"));
-        a.push("-framerate".into());
-        a.push(MAP_FPS.to_string());
+    if let Some(map) = spec.map {
         a.push("-i".into());
-        a.push(raw.to_string_lossy().into_owned());
+        a.push(map.to_string_lossy().into_owned());
     }
 
     let (graph, has_audio) = build_filter_graph(spec);
@@ -508,7 +503,7 @@ mod tests {
     fn spec<'a>(
         lists: &'a [PathBuf],
         slots: &'a [usize],
-        map: Option<(&'a Path, u32, u32)>,
+        map: Option<&'a Path>,
         audio: &'a [(usize, f64)],
         out: &'a Path,
     ) -> ExportSpec<'a> {
@@ -537,9 +532,9 @@ mod tests {
     #[test]
     fn graph_for_three_channels_and_map() {
         let lists = lists3();
-        let raw = PathBuf::from("/t/map.raw");
+        let raw = PathBuf::from("/t/map.mkv");
         let out = PathBuf::from("/t/out.mp4");
-        let s = spec(&lists, &[1, 2], Some((&raw, 640, 360)), &[(0, 1.0)], &out);
+        let s = spec(&lists, &[1, 2], Some(&raw), &[(0, 1.0)], &out);
         let (g, audio) = build_filter_graph(&s);
         assert!(audio);
         assert!(g.starts_with("color=c=black:s=2560x1080:r=30:d=30.000[bg]"));
@@ -588,9 +583,9 @@ mod tests {
     #[test]
     fn args_list_inputs_in_order_and_end_with_output() {
         let lists = lists3();
-        let raw = PathBuf::from("/t/map.raw");
+        let raw = PathBuf::from("/t/map.mkv");
         let out = PathBuf::from("/t/out.mp4");
-        let s = spec(&lists, &[1, 2], Some((&raw, 640, 360)), &[(0, 1.0)], &out);
+        let s = spec(&lists, &[1, 2], Some(&raw), &[(0, 1.0)], &out);
         let a = build_args(&s);
         let joined = a.join(" ");
         assert!(joined.starts_with(
@@ -598,10 +593,8 @@ mod tests {
              -ss 12.500 -t 30.000 -f concat -safe 0 -i /t/c.txt"
         ));
         // the map input is never seeked: its frames already start at clip time 0
-        assert!(joined.contains("-t 30.000 -f concat -safe 0 -i /t/r.txt -f rawvideo"));
-        assert!(joined.contains(
-            "-f rawvideo -pixel_format rgb24 -video_size 640x360 -framerate 1 -i /t/map.raw"
-        ));
+        assert!(joined
+            .contains("-t 30.000 -f concat -safe 0 -i /t/r.txt -i /t/map.mkv -filter_complex"));
         assert!(joined.contains("-map [vout] -map [aout]"));
         assert!(joined.contains("-t 30.000"));
         assert_eq!(a.last().unwrap(), "/t/out.mp4");
@@ -667,7 +660,9 @@ mod tests {
         let joined = build_args(&s).join(" ");
         assert!(joined.contains("-ss 0.000 -t 30.000 -f concat -safe 0 -i /t/c.txt"));
         let (g, _) = build_filter_graph(&s);
-        assert!(g.contains("[1:v]setpts=PTS-STARTPTS,tpad=start_duration=0.750:start_mode=clone,fps=30"));
+        assert!(g.contains(
+            "[1:v]setpts=PTS-STARTPTS,tpad=start_duration=0.750:start_mode=clone,fps=30"
+        ));
         assert!(g.contains("[1:a]asetpts=PTS-STARTPTS,adelay=750:all=1,volume=1.000[a0]"));
     }
 

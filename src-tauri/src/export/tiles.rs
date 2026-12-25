@@ -2,10 +2,12 @@
 //!
 //! One still image is built per export: the handful of map tiles that
 //! cover the clip's route (at most [`MAX_TILES`], roughly what the map
-//! pane in the app loads when you look at a trip) are fetched once,
-//! stitched together and kept only in the export's scratch folder. Nothing
-//! is cached between exports and nothing is prefetched, which keeps this
-//! inside the OpenStreetMap tile usage policy; the policy's attribution
+//! pane in the app loads when you look at a trip) are fetched, stitched
+//! together and drawn into the mini-map. Nothing is prefetched or
+//! downloaded in bulk. Tiles are kept in a small cache folder for
+//! [`CACHE_TTL`] (7 days, the minimum the OpenStreetMap tile usage policy
+//! asks for when the cache headers are not read), so exporting the same
+//! stretch again does not download it again. The policy's attribution
 //! requirement is met by burning "(c) OpenStreetMap contributors" into
 //! the picture.
 //!
@@ -13,6 +15,11 @@
 //! the fetching is behind the [`TileSource`] trait.
 
 use std::io::{Cursor, Read as _};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, SystemTime};
+
+use crate::timelapse::CancelFlag;
 
 pub const TILE_URL: &str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 pub const USER_AGENT: &str = concat!(
@@ -22,6 +29,10 @@ pub const USER_AGENT: &str = concat!(
 );
 
 pub const TILE_PX: u32 = 256;
+/// How long a cached tile is used before it is downloaded again.
+pub const CACHE_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// The cache folder never keeps more tiles than this (a few MB).
+const MAX_CACHED_TILES: usize = 400;
 /// Hard ceiling on requests per export. A 640x360 map needs at most 12.
 pub const MAX_TILES: usize = 25;
 const MIN_ZOOM: u32 = 3;
@@ -114,6 +125,8 @@ pub trait TileSource {
 pub struct HttpTiles {
     url_template: String,
     agent: ureq::Agent,
+    cache_dir: Option<PathBuf>,
+    cancel: Option<CancelFlag>,
 }
 
 impl HttpTiles {
@@ -121,15 +134,88 @@ impl HttpTiles {
         HttpTiles {
             url_template: url_template.to_string(),
             agent: ureq::AgentBuilder::new()
-                .timeout(std::time::Duration::from_secs(10))
+                .timeout(Duration::from_secs(10))
                 .user_agent(USER_AGENT)
                 .build(),
+            cache_dir: None,
+            cancel: None,
+        }
+    }
+
+    /// Keep downloaded tiles in `dir` for [`CACHE_TTL`].
+    pub fn with_cache(mut self, dir: PathBuf) -> Self {
+        self.cache_dir = Some(dir);
+        self
+    }
+
+    /// Stop fetching (with the error `"cancelled"`) once `flag` is set.
+    pub fn with_cancel(mut self, flag: CancelFlag) -> Self {
+        self.cancel = Some(flag);
+        self
+    }
+
+    fn cache_file(&self, zoom: u32, x: u32, y: u32) -> Option<PathBuf> {
+        self.cache_dir
+            .as_ref()
+            .map(|d| d.join(format!("{zoom}_{x}_{y}.png")))
+    }
+}
+
+/// A cached tile that is younger than [`CACHE_TTL`] and still decodes.
+fn read_cached(path: &std::path::Path) -> Option<Vec<u8>> {
+    let age = SystemTime::now()
+        .duration_since(std::fs::metadata(path).ok()?.modified().ok()?)
+        .unwrap_or(Duration::ZERO);
+    if age > CACHE_TTL {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    decode_tile(&bytes).ok()?;
+    Some(bytes)
+}
+
+/// Drop expired tiles, then the oldest ones beyond [`MAX_CACHED_TILES`].
+fn prune_cache(dir: &std::path::Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let now = SystemTime::now();
+    let mut kept: Vec<(SystemTime, PathBuf)> = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("png") {
+            continue;
+        }
+        let Some(modified) = entry.metadata().ok().and_then(|m| m.modified().ok()) else {
+            continue;
+        };
+        if now.duration_since(modified).unwrap_or(Duration::ZERO) > CACHE_TTL {
+            let _ = std::fs::remove_file(&path);
+        } else {
+            kept.push((modified, path));
+        }
+    }
+    if kept.len() > MAX_CACHED_TILES {
+        kept.sort();
+        for (_, path) in &kept[..kept.len() - MAX_CACHED_TILES] {
+            let _ = std::fs::remove_file(path);
         }
     }
 }
 
 impl TileSource for HttpTiles {
     fn fetch(&self, zoom: u32, x: u32, y: u32) -> Result<Vec<u8>, String> {
+        let cached = self.cache_file(zoom, x, y);
+        if let Some(bytes) = cached.as_deref().and_then(read_cached) {
+            return Ok(bytes);
+        }
+        if self
+            .cancel
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::Relaxed))
+        {
+            return Err("cancelled".into());
+        }
         let url = self
             .url_template
             .replace("{z}", &zoom.to_string())
@@ -139,6 +225,15 @@ impl TileSource for HttpTiles {
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut resp.into_reader().take(2_000_000), &mut bytes)
             .map_err(|e| e.to_string())?;
+        // Only a real tile is worth keeping.
+        if let (Some(path), Ok(_)) = (cached.as_deref(), decode_tile(&bytes)) {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+                if std::fs::write(path, &bytes).is_ok() {
+                    prune_cache(dir);
+                }
+            }
+        }
         Ok(bytes)
     }
 }
@@ -442,6 +537,54 @@ mod tests {
         // The attribution box is light and sits in the bottom-right corner.
         let i = (((h - 6) * w + (w - 6)) * 3) as usize;
         assert_eq!(&img[i..i + 3], &[248, 248, 248]);
+    }
+
+    /// A source that can't reach any server: only the cache can answer.
+    fn offline(dir: &std::path::Path) -> HttpTiles {
+        HttpTiles::new("http://127.0.0.1:1/{z}/{x}/{y}.png").with_cache(dir.to_path_buf())
+    }
+
+    #[test]
+    fn a_fresh_cached_tile_is_used_without_the_network() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("12_34_56.png"), solid_png([1, 2, 3])).unwrap();
+        let got = offline(dir.path()).fetch(12, 34, 56).unwrap();
+        assert_eq!(decode_tile(&got).unwrap().2[..3], [1, 2, 3]);
+    }
+
+    #[test]
+    fn an_expired_or_broken_cached_tile_is_not_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("1_2_3.png");
+        std::fs::write(&old, solid_png([1, 2, 3])).unwrap();
+        let f = std::fs::OpenOptions::new().write(true).open(&old).unwrap();
+        f.set_modified(SystemTime::now() - CACHE_TTL - Duration::from_secs(60))
+            .unwrap();
+        assert!(offline(dir.path()).fetch(1, 2, 3).is_err());
+        std::fs::write(dir.path().join("4_5_6.png"), b"not a png").unwrap();
+        assert!(offline(dir.path()).fetch(4, 5, 6).is_err());
+    }
+
+    #[test]
+    fn fetching_stops_once_cancelled() {
+        let flag: CancelFlag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let src = HttpTiles::new("http://127.0.0.1:1/{z}/{x}/{y}.png").with_cancel(flag);
+        assert_eq!(src.fetch(1, 2, 3).unwrap_err(), "cancelled");
+    }
+
+    #[test]
+    fn pruning_drops_expired_tiles_and_keeps_fresh_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old.png");
+        let new = dir.path().join("new.png");
+        std::fs::write(&old, b"x").unwrap();
+        std::fs::write(&new, b"x").unwrap();
+        let f = std::fs::OpenOptions::new().write(true).open(&old).unwrap();
+        f.set_modified(SystemTime::now() - CACHE_TTL - Duration::from_secs(60))
+            .unwrap();
+        prune_cache(dir.path());
+        assert!(!old.exists());
+        assert!(new.exists());
     }
 
     #[test]

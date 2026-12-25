@@ -7,8 +7,9 @@
 //! `export::tiles`) is drawn underneath; the route and dot then use
 //! colours that stand out on a light map.
 //!
-//! Frames are plain `rgb24`, one per second, streamed into a writer that
-//! ffmpeg later reads as `-f rawvideo`.
+//! Frames are plain `rgb24`, one per second, streamed into a writer; the
+//! export pipes them into ffmpeg, which stores them as a small lossless
+//! video.
 
 use std::io::{self, Write};
 

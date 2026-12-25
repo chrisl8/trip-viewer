@@ -113,6 +113,8 @@ pub struct Prepared {
     pub delays_s: Vec<f64>,
     /// Concat-demuxer list text, one per entry of `labels`.
     pub list_texts: Vec<String>,
+    /// The files behind each entry of `labels`, in clip order.
+    pub channel_files: Vec<Vec<String>>,
     /// Files to read GPS from (the camera's master channel per segment).
     pub gps_sources: Vec<GpsSource>,
     pub warnings: Vec<String>,
@@ -273,21 +275,30 @@ pub fn prepare(args: &StartExportArgs) -> Result<Prepared, AppError> {
     // Shifting the main channel would just shift everything.
     delays_s[0] = 0.0;
 
+    let entries_of = |label: &String| -> Vec<(&str, f64)> {
+        selected
+            .iter()
+            .map(|s| {
+                let f = s
+                    .files
+                    .iter()
+                    .find(|f| &f.label == label)
+                    .expect("label checked present in every selected segment");
+                (f.path.as_str(), s.duration_s)
+            })
+            .collect()
+    };
     let list_texts: Vec<String> = labels
         .iter()
-        .map(|label| {
-            let entries: Vec<(&str, f64)> = selected
-                .iter()
-                .map(|s| {
-                    let f = s
-                        .files
-                        .iter()
-                        .find(|f| &f.label == label)
-                        .expect("label checked present in every selected segment");
-                    (f.path.as_str(), s.duration_s)
-                })
-                .collect();
-            concat_list_text(&entries)
+        .map(|l| concat_list_text(&entries_of(l)))
+        .collect();
+    let channel_files: Vec<Vec<String>> = labels
+        .iter()
+        .map(|l| {
+            entries_of(l)
+                .into_iter()
+                .map(|(p, _)| p.to_string())
+                .collect()
         })
         .collect();
 
@@ -315,6 +326,7 @@ pub fn prepare(args: &StartExportArgs) -> Result<Prepared, AppError> {
         audio,
         delays_s,
         list_texts,
+        channel_files,
         gps_sources,
         warnings,
     })

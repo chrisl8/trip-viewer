@@ -7,11 +7,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::app_settings::AppSettingsHandle;
 use crate::error::AppError;
-use crate::export::pipeline::run_export;
+use crate::export::pipeline::{normalize_output_path, run_export};
 use crate::export::plan::StartExportArgs;
 use crate::export::sync::{detect_sync, ChannelSync, DetectSyncArgs};
 use crate::timelapse::CancelFlag;
@@ -59,6 +59,19 @@ pub async fn start_export(
         AppError::Internal("ffmpeg not configured — set its path in the Timelapse tab first".into())
     })?;
 
+    // The save dialog may hand back a name without ".mp4"; it is added
+    // afterwards, so make sure that doesn't land on an existing file the
+    // user was never asked about.
+    let output = normalize_output_path(&args.output_path);
+    if output != std::path::Path::new(&args.output_path) && output.exists() {
+        return Err(AppError::Internal(format!(
+            "{} already exists: choose another name, or type the .mp4 yourself to replace it",
+            output.display()
+        )));
+    }
+
+    let tile_cache = app.path().app_cache_dir().ok().map(|d| d.join("map-tiles"));
+
     let cancel: CancelFlag = Arc::new(AtomicBool::new(false));
     {
         let mut st = state
@@ -76,7 +89,7 @@ pub async fn start_export(
         let on_progress = Arc::new(move |fraction: f64| {
             let _ = progress_app.emit("export:progress", ExportProgress { fraction });
         });
-        let result = run_export(&args, &ffmpeg_path, &cancel, on_progress);
+        let result = run_export(&args, &ffmpeg_path, &cancel, tile_cache, on_progress);
         if let Ok(mut st) = state_clone.lock() {
             st.cancel = None;
         }

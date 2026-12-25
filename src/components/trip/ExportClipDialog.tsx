@@ -403,10 +403,10 @@ export function ExportClipDialog({ trip, onClose }: Props) {
               )}
               {showMap && trip.gpsSupported && mapStyle === "streets" && (
                 <p className="text-xs text-neutral-500">
-                  Downloads a few OpenStreetMap tiles for this export (nothing
-                  is kept afterwards) and credits OpenStreetMap contributors in
-                  the picture. Falls back to the route only if it can&apos;t
-                  connect.
+                  Downloads a few OpenStreetMap tiles (kept for 7 days so the
+                  same route isn&apos;t downloaded again) and credits
+                  OpenStreetMap contributors in the picture. Falls back to the
+                  route only if it can&apos;t connect.
                 </p>
               )}
             </div>
