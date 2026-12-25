@@ -129,8 +129,10 @@ export function VideoGrid({ channelRefs, activeSegment }: Props) {
       document.exitFullscreen();
       return;
     }
-    const el = channelRefs.current.get(effectivePrimary);
-    el?.requestFullscreen();
+    // Fullscreen the panel, not the <video>: WebKitGTK shows a fullscreen
+    // <video> element as a black screen.
+    const video = channelRefs.current.get(effectivePrimary);
+    void video?.parentElement?.requestFullscreen();
   }
 
   // Row template: if primary takes full height and there are N

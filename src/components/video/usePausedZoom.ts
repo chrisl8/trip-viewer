@@ -35,9 +35,7 @@ export function usePausedZoom(
 
   const changeZoom = useCallback(
     (factor: number, anchor = { x: 0, y: 0 }) => {
-      // Browsers ignore the transform on a fullscreen video, so zooming
-      // there would only show up after leaving fullscreen.
-      if (!enabled || document.fullscreenElement) return;
+      if (!enabled) return;
       const d = dimensions();
       setView((v) => zoomAt(
         v, factor, anchor, d.width, d.height, d.mediaWidth, d.mediaHeight,
