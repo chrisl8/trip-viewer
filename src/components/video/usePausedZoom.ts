@@ -35,7 +35,9 @@ export function usePausedZoom(
 
   const changeZoom = useCallback(
     (factor: number, anchor = { x: 0, y: 0 }) => {
-      if (!enabled) return;
+      // Browsers ignore the transform on a fullscreen video, so zooming
+      // there would only show up after leaving fullscreen.
+      if (!enabled || document.fullscreenElement) return;
       const d = dimensions();
       setView((v) => zoomAt(
         v, factor, anchor, d.width, d.height, d.mediaWidth, d.mediaHeight,
@@ -86,6 +88,9 @@ export function usePausedZoom(
     view: enabled ? view : NORMAL_VIEW,
     changeZoom,
     reset: () => setView(NORMAL_VIEW),
+    onPointerDownCapture: () => {
+      suppressClick.current = false;
+    },
     onClickCapture: (event: MouseEvent) => {
       // A completed drag must not also select a different camera.
       if (suppressClick.current) {
@@ -95,7 +100,6 @@ export function usePausedZoom(
       }
     },
     onPointerDown: (event: PointerEvent<HTMLVideoElement>) => {
-      suppressClick.current = false;
       if (!enabled || view.scale <= 1 || event.button !== 0 || !event.isPrimary) return;
       drag.current = {
         id: event.pointerId,

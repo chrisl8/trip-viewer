@@ -230,7 +230,7 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
 
     return (
       <div
-        title={canZoom ? "Paused: scroll to zoom, drag the enlarged image to pan" : undefined}
+        onPointerDownCapture={zoom.onPointerDownCapture}
         onClickCapture={zoom.onClickCapture}
         onClick={onClick}
         onDoubleClick={onDoubleClick}
@@ -281,7 +281,14 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
 
         {canZoom && (
           <div
-            className="absolute bottom-2 right-2 z-20 flex items-center gap-1 rounded bg-black/80 p-1 text-xs text-white"
+            // Top right: dashcams burn the time and speed in along the bottom.
+            className={clsx(
+              "absolute right-2 top-2 z-20 flex items-center gap-1 rounded bg-black/80 p-1 text-xs text-white transition-opacity group-hover:opacity-100",
+              zoom.view.scale <= 1 && "opacity-0",
+            )}
+            // Don't take keyboard focus, or Space would press the button
+            // again as well as starting playback.
+            onMouseDown={(event) => event.preventDefault()}
             onClick={(event) => event.stopPropagation()}
             onDoubleClick={(event) => event.stopPropagation()}
           >
@@ -337,6 +344,11 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
           {onDoubleClick && (
             <div className="rounded bg-black/60 px-2 py-0.5 text-[10px] text-neutral-300 opacity-0 backdrop-blur transition-opacity group-hover:opacity-100">
               Double-click for fullscreen
+            </div>
+          )}
+          {canZoom && (
+            <div className="rounded bg-black/60 px-2 py-0.5 text-[10px] text-neutral-300 opacity-0 backdrop-blur transition-opacity group-hover:opacity-100">
+              {zoom.view.scale > 1 ? "Drag to move" : "Scroll to zoom"}
             </div>
           )}
         </div>
