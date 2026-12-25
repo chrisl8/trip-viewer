@@ -45,9 +45,20 @@ fn make_scan_error(path: &Path, err: &AppError) -> ScanError {
 pub async fn scan_folder(
     path: String,
     slot: tauri::State<'_, crate::archive::ArchiveSlot>,
+    settings: tauri::State<'_, crate::app_settings::AppSettingsHandle>,
 ) -> Result<ScanResult, AppError> {
     let db = crate::archive::require_db(&slot)?;
     let archive_root = db.archive_root().to_path_buf();
+    // Saving a scan deletes rows it doesn't recognize, so never do it on a
+    // library whose update to the current ids hasn't gone through.
+    if !crate::migration_v2::is_rebuilt(&settings, &archive_root) {
+        crate::migration_v2::rebuild_for_cross_os(&db, &settings).map_err(|e| {
+            AppError::Internal(format!(
+                "This library couldn't be updated for this version of Trip Viewer, \
+                 so it wasn't scanned. Nothing was changed. ({e})"
+            ))
+        })?;
+    }
     let mut result = scan_folder_sync(Path::new(&path), &archive_root)?;
     let scan_started_ms = chrono::Utc::now().timestamp_millis();
     // Persistence is best-effort; a DB failure must not block the user
