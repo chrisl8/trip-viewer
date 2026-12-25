@@ -650,14 +650,49 @@ mod tests {
         std::fs::create_dir_all(real.join("Videos")).unwrap();
         let alias = tmp.path().join("alias");
         std::os::unix::fs::symlink(&real, &alias).unwrap();
-        let app = legacy(tmp.path(), &alias.join("Videos"));
+        assert_alias_keeps_links(tmp.path(), &alias);
+    }
+
+    /// The same, for the likeliest case on Windows. Needs admin rights for
+    /// the `C$` share, so CI runs it by name.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "maps drive T: to this computer's C$ share"]
+    fn library_on_a_mapped_network_drive_keeps_its_links() {
+        struct Mapped;
+        impl Drop for Mapped {
+            fn drop(&mut self) {
+                let _ = std::process::Command::new("net").args(["use", "T:", "/delete", "/y"]).status();
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let real = dunce::canonicalize(tmp.path()).unwrap().join("real");
+        std::fs::create_dir_all(real.join("Videos")).unwrap();
+        let on_c = real.to_str().unwrap().strip_prefix("C:\\").expect("temp folder on C:");
+        let ok = std::process::Command::new("net")
+            .args(["use", "T:", r"\\localhost\C$", "/persistent:no"])
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "could not map T:");
+        let _mapped = Mapped;
+        let alias = Path::new("T:\\").join(on_c);
+        let resolved = dunce::canonicalize(&alias).unwrap();
+        eprintln!("{} resolves to {}", alias.display(), resolved.display());
+        assert_ne!(resolved, alias);
+        assert_alias_keeps_links(tmp.path(), &alias);
+    }
+
+    /// Update a 0.3.x library opened as `alias`, then scan it.
+    fn assert_alias_keeps_links(tmp: &Path, alias: &Path) {
+        let app = legacy(tmp, &alias.join("Videos"));
         let settings = AppSettingsHandle::load(&app);
         assert!(matches!(
             run_if_needed(&app, &settings).unwrap(),
             MigrationOutcome::Migrated { .. }
         ));
 
-        let h = db::open(&alias).unwrap();
+        let h = db::open(alias).unwrap();
         rebuild_for_cross_os(&h, &settings).unwrap();
         let mut c = h.lock().unwrap();
         let path: String = c

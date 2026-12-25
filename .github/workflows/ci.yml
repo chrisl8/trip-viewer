@@ -99,6 +99,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
+      - name: Test a library on a mapped network drive
+        if: ${{ !cancelled() && matrix.platform == 'windows-latest' }}
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml mapped_network_drive -- --ignored --nocapture
+
       - name: Check the Intel Mac target compiles
         if: ${{ !cancelled() && matrix.platform == 'macos-latest' }}
         run: cargo check --locked --manifest-path src-tauri/Cargo.toml --target x86_64-apple-darwin
