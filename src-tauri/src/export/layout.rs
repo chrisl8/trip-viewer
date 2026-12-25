@@ -298,8 +298,7 @@ pub fn build_filter_graph(spec: &ExportSpec<'_>) -> (String, bool) {
 
     // Chain the overlays: bg <- main <- s0 <- s1 ...
     parts.push("[bg][main]overlay=0:0[o0]".to_string());
-    for k in 0..n_slots {
-        let r = plan.slots[k];
+    for (k, r) in plan.slots.iter().enumerate().take(n_slots) {
         parts.push(format!("[o{k}][s{k}]overlay={}:{}[o{}]", r.x, r.y, k + 1));
     }
     parts.push(format!("[o{n_slots}]format=yuv420p[vout]"));
