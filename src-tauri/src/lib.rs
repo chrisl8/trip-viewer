@@ -316,3 +316,6 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
+
+#[cfg(windows)]
+compile_error!("deliberate: checking that CI catches a Windows-only break");
