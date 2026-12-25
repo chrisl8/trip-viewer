@@ -275,6 +275,7 @@ pub fn run() {
             import::cancel_import,
             import::resolve_unknowns,
             issues::issues_delete_to_trash,
+            issues::issues_forget_deleted_segments,
             tags::commands::get_tags_for_trip,
             tags::commands::get_tag_counts_by_trip,
             tags::commands::get_all_tags,
