@@ -56,7 +56,7 @@ export function IssuesView() {
   const setMainView = useStore((s) => s.setMainView);
   const setScanResult = useStore((s) => s.setScanResult);
   const setStatus = useStore((s) => s.setStatus);
-  const removeScanErrors = useStore((s) => s.removeScanErrors);
+  const applyDeletedFiles = useStore((s) => s.applyDeletedFiles);
 
   const [filterKind, setFilterKind] = useState<ScanErrorKind | null>(null);
   const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
@@ -81,7 +81,7 @@ export function IssuesView() {
   const onDelete = async (path: string) => {
     try {
       await deleteToTrash(path);
-      removeScanErrors([path]);
+      await applyDeletedFiles([path]);
     } catch (e) {
       console.error("delete failed", path, e);
     }
@@ -101,7 +101,7 @@ export function IssuesView() {
         failures.push(p);
       }
     }
-    if (deleted.length > 0) removeScanErrors(deleted);
+    if (deleted.length > 0) await applyDeletedFiles(deleted);
     if (failures.length > 0) {
       console.warn(
         `bulk delete: ${deleted.length} succeeded, ${failures.length} failed`,

@@ -19,6 +19,8 @@ import {
   type DeleteReport,
 } from "../ipc/tags";
 import { listPlaces } from "../ipc/places";
+import { forgetDeletedSegments } from "../ipc/issues";
+import { dropDeletedFiles } from "../utils/deletedFiles";
 import {
   assessTripMerge as ipcAssessTripMerge,
   deleteTrip as ipcDeleteTrip,
@@ -183,9 +185,10 @@ export interface AppState
     trips: Trip[];
     errors: ScanError[];
   }) => void;
-  /** Remove scan errors whose paths are in the given set. Used to reflect
-   *  successful deletions in the UI without re-running scan_folder. */
-  removeScanErrors: (paths: string[]) => void;
+  /** Reflect files deleted from the Issues tab without re-running
+   *  scan_folder: clears their scan errors, takes them out of their
+   *  trips, and removes clips that have no files left. */
+  applyDeletedFiles: (paths: string[]) => Promise<void>;
   /** Splice a segment out of the in-memory trips after the backend has
    *  removed it (delete-to-trash path). Drops the trip entirely if it
    *  becomes empty *and* has no timelapse archive; otherwise the trip
@@ -448,11 +451,31 @@ export const useStore = create<AppState>((set) => ({
     // summary so "X GB used / Y GB reclaimable" stays honest.
     void useStore.getState().refreshLibrarySummary();
   },
-  removeScanErrors: (paths) => {
+  applyDeletedFiles: async (paths) => {
     const drop = new Set(paths);
+    const { trips, emptied } = dropDeletedFiles(
+      useStore.getState().trips,
+      paths,
+    );
     set((s) => ({
+      trips,
       scanErrors: s.scanErrors.filter((e) => !drop.has(e.path)),
     }));
+    if (emptied.length === 0) {
+      void useStore.getState().refreshLibrarySummary();
+      return;
+    }
+    // The database goes first: removeSegmentsFromTrip re-reads it. If this
+    // fails, the next scan clears the rows, so still update the screen.
+    try {
+      await forgetDeletedSegments(emptied.flatMap((e) => e.segmentIds));
+    } catch (e) {
+      console.error("forgetDeletedSegments failed", e);
+    }
+    for (const { tripId, segmentIds } of emptied) {
+      useStore.getState().removeSegmentsFromTrip(tripId, segmentIds);
+    }
+    void useStore.getState().refreshTripTagCounts();
   },
   removeSegmentFromTrip: (tripId, segmentId) =>
     useStore.getState().removeSegmentsFromTrip(tripId, [segmentId]),
