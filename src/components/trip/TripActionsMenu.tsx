@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { useStore } from "../../state/store";
@@ -186,30 +187,37 @@ export function TripActionsMenu({ trip, variant = "kebab" }: Props) {
         )}
       </div>
 
-      {showExport && (
-        <ExportClipDialog trip={trip} onClose={() => setShowExport(false)} />
-      )}
-      {showDeleteOriginals && (
-        <DeleteOriginalsDialog
-          trip={trip}
-          busy={busy}
-          errorMessage={errorMessage}
-          onCancel={() => {
-            if (!busy) setShowDeleteOriginals(false);
-          }}
-          onConfirm={(accept) => void onConfirmDeleteOriginals(accept)}
-        />
-      )}
-      {showDeleteTrip && (
-        <DeleteTripDialog
-          trip={trip}
-          busy={busy}
-          errorMessage={errorMessage}
-          onCancel={() => {
-            if (!busy) setShowDeleteTrip(false);
-          }}
-          onConfirm={() => void onConfirmDeleteTrip()}
-        />
+      {/* Rendered on <body>: the trip list fades this menu out when the
+          mouse isn't over the row, which would hide an open dialog too. */}
+      {createPortal(
+        <>
+          {showExport && (
+            <ExportClipDialog trip={trip} onClose={() => setShowExport(false)} />
+          )}
+          {showDeleteOriginals && (
+            <DeleteOriginalsDialog
+              trip={trip}
+              busy={busy}
+              errorMessage={errorMessage}
+              onCancel={() => {
+                if (!busy) setShowDeleteOriginals(false);
+              }}
+              onConfirm={(accept) => void onConfirmDeleteOriginals(accept)}
+            />
+          )}
+          {showDeleteTrip && (
+            <DeleteTripDialog
+              trip={trip}
+              busy={busy}
+              errorMessage={errorMessage}
+              onCancel={() => {
+                if (!busy) setShowDeleteTrip(false);
+              }}
+              onConfirm={() => void onConfirmDeleteTrip()}
+            />
+          )}
+        </>,
+        document.body,
       )}
     </>
   );
