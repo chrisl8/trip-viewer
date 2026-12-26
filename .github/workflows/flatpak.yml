@@ -7,6 +7,8 @@ name: Flatpak
 on:
   workflow_call:
   workflow_dispatch:
+  push: # TEMPORARY, for the first test run
+    branches: [flatpak-release]
 
 permissions:
   contents: read
