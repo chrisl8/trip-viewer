@@ -47,7 +47,7 @@ jobs:
             if grep "not found" <<<"$libs"; then exit 1; fi
             ffmpeg -hide_banner -encoders 2>/dev/null | grep -E "libx265|hevc_nvenc"'
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: flatpak
           path: flatpak/out/*.flatpak
