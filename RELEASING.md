@@ -2,7 +2,7 @@
 
 Pushing a version tag (e.g. `v0.2.0`) to the GitHub mirror triggers a GitHub Actions workflow that builds a Windows NSIS installer and a Linux AppImage, signs both for the auto-updater, and creates a draft release with the installers and update manifest attached. You review the draft, edit the release notes if desired, and publish it.
 
-> **Flatpak:** a Flathub distribution is planned but **not part of this release workflow**. There is no Flathub manifest repo yet; AppImage is the only Linux artifact the CI produces. When Flatpak is added, it will ship out-of-band via Flathub (which manages its own updates), not from this repo's GitHub Actions.
+> **Flatpak:** the same workflow builds a `.flatpak` with `flatpak/build.sh` and attaches it to the draft. It isn't on Flathub and isn't in `latest.json`; users download new versions from the Releases page.
 
 ## One-time setup
 
@@ -60,6 +60,8 @@ Two workflows run automatically on every push to `main` and every PR. Wait for b
 
 If that job is green on `main`, both the preflight and the post-build verify step on a tag push will also be green. Check it at [github.com/chrisl8/trip-viewer/actions/workflows/verify-dry-run.yml](https://github.com/chrisl8/trip-viewer/actions/workflows/verify-dry-run.yml) before tagging.
 
+**`Flatpak`** doesn't run on pushes. After changing `flatpak/` or anything the sandbox affects, run it by hand from the Actions tab and download the artifact to test. A new GNOME runtime comes out about every six months; update the version in both `flatpak/build.sh` and `.github/workflows/flatpak.yml`.
+
 You can also run the post-build verify locally after `npm run tauri build`:
 
 ```bash
@@ -110,6 +112,7 @@ The draft will have these assets attached:
 
 - `trip-viewer_X.Y.Z_amd64.AppImage` — the AppImage (single-file binary, GStreamer plugins bundled)
 - `trip-viewer_X.Y.Z_amd64.AppImage.sig` — updater signature
+- `trip-viewer_X.Y.Z_x86_64.flatpak` — the Flatpak, added last, once the other builds have finished
 
 **Shared:**
 
@@ -127,7 +130,7 @@ If a newer version is available, a toast notification appears in the bottom-righ
 
 The updater only checks published (non-draft) releases.
 
-On Linux (AppImage), the updater downloads the new AppImage, replaces the current binary on disk, and restarts. This works when the user launched the AppImage from a writable location; if it was installed read-only (e.g. inside `/opt` or via an integration tool), the updater will surface the error and the user can download manually from the Releases page. When a Flatpak build is eventually added, auto-update will be disabled inside the Flatpak — Flathub handles updates for sandboxed installs.
+On Linux (AppImage), the updater downloads the new AppImage, replaces the current binary on disk, and restarts. This works when the user launched the AppImage from a writable location; if it was installed read-only (e.g. inside `/opt` or via an integration tool), the updater will surface the error and the user can download manually from the Releases page. Inside the Flatpak, which can't replace itself, the button is "Download" and opens the Releases page.
 
 ## Code signing (future)
 

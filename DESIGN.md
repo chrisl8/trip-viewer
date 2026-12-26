@@ -60,7 +60,7 @@ HTML5 `<video>` provides hardware-accelerated HEVC decoding for free via WebView
 
 ### Accepted tradeoff: HEVC codec dependency
 
-Wolf Box files are 100% HEVC. WebView2 on Windows plays HEVC only if the Microsoft HEVC Video Extension is installed (paid Store app on most consumer SKUs, free on OEM installs); WebKitGTK on Linux plays HEVC only if `gstreamer1.0-libav` is installed. The app handles both with a `<HevcSupportGate>` component that probes `canPlayType` at startup and shows platform-appropriate install guidance. A future Flatpak build would sidestep this entirely by bundling the `org.freedesktop.Platform.ffmpeg-full` extension. Transcoding to H.264 on import was considered and rejected — too slow and storage-heavy.
+Wolf Box files are 100% HEVC. WebView2 on Windows plays HEVC only if the Microsoft HEVC Video Extension is installed (paid Store app on most consumer SKUs, free on OEM installs); WebKitGTK on Linux plays HEVC only if `gstreamer1.0-libav` is installed. The app handles both with a `<HevcSupportGate>` component that probes `canPlayType` at startup and shows platform-appropriate install guidance. The Flatpak and AppImage avoid this by including the decoders. Transcoding to H.264 on import was considered and rejected — too slow and storage-heavy.
 
 ### Accepted tradeoff: multi-channel view is opt-in on Linux
 
@@ -86,7 +86,7 @@ On Windows the app renders front, interior, and rear simultaneously by default. 
 | Timelapse encoding | ffmpeg (user-supplied, opt-in) with NVENC + NVDEC when available |
 | Parallelism | `rayon` (metadata probing, scan workers, parallel timelapse rebuild with bounded per-job memory) |
 | Platform APIs | `windows-sys` on Windows (drive enumeration, disk space); `libc::statvfs` on Linux |
-| Installer | NSIS on Windows, DMG on macOS (dual-arch), AppImage on Linux, via `tauri-action` (Flatpak planned) |
+| Installer | NSIS on Windows, DMG on macOS (dual-arch), AppImage on Linux, via `tauri-action`; Flatpak on Linux, via `flatpak/build.sh` |
 | Auto-update | `tauri-plugin-updater` with GitHub Releases |
 | CI/CD | GitHub Actions (build on tag push, draft release) |
 
@@ -176,9 +176,9 @@ File detection uses Wolf Box naming: `YYYY_MM_DD_HHMMSS_EE_C.MP4` where `EE` is 
 - **NSIS installer** — ~3 MB Windows setup exe
 - **DMG installer** — signed and notarized, dual-arch (Intel + Apple Silicon) via CI matrix
 - **AppImage** — single-file Linux binary; CI bundles WebKitGTK + GStreamer codec plugins via `linuxdeploy`
-- **Flatpak (Flathub)** — planned; would ship a sandboxed Linux package using `org.freedesktop.Platform.ffmpeg-full` for codec support with Flathub handling updates. Not in this release.
+- **Flatpak** — attached to GitHub releases, not on Flathub. Uses the GNOME runtime's current WebKitGTK, so playback is smoother than in the AppImage, whose WebKit comes from Ubuntu 22.04
 - **GitHub Actions CI** — auto-build on version tag, draft release with installer + updater manifest
-- **Auto-updater** — checks GitHub Releases on startup for NSIS, DMG, and AppImage builds (would be disabled in Flatpak when added, since Flathub manages updates)
+- **Auto-updater** — checks GitHub Releases on startup for NSIS, DMG, and AppImage builds (the Flatpak links to the download instead)
 - **Tauri signing keys** — update artifacts signed for integrity verification
 
 ---

@@ -1,0 +1,53 @@
+name: Flatpak
+
+# Builds the Flatpak and keeps it as a workflow artifact. release.yml calls
+# this and attaches the result to the draft release; run it by hand to get a
+# test build without tagging anything.
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  flatpak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: lts/*
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Flatpak and the GNOME SDK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub \
+            org.gnome.Sdk//51 org.gnome.Platform//51
+
+      - run: npm ci
+
+      - run: dbus-run-session flatpak/build.sh
+
+      # Catches a bundle that won't install or lacks a library the app needs.
+      - name: Check that it installs and finds its libraries
+        run: |
+          flatpak install --user -y --noninteractive flatpak/out/*.flatpak
+          dbus-run-session flatpak run --command=bash io.github.chrisl8.trip_viewer -c '
+            libs=$(ldd /app/bin/tripviewer) || exit 1
+            if grep "not found" <<<"$libs"; then exit 1; fi
+            ffmpeg -hide_banner -encoders 2>/dev/null | grep -E "libx265|hevc_nvenc"'
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: flatpak
+          path: flatpak/out/*.flatpak
+          if-no-files-found: error
+          compression-level: 0

@@ -81,3 +81,26 @@ jobs:
       - name: Verify updater artifact signature
         shell: bash
         run: bash scripts/verify-updater.sh
+
+  flatpak:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/flatpak.yml
+
+  # Waits for `build`, which creates the draft release. Leaves latest.json
+  # alone: a Flatpak can't update itself, and the other builds read that file.
+  attach-flatpak:
+    needs: [build, flatpak]
+    if: ${{ !cancelled() && needs.flatpak.result == 'success' }}
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: flatpak
+
+      - name: Attach to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" ./*.flatpak --clobber --repo "$GITHUB_REPOSITORY"

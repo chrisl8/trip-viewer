@@ -10,7 +10,7 @@
 
 Trip Viewer plays back footage from dashcams with one to four camera channels, keeping every channel perfectly in sync. A live OpenStreetMap view tracks your vehicle's GPS position as the video plays, with speed and heading shown on the map — a favorite feature among single-camera dashcam owners as well as multi-channel setups.
 
-Hardware video decoding keeps playback smooth even at high resolution, and Trip Viewer runs as a lightweight native app on Windows, macOS, and Linux (~3 MB installer on Windows, signed DMG on macOS, AppImage on Linux).
+Hardware video decoding keeps playback smooth even at high resolution, and Trip Viewer runs as a lightweight native app on Windows, macOS, and Linux (~3 MB installer on Windows, signed DMG on macOS, Flatpak or AppImage on Linux).
 
 ![Trip Viewer screenshot showing 3-channel synchronized playback with GPS map](screenshot.png)
 
@@ -42,12 +42,26 @@ The macOS build is code-signed and notarized by Apple, so you won't see Gatekeep
 
 ### Linux
 
-1. Go to the [Releases page](https://github.com/chrisl8/trip-viewer/releases)
-2. Under the latest release, download the file ending in **`.AppImage`**
-3. Make it executable: `chmod +x trip-viewer_*_amd64.AppImage`
-4. Run it: `./trip-viewer_*_amd64.AppImage`
+There are two downloads on the [Releases page](https://github.com/chrisl8/trip-viewer/releases). Both include the video decoders they need.
 
-The AppImage includes the video decoders it needs. On newer distros, playback may be choppy, at least with NVIDIA graphics cards: the AppImage has to use an older WebKit than your system's. Running from source uses your system's WebKit and plays smoothly; see [LINUX_DEV_SETUP.md](LINUX_DEV_SETUP.md).
+**Flatpak (recommended): smoother playback**
+
+1. [Set up Flatpak and Flathub](https://flathub.org/setup) if your distro doesn't have them already
+2. Under the latest release, download the file ending in **`.flatpak`**
+3. Install it: `flatpak install --user ./trip-viewer_*_x86_64.flatpak`
+4. Launch **Trip Viewer** from your app menu
+
+The first install also downloads the GNOME runtime, which is large. The Flatpak includes ffmpeg for timelapses. It can open footage in your home folder and on drives under `/mnt`, `/media` and `/run/media`. It tells you when a new version is out, and you install that the same way.
+
+**AppImage: one file, updates itself**
+
+1. Under the latest release, download the file ending in **`.AppImage`**
+2. Make it executable: `chmod +x trip-viewer_*_amd64.AppImage`
+3. Run it: `./trip-viewer_*_amd64.AppImage`
+
+On newer distros the AppImage's playback may be choppy, at least with NVIDIA graphics cards, because it has to use an older WebKit than your system's.
+
+Your tags and places are saved with your footage, so you can switch between the two. Just choose your library folder again.
 
 If the window is blank, or playback is choppy or flickers, look under **Settings → Video display**. Can't see the window at all? Start Trip Viewer from a terminal with `--safe-video`.
 
@@ -121,7 +135,7 @@ If you want to build Trip Viewer from source or contribute:
 - **Windows:** HEVC Video Extension (see [Windows install](#windows) above)
 - **macOS:** Xcode Command Line Tools (`xcode-select --install`). HEVC playback works natively via AVFoundation — no extra codecs needed. Local `npm run tauri build` produces a DMG for the host architecture only; CI uses a matrix build for both Intel and Apple Silicon.
 - **Linux:** `webkit2gtk-4.1`, `gstreamer1.0-libav`, `gstreamer1.0-plugins-bad`, plus Tauri's standard build deps (see [Tauri prerequisites](https://tauri.app/start/prerequisites/)). For full distro-specific setup — including the distrobox path for atomic distros like Bazzite/Silverblue — see [LINUX_DEV_SETUP.md](LINUX_DEV_SETUP.md).
-- **Optional — ffmpeg** for the timelapse feature. Not bundled and not required for playback or import; install from your platform's usual source (Windows: [gyan.dev builds](https://www.gyan.dev/ffmpeg/builds/) or `winget install ffmpeg`; macOS: `brew install ffmpeg`; Linux: distro package). The app prompts for the binary path the first time you open the Timelapse tab and validates it before use.
+- **Optional — ffmpeg** for the timelapse feature. Included in the Flatpak, but not in the other downloads, and not required for playback or import; install from your platform's usual source (Windows: [gyan.dev builds](https://www.gyan.dev/ffmpeg/builds/) or `winget install ffmpeg`; macOS: `brew install ffmpeg`; Linux: distro package). The app prompts for the binary path the first time you open the Timelapse tab and validates it before use.
 
 ### Build and run
 
@@ -149,7 +163,7 @@ First build compiles the Rust backend (~2 minutes). Subsequent builds use increm
 | File deletion      | `trash` crate — OS recycle bin (recoverable)                                               |
 | Timelapse encoding | ffmpeg (user-supplied, not bundled), with NVENC + NVDEC when available                     |
 | Parallelism        | `rayon` (metadata probing, scan workers, parallel timelapse rebuild)                       |
-| CI/CD              | GitHub Actions + NSIS (Windows) + DMG (macOS, dual-arch) + AppImage (Linux) + auto-updater |
+| CI/CD              | GitHub Actions + NSIS (Windows) + DMG (macOS, dual-arch) + Flatpak and AppImage (Linux) + auto-updater |
 
 See [DESIGN.md](DESIGN.md) for architecture decisions and [RELEASING.md](RELEASING.md) for release instructions.
 
