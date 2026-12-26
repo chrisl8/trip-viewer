@@ -56,8 +56,8 @@ The first install also downloads the GNOME runtime, which is large. The Flatpak 
 **AppImage: one file, updates itself**
 
 1. Under the latest release, download the file ending in **`.AppImage`**
-2. Make it executable: `chmod +x trip-viewer_*_amd64.AppImage`
-3. Run it: `./trip-viewer_*_amd64.AppImage`
+2. Make it executable: `chmod +x Trip.Viewer_*_amd64.AppImage`
+3. Run it: `./Trip.Viewer_*_amd64.AppImage`
 
 On newer distros the AppImage's playback may be choppy, at least with NVIDIA graphics cards, because it has to use an older WebKit than your system's.
 

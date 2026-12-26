@@ -110,8 +110,8 @@ The draft will have these assets attached:
 
 **Linux:**
 
-- `trip-viewer_X.Y.Z_amd64.AppImage` — the AppImage (single-file binary, GStreamer plugins bundled)
-- `trip-viewer_X.Y.Z_amd64.AppImage.sig` — updater signature
+- `Trip.Viewer_X.Y.Z_amd64.AppImage` — the AppImage (single-file binary, GStreamer plugins bundled)
+- `Trip.Viewer_X.Y.Z_amd64.AppImage.sig` — updater signature
 - `trip-viewer_X.Y.Z_x86_64.flatpak` — the Flatpak, added last, once the other builds have finished
 
 **Shared:**
