@@ -1,6 +1,6 @@
 //! Tauri commands backing the IssuesView — operations on flagged files.
 //!
-//! v1 action: move-to-trash. Uses the `trash` crate so the file lands in
+//! v1 action: move-to-trash. Uses `flatpak::move_to_trash` so the file lands in
 //! the OS recycle bin (Windows) / Trash (macOS) / freedesktop.org trash
 //! (Linux), recoverable from there for the usual OS-level retention
 //! window. Never permanently deletes.

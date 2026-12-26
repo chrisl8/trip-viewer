@@ -44,10 +44,13 @@ install -Dm644 "$repo/src-tauri/icons/128x128.png" \
 # Files: libraries and SD cards can be anywhere in home or on another drive,
 # and imports have to write to both.
 # Network: map tiles, the update check and the local video server.
+# FileManager1: "show in folder". The opener plugin's fallback for sandboxes
+# is broken (2.5.3 swaps the portal's service and interface names).
 flatpak build-finish "$app" --command=tripviewer \
   --share=network --share=ipc \
   --socket=wayland --socket=fallback-x11 --socket=pulseaudio --device=dri \
-  --filesystem=home --filesystem=/mnt --filesystem=/media --filesystem=/run/media
+  --filesystem=home --filesystem=/mnt --filesystem=/media --filesystem=/run/media \
+  --talk-name=org.freedesktop.FileManager1
 
 flatpak build-export "$out/repo" "$app"
 bundle=$out/trip-viewer_${version}_x86_64.flatpak

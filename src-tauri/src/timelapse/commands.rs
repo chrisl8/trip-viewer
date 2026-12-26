@@ -40,6 +40,7 @@ pub async fn get_timelapse_settings(
         (Some(v), Some(n)) => Some(FfmpegCapabilities {
             version: v,
             nvenc_hevc: n,
+            scale_cuda: false,
         }),
         _ => None,
     };
