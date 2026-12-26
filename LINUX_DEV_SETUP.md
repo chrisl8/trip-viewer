@@ -167,7 +167,7 @@ CI builds the AppImage on Ubuntu 22.04, so it carries that release's WebKitGTK a
 - Forcing the NVIDIA decoder with `GST_PLUGIN_FEATURE_RANK=nvh265dec:MAX` works but wasn't smoother. WebKit's main thread is then the bottleneck, at about 88% of a core.
 - Using Wayland instead of the X11 mode Tauri forces looked slightly better, but still choppy.
 
-`npm run tauri dev`, which uses the system's WebKitGTK, is smooth on the same machine. A Flatpak with a current WebKitGTK is the likely long-term fix.
+`npm run tauri dev`, which uses the system's WebKitGTK, is smooth on the same machine. So is the Flatpak, which uses the GNOME runtime's current WebKitGTK.
 
 Up to 0.3.3 the AppImage had no GStreamer plugins at all, so on these distros the player stayed black or froze. `bundle.linux.appimage.bundleMediaFramework` in `tauri.conf.json` now includes them; don't turn it off. The fix hasn't been tested on Fedora or Bazzite yet.
 
