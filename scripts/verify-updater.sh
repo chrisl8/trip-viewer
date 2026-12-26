@@ -55,7 +55,10 @@ if ! command -v minisign >/dev/null 2>&1; then
       echo "verify-updater: installing minisign into $TMP_INSTALL"
       curl -fsSL -o "$TMP_INSTALL/minisign.zip" \
         https://github.com/jedisct1/minisign/releases/download/0.11/minisign-0.11-win64.zip
-      unzip -q "$TMP_INSTALL/minisign.zip" -d "$TMP_INSTALL"
+      # Windows' own tar reads zip files. Git Bash's `tar` doesn't, and `unzip`
+      # is no longer on GitHub's Windows runners.
+      "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$TMP_INSTALL/minisign.zip")" \
+        -C "$(cygpath -w "$TMP_INSTALL")"
       export PATH="$TMP_INSTALL/minisign-win64:$PATH"
       ;;
     linux)

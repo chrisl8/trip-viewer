@@ -1,9 +1,11 @@
+import { createPortal } from "react-dom";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { useStore } from "../../state/store";
 import type { Trip } from "../../types/model";
 import { DeleteOriginalsDialog } from "../review/DeleteOriginalsDialog";
 import { DeleteTripDialog } from "../review/DeleteTripDialog";
+import { ExportClipDialog } from "./ExportClipDialog";
 
 interface Props {
   trip: Trip;
@@ -13,15 +15,17 @@ interface Props {
 }
 
 /**
- * Per-trip kebab menu surfacing the two trip-level delete actions:
- * "Delete originals…" (trash sources, keep timelapse archive) and
- * "Delete trip…" (trash everything). Hides "Delete originals…" when
- * the trip is already archive-only since there's nothing to delete.
+ * Per-trip kebab menu: "Export clip…" (all channels in one video) and
+ * the two trip-level delete actions, "Delete originals…" (trash
+ * sources, keep timelapse archive) and "Delete trip…" (trash
+ * everything). Hides "Export clip…" and "Delete originals…" when the
+ * trip is already archive-only since there are no source files.
  */
 export function TripActionsMenu({ trip, variant = "kebab" }: Props) {
   const [open, setOpen] = useState(false);
   const [showDeleteOriginals, setShowDeleteOriginals] = useState(false);
   const [showDeleteTrip, setShowDeleteTrip] = useState(false);
+  const [showExport, setShowExport] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   // When the trip row sits near the bottom of the viewport, dropping the
@@ -62,11 +66,11 @@ export function TripActionsMenu({ trip, variant = "kebab" }: Props) {
 
   const archive = trip.archiveOnly === true;
 
-  async function onConfirmDeleteOriginals() {
+  async function onConfirmDeleteOriginals(acceptIncomplete: boolean) {
     setBusy(true);
     setErrorMessage(null);
     try {
-      const report = await deleteOriginalsForTrip(trip.id);
+      const report = await deleteOriginalsForTrip(trip.id, acceptIncomplete);
       if (report.failures.length > 0) {
         setErrorMessage(
           report.failures.length === 1
@@ -141,6 +145,20 @@ export function TripActionsMenu({ trip, variant = "kebab" }: Props) {
               <button
                 onClick={() => {
                   setOpen(false);
+                  setShowExport(true);
+                }}
+                className="block w-full px-3 py-1.5 text-left text-sm text-neutral-200 hover:bg-neutral-800"
+              >
+                Export clip…
+                <div className="text-[11px] text-neutral-500">
+                  All channels in one video
+                </div>
+              </button>
+            )}
+            {!archive && (
+              <button
+                onClick={() => {
+                  setOpen(false);
                   setErrorMessage(null);
                   setShowDeleteOriginals(true);
                 }}
@@ -169,27 +187,37 @@ export function TripActionsMenu({ trip, variant = "kebab" }: Props) {
         )}
       </div>
 
-      {showDeleteOriginals && (
-        <DeleteOriginalsDialog
-          trip={trip}
-          busy={busy}
-          errorMessage={errorMessage}
-          onCancel={() => {
-            if (!busy) setShowDeleteOriginals(false);
-          }}
-          onConfirm={() => void onConfirmDeleteOriginals()}
-        />
-      )}
-      {showDeleteTrip && (
-        <DeleteTripDialog
-          trip={trip}
-          busy={busy}
-          errorMessage={errorMessage}
-          onCancel={() => {
-            if (!busy) setShowDeleteTrip(false);
-          }}
-          onConfirm={() => void onConfirmDeleteTrip()}
-        />
+      {/* Rendered on <body>: the trip list fades this menu out when the
+          mouse isn't over the row, which would hide an open dialog too. */}
+      {createPortal(
+        <>
+          {showExport && (
+            <ExportClipDialog trip={trip} onClose={() => setShowExport(false)} />
+          )}
+          {showDeleteOriginals && (
+            <DeleteOriginalsDialog
+              trip={trip}
+              busy={busy}
+              errorMessage={errorMessage}
+              onCancel={() => {
+                if (!busy) setShowDeleteOriginals(false);
+              }}
+              onConfirm={(accept) => void onConfirmDeleteOriginals(accept)}
+            />
+          )}
+          {showDeleteTrip && (
+            <DeleteTripDialog
+              trip={trip}
+              busy={busy}
+              errorMessage={errorMessage}
+              onCancel={() => {
+                if (!busy) setShowDeleteTrip(false);
+              }}
+              onConfirm={() => void onConfirmDeleteTrip()}
+            />
+          )}
+        </>,
+        document.body,
       )}
     </>
   );

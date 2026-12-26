@@ -115,6 +115,8 @@ export function TimelapseView() {
   const caps = useStore((s) => s.ffmpegCapabilities);
   const running = useStore((s) => s.timelapseRunning);
   const scanning = useStore((s) => s.timelapseScanning);
+  const gpuWaiting = useStore((s) => s.timelapseGpuWaiting);
+  const gpuFellBack = useStore((s) => s.timelapseGpuFellBack);
   const progress = useStore((s) => s.timelapseProgress);
   const lastResult = useStore((s) => s.timelapseLastResult);
   const startMs = useStore((s) => s.timelapseStartMs);
@@ -527,6 +529,13 @@ export function TimelapseView() {
                       <span>{progress?.failed ?? 0} failed</span>
                     </div>
                   </div>
+                  {running && gpuWaiting && (
+                    <div className="mt-1 text-xs text-amber-400">
+                      Waiting for free GPU memory. Encoding continues on its
+                      own once there is enough; closing other apps that use
+                      the GPU can help.
+                    </div>
+                  )}
                   {progress?.currentTripId && (
                     <div className="mt-1 truncate text-xs text-neutral-500">
                       trip {progress.currentTripId.slice(0, 8)}… · tier{" "}
@@ -537,6 +546,21 @@ export function TimelapseView() {
               )}
             </div>
           </section>
+        )}
+
+        {gpuFellBack && (
+          <div className="mb-6 rounded-md border border-amber-700 bg-amber-950/60 px-3 py-2 text-xs text-amber-200">
+            <div className="font-medium text-amber-100">
+              {running
+                ? "Encoding on the CPU, which is much slower"
+                : "The last run used the CPU, which is much slower"}
+            </div>
+            <div className="mt-1">
+              The graphics card worked before, but failed its test when this
+              run started. A driver update that needs a restart is a common
+              cause. The next run will try the graphics card again.
+            </div>
+          </div>
         )}
 
         {lastResult && !running && (

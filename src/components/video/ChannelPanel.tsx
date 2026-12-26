@@ -1,6 +1,15 @@
-import { forwardRef, useCallback, useEffect, useRef, useState } from "react";
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import clsx from "clsx";
+import { usePausedZoom } from "./usePausedZoom";
 import { useStore } from "../../state/store";
+import { releaseVideo, restoreVideo } from "../../utils/videoLifecycle";
 
 // Diagnostic toggles. Both default off so production builds stay silent.
 //
@@ -40,12 +49,14 @@ interface Props {
   label: string;
   src: string;
   isMaster: boolean;
+  /** Cover the whole app window (Linux fullscreen, see useWindowFullscreen). */
+  fillWindow?: boolean;
   onClick?: () => void;
   onDoubleClick?: () => void;
 }
 
 export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
-  function ChannelPanel({ label, src, isMaster, onClick, onDoubleClick }, ref) {
+  function ChannelPanel({ label, src, isMaster, fillWindow = false, onClick, onDoubleClick }, ref) {
     const [error, setError] = useState<string | null>(null);
     const [ready, setReady] = useState(false);
     // True while this channel is in a coverage gap (camera was off for
@@ -72,6 +83,22 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
       },
       [ref],
     );
+
+    // Free the decoder on unmount (leaving the Player tab, or a channel
+    // disappearing). Deliberately not keyed on `src`: swapping `src` on a
+    // live element already replaces its pipeline without leaking.
+    const srcRef = useRef(src);
+    srcRef.current = src;
+    useLayoutEffect(() => {
+      const video = localRef.current;
+      if (!video) return;
+      restoreVideo(video, srcRef.current);
+      return () => releaseVideo(video);
+    }, []);
+
+    const isPlaying = useStore((s) => s.isPlaying);
+    const canZoom = !isPlaying && ready && !error && !gapped;
+    const zoom = usePausedZoom(localRef, canZoom, src);
 
     useEffect(() => {
       setError(null);
@@ -224,16 +251,33 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
 
     return (
       <div
+        onPointerDownCapture={zoom.onPointerDownCapture}
+        onClickCapture={zoom.onClickCapture}
         onClick={onClick}
         onDoubleClick={onDoubleClick}
         className={clsx(
-          "group relative h-full w-full overflow-hidden rounded-md bg-black",
+          "group h-full w-full overflow-hidden bg-black",
+          fillWindow
+            ? "fixed inset-0 z-[1100]"
+            : "relative rounded-md [&:fullscreen]:rounded-none",
           (onClick || onDoubleClick) && "cursor-pointer",
         )}
       >
         <video
           ref={setRefs}
           src={src}
+          onPointerDown={zoom.onPointerDown}
+          onPointerMove={zoom.onPointerMove}
+          onPointerUp={zoom.onPointerUp}
+          onPointerCancel={zoom.onPointerCancel}
+          onLostPointerCapture={zoom.onLostPointerCapture}
+          style={{
+            transform: zoom.view.scale > 1
+              ? `translate(${zoom.view.x}px, ${zoom.view.y}px) scale(${zoom.view.scale})`
+              : undefined,
+            touchAction: canZoom && zoom.view.scale > 1 ? "none" : "auto",
+            cursor: canZoom && zoom.view.scale > 1 ? "grab" : undefined,
+          }}
           className="h-full w-full object-contain"
           muted={!isMaster}
           preload="auto"
@@ -259,13 +303,60 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
           }}
         />
 
+        {canZoom && (
+          <div
+            // Top right: dashcams burn the time and speed in along the bottom.
+            className={clsx(
+              "absolute right-2 top-2 z-20 flex items-center gap-1 rounded bg-black/80 p-1 text-xs text-white transition-opacity group-hover:opacity-100",
+              zoom.view.scale <= 1 && "opacity-0",
+            )}
+            // Don't take keyboard focus, or Space would press the button
+            // again as well as starting playback.
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={(event) => event.stopPropagation()}
+            onDoubleClick={(event) => event.stopPropagation()}
+          >
+            <button
+              type="button"
+              aria-label={`Zoom out ${label}`}
+              disabled={zoom.view.scale <= 1}
+              className="rounded px-2 py-1 hover:bg-neutral-700 disabled:opacity-40"
+              onClick={() => zoom.changeZoom(1 / 1.5)}
+            >
+              −
+            </button>
+            <button
+              type="button"
+              aria-label={`Reset zoom ${label}`}
+              title="Reset zoom and pan"
+              className="rounded px-2 py-1 hover:bg-neutral-700"
+              onClick={zoom.reset}
+            >
+              {Math.round(zoom.view.scale * 100)}%
+            </button>
+            <button
+              type="button"
+              aria-label={`Zoom in ${label}`}
+              disabled={zoom.view.scale >= 8}
+              className="rounded px-2 py-1 hover:bg-neutral-700 disabled:opacity-40"
+              onClick={() => zoom.changeZoom(1.5)}
+            >
+              +
+            </button>
+          </div>
+        )}
         {gapped && (
           <div className="absolute inset-0 flex items-center justify-center bg-black text-xs text-neutral-600">
             camera off
           </div>
         )}
 
-        <div className="absolute left-2 top-2 flex flex-col items-start gap-1">
+        <div
+          className={clsx(
+            "absolute left-2 top-2 flex-col items-start gap-1 group-[:fullscreen]:hidden",
+            fillWindow ? "hidden" : "flex",
+          )}
+        >
           <div
             className={clsx(
               "rounded px-2 py-1 text-xs font-medium uppercase tracking-wide backdrop-blur",
@@ -282,6 +373,11 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
           {onDoubleClick && (
             <div className="rounded bg-black/60 px-2 py-0.5 text-[10px] text-neutral-300 opacity-0 backdrop-blur transition-opacity group-hover:opacity-100">
               Double-click for fullscreen
+            </div>
+          )}
+          {canZoom && (
+            <div className="rounded bg-black/60 px-2 py-0.5 text-[10px] text-neutral-300 opacity-0 backdrop-blur transition-opacity group-hover:opacity-100">
+              {zoom.view.scale > 1 ? "Drag to move" : "Scroll to zoom"}
             </div>
           )}
         </div>

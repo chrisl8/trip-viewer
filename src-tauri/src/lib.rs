@@ -2,9 +2,12 @@ mod app_settings;
 mod archive;
 mod db;
 mod error;
+mod export;
 pub mod gps;
 mod import;
 mod issues;
+#[cfg(target_os = "linux")]
+pub mod linux_media_env;
 mod metadata;
 mod migration_v2;
 mod model;
@@ -17,6 +20,7 @@ mod storage;
 mod tags;
 mod timelapse;
 mod trips;
+mod video_display;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod video_server;
 mod window_fit;
@@ -78,6 +82,13 @@ fn install_panic_hook(log_dir: std::path::PathBuf) {
     }));
 }
 
+/// Persist window size/position across runs. Skip VISIBLE so a window
+/// closed while hidden (e.g., after a crash) doesn't come back invisible.
+fn window_state_flags() -> tauri_plugin_window_state::StateFlags {
+    use tauri_plugin_window_state::StateFlags;
+    StateFlags::all() - StateFlags::VISIBLE
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -92,10 +103,7 @@ pub fn run() {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let video_port: u16 = 0;
 
-    // Persist window size/position across runs. Skip VISIBLE so a window
-    // closed while hidden (e.g., after a crash) doesn't come back invisible.
-    let window_state_flags =
-        tauri_plugin_window_state::StateFlags::all() - tauri_plugin_window_state::StateFlags::VISIBLE;
+    let window_state_flags = window_state_flags();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -115,6 +123,7 @@ pub fn run() {
         .manage(VideoPort(video_port))
         .manage(scans::worker::new_shared_state())
         .manage(timelapse::worker::new_shared_state())
+        .manage(export::commands::new_shared_state())
         .setup(move |app| {
             use tauri::Manager;
             use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
@@ -268,6 +277,7 @@ pub fn run() {
             import::cancel_import,
             import::resolve_unknowns,
             issues::issues_delete_to_trash,
+            issues::issues_forget_deleted_segments,
             tags::commands::get_tags_for_trip,
             tags::commands::get_tag_counts_by_trip,
             tags::commands::get_all_tags,
@@ -283,6 +293,9 @@ pub fn run() {
             scans::commands::list_scan_coverage,
             scans::commands::start_scan,
             scans::commands::cancel_scan,
+            export::commands::start_export,
+            export::commands::cancel_export,
+            export::commands::detect_export_sync,
             timelapse::commands::get_timelapse_settings,
             timelapse::commands::clear_timelapse_settings,
             timelapse::commands::test_ffmpeg,
@@ -291,7 +304,7 @@ pub fn run() {
             timelapse::commands::start_timelapse,
             timelapse::commands::cancel_timelapse,
             timelapse::commands::list_timelapse_jobs,
-            timelapse::commands::trip_archive_on_disk,
+            timelapse::commands::trip_timelapse_coverage,
             timelapse::commands::prune_orphan_timelapse_files,
             timelapse::commands::count_orphan_timelapse_files,
             places::commands::list_places,
@@ -301,6 +314,10 @@ pub fn run() {
             storage::get_library_storage_summary,
             startup::get_startup_status,
             get_video_port,
+            video_display::get_video_display,
+            video_display::set_video_display,
+            video_display::confirm_video_display,
+            video_display::restart_for_video_display,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

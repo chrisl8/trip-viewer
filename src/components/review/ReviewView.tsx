@@ -1,3 +1,4 @@
+import { DeleteGuardNotice, useDeleteGuard } from "./DeleteGuard";
 import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import {
@@ -281,6 +282,14 @@ export function ReviewView() {
     return map;
   }, [trips, filteredSelectedIds]);
 
+  const guard = useDeleteGuard(
+    confirmDelete
+      ? trips
+          .filter((t) => t.segments.some((s) => filteredSelectedIds.has(s.id)))
+          .map((t) => t.id)
+      : [],
+  );
+
   async function onConfirmDelete() {
     if (filteredSelectedCount === 0) return;
     setBusy(true);
@@ -289,6 +298,7 @@ export function ReviewView() {
       const report = await deleteSegmentsToTrash(
         Array.from(filteredSelectedIds),
         pathsBySegment,
+        guard.accepted,
       );
       setDeleteReport(report);
       await refetchTags();
@@ -638,6 +648,7 @@ export function ReviewView() {
               Tags and scan history for these segments are removed from the
               library.
             </p>
+            <DeleteGuardNotice guard={guard} />
             {hiddenSelectedCount > 0 && (
               <p className="mt-2 rounded-md bg-sky-950 px-2 py-1 text-xs text-sky-300">
                 {hiddenSelectedCount} other selected{" "}
@@ -662,7 +673,8 @@ export function ReviewView() {
               </button>
               <button
                 onClick={() => void onConfirmDelete()}
-                className="rounded-md bg-red-700 px-3 py-1 text-sm text-white hover:bg-red-600"
+                disabled={guard.blocked}
+                className="rounded-md bg-red-700 px-3 py-1 text-sm text-white hover:bg-red-600 disabled:cursor-not-allowed disabled:bg-neutral-700"
               >
                 Move to trash
               </button>

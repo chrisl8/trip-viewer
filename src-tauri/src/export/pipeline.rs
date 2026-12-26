@@ -1,0 +1,506 @@
+//! The export itself, minus the Tauri glue: prepare the plan, write the
+//! concat lists, render the mini-map, run ffmpeg, move the result into
+//! place. Everything lives in a scratch directory that is removed on the
+//! way out, success or not.
+
+use std::fs;
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use crate::error::AppError;
+use crate::export::layout::{build_args, map_tile_size, ExportSpec, MAP_FPS};
+use crate::export::minimap::{render_frames, Backdrop, TrackPoint};
+use crate::export::plan::{prepare, MapStyle, Prepared, StartExportArgs};
+use crate::export::runner::run_with_progress;
+use crate::export::tiles::{choose_view, render_backdrop, HttpTiles, TileSource, TILE_URL};
+use crate::gps;
+use crate::timelapse::ffmpeg::{ffmpeg_command, tail_lines};
+use crate::timelapse::CancelFlag;
+
+#[derive(Debug)]
+pub struct ExportOutcome {
+    pub output_path: PathBuf,
+    pub warnings: Vec<String>,
+}
+
+fn err(msg: impl Into<String>) -> AppError {
+    AppError::Internal(msg.into())
+}
+
+/// Force an `.mp4` extension: the muxer is picked from it.
+pub fn normalize_output_path(p: &str) -> PathBuf {
+    let path = PathBuf::from(p);
+    match path.extension().and_then(|e| e.to_str()) {
+        Some(e) if e.eq_ignore_ascii_case("mp4") => path,
+        _ => {
+            let mut s = path.into_os_string();
+            s.push(".mp4");
+            PathBuf::from(s)
+        }
+    }
+}
+
+fn partial_path(output: &Path) -> PathBuf {
+    let name = output
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "export.mp4".into());
+    output.with_file_name(format!(".{name}.partial.mp4"))
+}
+
+/// GPS points for the clip, in clip time. Points outside the clip (plus a
+/// second of slack so the dot interpolates cleanly at the edges) are
+/// dropped.
+fn gather_track(args: &StartExportArgs, prepared: &Prepared) -> Vec<TrackPoint> {
+    let mut pts: Vec<TrackPoint> = Vec::new();
+    for src in &prepared.gps_sources {
+        let points =
+            gps::extract_for_kind(Path::new(&src.path), args.camera_kind).unwrap_or_default();
+        for p in points {
+            if !p.fix_ok || p.t_offset_s < 0.0 || p.t_offset_s > src.duration_s {
+                continue;
+            }
+            let t = src.offset_s + p.t_offset_s;
+            if t >= -1.0 && t <= prepared.duration_s + 1.0 {
+                pts.push(TrackPoint {
+                    t,
+                    lat: p.lat,
+                    lon: p.lon,
+                });
+            }
+        }
+    }
+    pts.sort_by(|a, b| a.t.total_cmp(&b.t));
+    pts
+}
+
+/// Street-map picture for the track, or why there isn't one.
+fn build_backdrop(
+    track: &[TrackPoint],
+    w: u32,
+    h: u32,
+    source: &dyn TileSource,
+) -> Result<Backdrop, String> {
+    let latlon: Vec<(f64, f64)> = track.iter().map(|p| (p.lat, p.lon)).collect();
+    let view = choose_view(&latlon, w, h).ok_or("no GPS points")?;
+    let rgb = render_backdrop(&view, w, h, source)?;
+    Ok(Backdrop { rgb, view })
+}
+
+/// True when `path` has an audio stream (or when that can't be told, so
+/// the real run reports the problem). Run without an output file ffmpeg
+/// only lists the streams and exits with an error, which is fine here.
+fn has_audio_stream(ffmpeg_path: &str, path: &str) -> bool {
+    let out = ffmpeg_command(ffmpeg_path)
+        .args(["-hide_banner", "-nostdin", "-i"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output();
+    let Ok(out) = out else {
+        return true;
+    };
+    let text = String::from_utf8_lossy(&out.stderr);
+    let mut streams = text
+        .lines()
+        .filter(|l| l.trim_start().starts_with("Stream #"))
+        .peekable();
+    streams.peek().is_none() || streams.any(|l| l.contains(" Audio:"))
+}
+
+/// Leave out the sound of channels whose recordings have no audio track
+/// (the filter graph needs one), with a warning.
+fn drop_channels_without_sound(prepared: &mut Prepared, ffmpeg_path: &str) {
+    let mut kept = Vec::new();
+    let mut warnings = Vec::new();
+    for &(idx, vol) in &prepared.audio {
+        if prepared.channel_files[idx]
+            .iter()
+            .all(|f| has_audio_stream(ffmpeg_path, f))
+        {
+            kept.push((idx, vol));
+        } else {
+            warnings.push(format!(
+                "{} has no sound in this clip: its audio was left out",
+                prepared.labels[idx]
+            ));
+        }
+    }
+    prepared.audio = kept;
+    prepared.warnings.extend(warnings);
+}
+
+/// Draw the mini-map frames and store them as a small lossless video:
+/// the raw frames would take hundreds of MB per hour of clip. They are
+/// piped to a second ffmpeg, so they never exist uncompressed on disk.
+fn render_map_video(
+    ffmpeg_path: &str,
+    track: &[TrackPoint],
+    (w, h): (u32, u32),
+    duration_s: f64,
+    backdrop: Option<&Backdrop>,
+    out: &Path,
+) -> Result<(), AppError> {
+    let mut child = ffmpeg_command(ffmpeg_path)
+        .args(["-y", "-hide_banner", "-nostdin", "-loglevel", "error"])
+        .args(["-f", "rawvideo", "-pixel_format", "rgb24", "-video_size"])
+        .arg(format!("{w}x{h}"))
+        .arg("-framerate")
+        .arg(MAP_FPS.to_string())
+        .args(["-i", "pipe:0", "-c:v", "ffv1", "-level", "3"])
+        .arg(out)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| err(format!("failed to spawn ffmpeg: {e}")))?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| err("no pipe to ffmpeg for the mini-map"))?;
+    // The writer (and with it ffmpeg's stdin) is closed when this block ends.
+    let rendered = {
+        let mut sink = BufWriter::new(stdin);
+        render_frames(track, w, h, duration_s, backdrop, &mut sink).and_then(|n| {
+            sink.flush()?;
+            Ok(n)
+        })
+    };
+    let done = child
+        .wait_with_output()
+        .map_err(|e| err(format!("error waiting on ffmpeg: {e}")))?;
+    if !done.status.success() {
+        return Err(err(format!(
+            "could not encode the mini-map: {}",
+            tail_lines(&String::from_utf8_lossy(&done.stderr), 4)
+        )));
+    }
+    rendered.map_err(|e| err(format!("could not draw the mini-map: {e}")))?;
+    Ok(())
+}
+
+/// ffmpeg doesn't reliably fail when a file in a concat list is missing: it
+/// can stop that camera early and still report success.
+fn check_recordings_exist(prepared: &Prepared) -> Result<(), AppError> {
+    for file in prepared.channel_files.iter().flatten() {
+        if !Path::new(file).is_file() {
+            return Err(err(format!(
+                "a recording in this part of the trip is missing: {file}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub fn run_export(
+    args: &StartExportArgs,
+    ffmpeg_path: &str,
+    cancel: &CancelFlag,
+    tile_cache: Option<PathBuf>,
+    on_progress: Arc<dyn Fn(f64) + Send + Sync>,
+) -> Result<ExportOutcome, AppError> {
+    let mut prepared = prepare(args)?;
+    check_recordings_exist(&prepared)?;
+    let output = normalize_output_path(&args.output_path);
+
+    // Never write over a source recording.
+    for seg in &args.segments {
+        for f in &seg.files {
+            if Path::new(&f.path) == output {
+                return Err(err("the output file would overwrite a source recording"));
+            }
+        }
+    }
+    if let Some(parent) = output.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+
+    let scratch = std::env::temp_dir().join(format!("tripviewer-export-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&scratch)?;
+    let partial = partial_path(&output);
+
+    let result = run_inner(
+        args,
+        &mut prepared,
+        ffmpeg_path,
+        cancel,
+        on_progress,
+        Work {
+            scratch: &scratch,
+            partial: &partial,
+            tile_cache,
+        },
+    );
+    let _ = fs::remove_dir_all(&scratch);
+
+    match result {
+        Ok(()) => match fs::rename(&partial, &output) {
+            Ok(()) => Ok(ExportOutcome {
+                output_path: output,
+                warnings: prepared.warnings,
+            }),
+            Err(e) => {
+                let _ = fs::remove_file(&partial);
+                Err(err(format!("could not move the export into place: {e}")))
+            }
+        },
+        Err(e) => {
+            let _ = fs::remove_file(&partial);
+            Err(e)
+        }
+    }
+}
+
+/// Where one export keeps its files.
+struct Work<'a> {
+    /// Removed when the export ends.
+    scratch: &'a Path,
+    /// The hidden file ffmpeg writes before it is renamed into place.
+    partial: &'a Path,
+    /// Where downloaded map tiles are kept between exports.
+    tile_cache: Option<PathBuf>,
+}
+
+fn run_inner(
+    args: &StartExportArgs,
+    prepared: &mut Prepared,
+    ffmpeg_path: &str,
+    cancel: &CancelFlag,
+    on_progress: Arc<dyn Fn(f64) + Send + Sync>,
+    work: Work<'_>,
+) -> Result<(), AppError> {
+    let Work {
+        scratch,
+        partial,
+        tile_cache,
+    } = work;
+    drop_channels_without_sound(prepared, ffmpeg_path);
+
+    let mut lists: Vec<PathBuf> = Vec::new();
+    for (i, text) in prepared.list_texts.iter().enumerate() {
+        let p = scratch.join(format!("channel{i}.txt"));
+        fs::write(&p, text)?;
+        lists.push(p);
+    }
+
+    // Mini-map: a small lossless 1 fps video that the main run reads.
+    let mut map_video: Option<PathBuf> = None;
+    if args.show_map {
+        let track = gather_track(args, prepared);
+        if track.is_empty() {
+            prepared
+                .warnings
+                .push("Map skipped: no GPS data in this clip".into());
+        } else {
+            let (w, h) = map_tile_size(
+                args.layout,
+                args.slot_size,
+                args.pip_edge,
+                prepared.slots.len(),
+            );
+            let backdrop = if args.map_style == MapStyle::Streets {
+                let mut tiles = HttpTiles::new(TILE_URL).with_cancel(cancel.clone());
+                if let Some(dir) = tile_cache {
+                    tiles = tiles.with_cache(dir);
+                }
+                match build_backdrop(&track, w, h, &tiles) {
+                    Ok(b) => Some(b),
+                    Err(_) if cancel.load(Ordering::Relaxed) => {
+                        return Err(err("cancelled"));
+                    }
+                    Err(e) => {
+                        prepared
+                            .warnings
+                            .push(format!("Street map unavailable ({e}): drew the route only"));
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let path = scratch.join("map.mkv");
+            render_map_video(
+                ffmpeg_path,
+                &track,
+                (w, h),
+                prepared.duration_s,
+                backdrop.as_ref(),
+                &path,
+            )?;
+            map_video = Some(path);
+        }
+    }
+
+    let spec = ExportSpec {
+        layout: args.layout,
+        slot_size: args.slot_size,
+        pip_edge: args.pip_edge,
+        quality: args.quality,
+        codec: args.codec,
+        trim_start_s: prepared.local_start_s,
+        duration_s: prepared.duration_s,
+        channel_lists: &lists,
+        main: prepared.main,
+        slots: &prepared.slots,
+        map: map_video.as_deref(),
+        audio: &prepared.audio,
+        delays_s: &prepared.delays_s,
+        output: partial,
+    };
+    let ff_args = build_args(&spec);
+
+    let mut cmd = ffmpeg_command(ffmpeg_path);
+    cmd.args(["-y", "-hide_banner", "-nostats", "-loglevel", "error"])
+        .args(["-progress", "pipe:1"])
+        .args(&ff_args);
+
+    let cb = on_progress.clone();
+    run_with_progress(cmd, prepared.duration_s, cancel, move |f| cb(f))?;
+    on_progress(1.0);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_path_gets_an_mp4_extension() {
+        assert_eq!(normalize_output_path("/a/b.mp4"), PathBuf::from("/a/b.mp4"));
+        assert_eq!(normalize_output_path("/a/b.MP4"), PathBuf::from("/a/b.MP4"));
+        assert_eq!(normalize_output_path("/a/b"), PathBuf::from("/a/b.mp4"));
+        assert_eq!(
+            normalize_output_path("/a/b.mov"),
+            PathBuf::from("/a/b.mov.mp4")
+        );
+    }
+
+    #[test]
+    fn backdrop_failure_is_reported_not_fatal() {
+        struct Down;
+        impl TileSource for Down {
+            fn fetch(&self, _: u32, _: u32, _: u32) -> Result<Vec<u8>, String> {
+                Err("offline".into())
+            }
+        }
+        let track = vec![TrackPoint {
+            t: 0.0,
+            lat: 45.0,
+            lon: 12.0,
+        }];
+        assert_eq!(
+            build_backdrop(&track, 384, 216, &Down).err().as_deref(),
+            Some("offline")
+        );
+    }
+
+    /// The ffmpeg on PATH, if any (the tests that need it are skipped
+    /// without one).
+    fn which_ffmpeg() -> Result<String, ()> {
+        let ok = ffmpeg_command("ffmpeg")
+            .arg("-version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            Ok("ffmpeg".to_string())
+        } else {
+            Err(())
+        }
+    }
+
+    #[test]
+    fn the_map_video_is_small_and_has_one_frame_per_second() {
+        let Ok(ff) = which_ffmpeg() else {
+            return; // no ffmpeg on this machine: nothing to check
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("map.mkv");
+        let track: Vec<TrackPoint> = (0..60)
+            .map(|i| TrackPoint {
+                t: f64::from(i),
+                lat: 45.0 + f64::from(i) * 1e-4,
+                lon: 12.0 + f64::from(i) * 1e-4,
+            })
+            .collect();
+        render_map_video(&ff, &track, (640, 360), 60.0, None, &out).unwrap();
+        let size = fs::metadata(&out).unwrap().len();
+        // 60 raw frames would be 41 MB.
+        assert!(size < 2_000_000, "{size} bytes");
+    }
+
+    #[test]
+    fn a_file_without_an_audio_track_is_detected() {
+        let Ok(ff) = which_ffmpeg() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let silent = dir.path().join("silent.mp4");
+        let with = dir.path().join("with.mp4");
+        let run = |args: &[&str]| {
+            ffmpeg_command(&ff)
+                .args(["-y", "-v", "error"])
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(run(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:d=1",
+            "-an",
+            silent.to_str().unwrap()
+        ]));
+        assert!(run(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=d=1",
+            "-shortest",
+            with.to_str().unwrap()
+        ]));
+        assert!(!has_audio_stream(&ff, silent.to_str().unwrap()));
+        assert!(has_audio_stream(&ff, with.to_str().unwrap()));
+    }
+
+    #[test]
+    fn partial_file_is_hidden_next_to_the_output() {
+        assert_eq!(
+            partial_path(Path::new("/a/clip.mp4")),
+            PathBuf::from("/a/.clip.mp4.partial.mp4")
+        );
+    }
+
+    #[test]
+    fn a_missing_recording_is_reported_before_anything_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out").join("clip.mp4");
+        let json = serde_json::json!({
+            "outputPath": out, "cameraKind": "wolfBox",
+            "segments": [{"durationS": 60.0, "files": [
+                {"label": "Front", "path": dir.path().join("gone_F.MP4")}]}],
+            "startS": 0, "durationS": 10, "layout": "side", "slotSize": "medium",
+            "pipEdge": "top", "quality": "balanced", "mainLabel": "Front",
+            "slotLabels": null, "showMap": false, "audio": []
+        });
+        let args: StartExportArgs = serde_json::from_value(json).unwrap();
+        let cancel = CancelFlag::default();
+        let e = run_export(&args, "ffmpeg", &cancel, None, Arc::new(|_| {})).unwrap_err();
+        assert!(e.to_string().contains("gone_F.MP4"), "{e}");
+        assert!(!out.parent().unwrap().exists());
+    }
+}

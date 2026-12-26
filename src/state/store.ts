@@ -19,6 +19,8 @@ import {
   type DeleteReport,
 } from "../ipc/tags";
 import { listPlaces } from "../ipc/places";
+import { forgetDeletedSegments } from "../ipc/issues";
+import { dropDeletedFiles } from "../utils/deletedFiles";
 import {
   assessTripMerge as ipcAssessTripMerge,
   deleteTrip as ipcDeleteTrip,
@@ -56,6 +58,7 @@ export type MainView =
   | "scan"
   | "review"
   | "places"
+  | "settings"
   | "timelapse";
 
 export interface LibrarySlice {
@@ -182,9 +185,10 @@ export interface AppState
     trips: Trip[];
     errors: ScanError[];
   }) => void;
-  /** Remove scan errors whose paths are in the given set. Used to reflect
-   *  successful deletions in the UI without re-running scan_folder. */
-  removeScanErrors: (paths: string[]) => void;
+  /** Reflect files deleted from the Issues tab without re-running
+   *  scan_folder: clears their scan errors, takes them out of their
+   *  trips, and removes clips that have no files left. */
+  applyDeletedFiles: (paths: string[]) => Promise<void>;
   /** Splice a segment out of the in-memory trips after the backend has
    *  removed it (delete-to-trash path). Drops the trip entirely if it
    *  becomes empty *and* has no timelapse archive; otherwise the trip
@@ -208,7 +212,10 @@ export interface AppState
    *  action — calls the existing per-segment IPC under the hood with
    *  every segment ID for the trip, then updates the in-memory trips
    *  to leave it as archive-only. */
-  deleteOriginalsForTrip: (tripId: string) => Promise<DeleteReport>;
+  deleteOriginalsForTrip: (
+    tripId: string,
+    acceptIncomplete: boolean,
+  ) => Promise<DeleteReport>;
   /** Wholesale "delete this trip" — sources, timelapse pre-renders,
    *  and DB rows. Removes the trip from the in-memory list on success
    *  and advances the selection to the next adjacent trip. The only
@@ -249,6 +256,7 @@ export interface AppState
    *  and returns the per-trip failures so the dialog can surface them. */
   deleteOriginalsForTrips: (
     tripIds: string[],
+    acceptIncomplete: boolean,
   ) => Promise<{ failures: { tripId: string; message: string }[] }>;
   /** Bulk "Delete trip…" across the selected trips. Trashes originals AND
    *  timelapse archives, removing the trips from the library. */
@@ -358,6 +366,8 @@ export const useStore = create<AppState>((set) => ({
 
   timelapseRunning: false,
   timelapseScanning: false,
+  timelapseGpuFellBack: false,
+  timelapseGpuWaiting: false,
   timelapseProgress: null,
   timelapseLastResult: null,
   timelapseStartMs: null,
@@ -442,11 +452,31 @@ export const useStore = create<AppState>((set) => ({
     // summary so "X GB used / Y GB reclaimable" stays honest.
     void useStore.getState().refreshLibrarySummary();
   },
-  removeScanErrors: (paths) => {
+  applyDeletedFiles: async (paths) => {
     const drop = new Set(paths);
+    const { trips, emptied } = dropDeletedFiles(
+      useStore.getState().trips,
+      paths,
+    );
     set((s) => ({
+      trips,
       scanErrors: s.scanErrors.filter((e) => !drop.has(e.path)),
     }));
+    if (emptied.length === 0) {
+      void useStore.getState().refreshLibrarySummary();
+      return;
+    }
+    // The database goes first: removeSegmentsFromTrip re-reads it. If this
+    // fails, the next scan clears the rows, so still update the screen.
+    try {
+      await forgetDeletedSegments(emptied.flatMap((e) => e.segmentIds));
+    } catch (e) {
+      console.error("forgetDeletedSegments failed", e);
+    }
+    for (const { tripId, segmentIds } of emptied) {
+      useStore.getState().removeSegmentsFromTrip(tripId, segmentIds);
+    }
+    void useStore.getState().refreshTripTagCounts();
   },
   removeSegmentFromTrip: (tripId, segmentId) =>
     useStore.getState().removeSegmentsFromTrip(tripId, [segmentId]),
@@ -524,7 +554,7 @@ export const useStore = create<AppState>((set) => ({
       return { trips: nextTrips };
     });
   },
-  deleteOriginalsForTrip: async (tripId) => {
+  deleteOriginalsForTrip: async (tripId, acceptIncomplete) => {
     const trip = useStore.getState().trips.find((t) => t.id === tripId);
     if (!trip) {
       return {
@@ -541,7 +571,11 @@ export const useStore = create<AppState>((set) => ({
         .map((c) => c.filePath)
         .filter((p): p is string => Boolean(p));
     }
-    const report = await ipcDeleteSegmentsToTrash(segmentIds, inMemoryPaths);
+    const report = await ipcDeleteSegmentsToTrash(
+      segmentIds,
+      inMemoryPaths,
+      acceptIncomplete,
+    );
     // Splice out everything that didn't fail. Mirrors the per-segment
     // path's optimistic update; survivors stay in the list and the
     // failure list surfaces in the dialog so the user can retry.
@@ -667,14 +701,16 @@ export const useStore = create<AppState>((set) => ({
       tripSelectionAnchorId: null,
     }),
 
-  deleteOriginalsForTrips: async (tripIds) => {
+  deleteOriginalsForTrips: async (tripIds, acceptIncomplete) => {
     const failures: { tripId: string; message: string }[] = [];
     // Sequential — each trip's delete optimistically rewrites the trip
     // list, and running them serially keeps those updates from racing.
     for (const tripId of tripIds) {
       try {
         const report =
-          await useStore.getState().deleteOriginalsForTrip(tripId);
+          await useStore
+            .getState()
+            .deleteOriginalsForTrip(tripId, acceptIncomplete);
         if (report.failures.length > 0) {
           failures.push({
             tripId,
@@ -1069,11 +1105,14 @@ export const useStore = create<AppState>((set) => ({
     set({
       timelapseRunning: true,
       timelapseScanning: true,
+      timelapseGpuFellBack: false,
       timelapseProgress: null,
       timelapseLastResult: null,
     });
     try {
-      await ipcStartTimelapse(args);
+      const { gpuFellBack } = await ipcStartTimelapse(args);
+      set({ timelapseGpuFellBack: gpuFellBack });
+      void useStore.getState().refreshTimelapseSettings();
     } catch (e) {
       console.error("startTimelapseRun failed", e);
       set({ timelapseRunning: false, timelapseScanning: false });

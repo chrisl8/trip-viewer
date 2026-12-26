@@ -27,6 +27,7 @@ use crate::model::GpsPoint;
 use crate::scan::naming::CameraKind;
 use crate::timelapse::events;
 use crate::timelapse::ffmpeg::{self, EncodeArgs, Encoder};
+use crate::timelapse::gpu_gate::GpuGate;
 use crate::timelapse::types::{Channel, EventWindow, FfmpegCapabilities, JobScope, Tier};
 use crate::timelapse::CancelFlag;
 
@@ -180,6 +181,12 @@ fn run_inner(
     let chunks = group_work_by_trip(&work);
     let pool_size = concurrency.max(1);
 
+    // Shared by all workers: lets the UI show the batch as paused rather
+    // than stalled while encodes wait for GPU memory.
+    let gpu_gate = GpuGate::new(|waiting| {
+        let _ = app.emit("timelapse:gpu-wait", waiting);
+    });
+
     for chunk in &chunks {
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -272,6 +279,7 @@ fn run_inner(
                             caps,
                             &output_root,
                             cpu_pool_threads,
+                            &gpu_gate,
                         ) {
                             ProcessOutcome::Done => {
                                 done.fetch_add(1, Ordering::Relaxed);
@@ -409,6 +417,7 @@ fn process_item(
     caps: &FfmpegCapabilities,
     output_root: &Path,
     cpu_pool_threads: Option<usize>,
+    gpu_gate: &GpuGate<'_>,
 ) -> ProcessOutcome {
     if let Err(e) = mark_running(db, item) {
         eprintln!("[timelapse] mark_running failed: {e}");
@@ -535,6 +544,7 @@ fn process_item(
         scratch_dir: &scratch_dir,
         cpu_pool_threads,
         software_input,
+        gpu_gate,
     };
     let started = Instant::now();
     let encode_result = ffmpeg::encode_trip_channel(&args, cancel);
@@ -776,6 +786,7 @@ fn camera_kind_from_str(s: &str) -> CameraKind {
         "thinkware" => CameraKind::Thinkware,
         "miltona" => CameraKind::Miltona,
         "mai70" => CameraKind::Mai70,
+        "viofo" => CameraKind::Viofo,
         _ => CameraKind::Generic,
     }
 }
@@ -859,9 +870,11 @@ fn append_segment_points(
 pub(crate) fn stitch_trip_gps(segments: &[SegmentInfo]) -> Vec<GpsPoint> {
     let mut out = Vec::new();
     let mut cursor = 0.0;
-    for seg in segments {
-        let points = gps::extract_for_kind(Path::new(&seg.master_path), seg.camera_kind)
-            .unwrap_or_default();
+    let requests: Vec<_> = segments.iter().map(|seg| gps::GpsRequest {
+        path: seg.master_path.clone(), camera_kind: seg.camera_kind,
+    }).collect();
+    for (seg, result) in segments.iter().zip(gps::extract_batch(&requests)) {
+        let points = result.points;
         append_segment_points(&mut out, cursor, seg.duration_s, points);
         cursor += seg.duration_s;
     }
@@ -944,6 +957,15 @@ fn sibling_counts_as_covered(real_dur: Option<f64>, front_dur: f64) -> bool {
     }
 }
 
+/// Whether the encoder uses this sibling rather than skipping it as a
+/// stub. Opens the file.
+pub(crate) fn is_covering_sibling(sibling: &Path, front_dur: f64) -> bool {
+    let real_dur = crate::metadata::mp4_probe::probe(sibling)
+        .map(|m| m.duration_s)
+        .ok();
+    sibling_counts_as_covered(real_dur, front_dur)
+}
+
 fn resolve_channel_sources(
     front_sources: &[String],
     front_durations: &[f64],
@@ -960,18 +982,8 @@ fn resolve_channel_sources(
         // A sibling that exists but is a degenerate stub (probed duration
         // far below the front segment) is treated as missing — see
         // `MIN_COVERAGE_FRACTION`. Probe failures keep "exists ⇒ present".
-        let present = match resolve_sibling_path(path, channel)? {
-            Some(sibling) => {
-                let real_dur =
-                    crate::metadata::mp4_probe::probe(&sibling).map(|m| m.duration_s).ok();
-                if sibling_counts_as_covered(real_dur, duration) {
-                    Some(sibling)
-                } else {
-                    None
-                }
-            }
-            None => None,
-        };
+        let present = resolve_sibling_path(path, channel)?
+            .filter(|sibling| is_covering_sibling(sibling, duration));
         match present {
             Some(sibling) => {
                 res.sources.push(sibling.to_string_lossy().into_owned());

@@ -58,12 +58,16 @@ export interface DeleteReport {
   tombstonedSegmentIds: string[];
 }
 
+/** Rejects without deleting anything if a trip's timelapses are
+ *  incomplete, unless `acceptIncomplete` is set. */
 export function deleteSegmentsToTrash(
   segmentIds: string[],
   inMemoryPaths: Record<string, string[]>,
+  acceptIncomplete: boolean,
 ): Promise<DeleteReport> {
   return invoke<DeleteReport>("delete_segments_to_trash", {
     segmentIds,
     inMemoryPaths,
+    acceptIncomplete,
   });
 }

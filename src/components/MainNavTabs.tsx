@@ -2,6 +2,7 @@ import clsx from "clsx";
 import { useStore } from "../state/store";
 import { KIND_META, kindCounts } from "../utils/issueKinds";
 import type { MainView } from "../state/store";
+import { isLinux } from "../utils/platform";
 
 interface TabSpec {
   view: MainView;
@@ -41,15 +42,24 @@ const MAIN_TABS: TabSpec[] = [
 
 // Utility tabs (right cluster). Configuration / setup screens, not
 // workflow phases — separated by a flex spacer so the tab bar reads
-// "main views on the left, settings on the right." Currently just
-// Places (POI setup for the gps_place scan); future Settings or Help
-// tabs would join here.
+// "main views on the left, settings on the right." Places is POI setup
+// for the gps_place scan. Settings only holds Linux video options so
+// far, so it's hidden elsewhere rather than shown empty.
 const UTILITY_TABS: TabSpec[] = [
   {
     view: "places",
     label: "⚙ Places",
     accent: { border: "border-rose-500", text: "text-rose-300" },
   },
+  ...(isLinux
+    ? [
+        {
+          view: "settings" as const,
+          label: "⚙ Settings",
+          accent: { border: "border-amber-500", text: "text-amber-300" },
+        },
+      ]
+    : []),
 ];
 
 /**

@@ -179,19 +179,21 @@ export function TripList() {
     void onSelectTrip(tripId);
   }
 
-  async function onConfirmBulkDelete() {
+  async function onConfirmBulkDelete(
+    ids: string[],
+    acceptIncomplete: boolean,
+  ) {
     if (!bulkMode) return;
     setBulkBusy(true);
     setBulkError(null);
     try {
-      const ids = bulkTrips.map((t) => t.id);
       const result =
         bulkMode === "trip"
           ? await deleteTripsCompletely(ids)
-          : await deleteOriginalsForTrips(ids);
+          : await deleteOriginalsForTrips(ids, acceptIncomplete);
       if (result.failures.length > 0) {
         setBulkError(
-          `${result.failures.length} of ${ids.length} ${ids.length === 1 ? "trip" : "trips"} had files that couldn't be moved to trash`,
+          `${result.failures.length} of ${ids.length} ${ids.length === 1 ? "trip" : "trips"} had files that couldn't be moved to trash: ${result.failures[0].message}`,
         );
         // Selection is already cleared by the action; keep the dialog open
         // on the captured snapshot so the failure stays visible.
@@ -319,6 +321,7 @@ export function TripList() {
         {visibleTrips.map((trip) => {
           const active = trip.id === selectedTripId;
           const archive = trip.archiveOnly === true;
+          const eventCount = trip.segments.filter((s) => s.isEvent).length;
           const selected = selectedTripIds.has(trip.id);
           const archiveBytes = archive
             ? tripTimelapseBytes(trip.id, timelapseJobs)
@@ -376,6 +379,11 @@ export function TripList() {
                       ? `Timelapse only · ${formatBytes(archiveBytes)}`
                       : `${trip.segments.length} ${trip.segments.length === 1 ? "segment" : "segments"} · ${formatDuration(trip)} · ${formatBytes(originalsBytes)}`}
                   </div>
+                  {eventCount > 0 && (
+                    <div className="text-xs text-amber-400">
+                      {eventCount} event {eventCount === 1 ? "clip" : "clips"}
+                    </div>
+                  )}
                   <TripBadges tripId={trip.id} />
                 </button>
                 <div className="absolute right-1 top-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
@@ -402,7 +410,7 @@ export function TripList() {
           onCancel={() => {
             if (!bulkBusy) setBulkMode(null);
           }}
-          onConfirm={() => void onConfirmBulkDelete()}
+          onConfirm={(ids, accept) => void onConfirmBulkDelete(ids, accept)}
         />
       )}
     </>

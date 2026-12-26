@@ -25,9 +25,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::Ordering;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::error::AppError;
+use crate::timelapse::gpu_gate::{GpuGate, RunError};
 use crate::timelapse::speed_curve::{self, CurveSegment};
 use crate::timelapse::types::{Channel, FfmpegCapabilities, Tier};
 use crate::timelapse::CancelFlag;
@@ -130,12 +131,99 @@ pub fn probe_ffmpeg(path: &str) -> Result<FfmpegCapabilities, AppError> {
         .output()
         .map_err(|e| AppError::Internal(format!("could not list ffmpeg encoders: {e}")))?;
     let encoders_text = String::from_utf8_lossy(&encoders_out.stdout);
-    let nvenc_hevc = encoders_text.contains("hevc_nvenc");
+    if !encoders_out.status.success() {
+        return Err(AppError::Internal(
+            "ffmpeg could not list its encoders".into(),
+        ));
+    }
+    // Adapt the full fork's finite encode/decode/scale probe, keeping the
+    // existing upstream capability shape and CPU fallback. A compiled NVENC
+    // entry is not evidence that a usable NVIDIA device is installed.
+    let nvenc_hevc = if encoders_text.contains("hevc_nvenc") {
+        nvenc_usable(path)
+    } else {
+        false
+    };
+    if !nvenc_hevc && !encoders_text.contains("libx265") {
+        return Err(AppError::Internal(
+            "no usable HEVC encoder: NVENC unavailable and libx265 absent".into(),
+        ));
+    }
 
     Ok(FfmpegCapabilities {
         version: version_line,
         nvenc_hevc,
     })
+}
+
+/// One failed test encode shouldn't move a whole batch to the CPU, so a
+/// failure is tried again. A GPU that is merely out of memory counts as
+/// usable: `GpuGate` makes the encodes wait until there is room.
+fn nvenc_usable(path: &str) -> bool {
+    for attempt in 1..=2 {
+        if attempt > 1 {
+            thread::sleep(Duration::from_secs(1));
+        }
+        match verify_nvenc_pipeline(path) {
+            Ok(()) => return true,
+            Err(error) if error.is_gpu_busy() => {
+                eprintln!("[timelapse] NVENC test ran out of GPU memory; encodes will wait");
+                return true;
+            }
+            Err(error) => eprintln!(
+                "[timelapse] NVENC test failed (attempt {attempt}/2): {}",
+                AppError::from(error)
+            ),
+        }
+    }
+    false
+}
+
+fn verify_nvenc_pipeline(path: &str) -> Result<(), RunError> {
+    struct ProbeFile(PathBuf);
+    impl Drop for ProbeFile {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let source = ProbeFile(std::env::temp_dir().join(format!(
+        "tripviewer-nvenc-probe-{}.mp4",
+        uuid::Uuid::new_v4()
+    )));
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut encode = ffmpeg_command(path);
+    apply_loglevel_flags(&mut encode);
+    encode.args([
+        "-f",
+        "lavfi",
+        "-i",
+        "color=size=1920x1080:rate=30:duration=1",
+        "-an",
+        "-vf",
+        "format=nv12",
+    ]);
+    apply_encoder_flags(&mut encode, Encoder::HevcNvenc, Some(1));
+    encode.arg(&source.0);
+    run_ffmpeg_with_deadline(&mut encode, &cancel, Some(Duration::from_secs(10)))?;
+    let mut pipeline = ffmpeg_command(path);
+    apply_loglevel_flags(&mut pipeline);
+    pipeline.args([
+        "-hwaccel",
+        "cuda",
+        "-hwaccel_output_format",
+        "cuda",
+        "-stream_loop",
+        "7",
+        "-i",
+    ]);
+    pipeline
+        .arg(&source.0)
+        .arg("-filter_complex")
+        .arg(speed_curve::compose_window_filter("scale_cuda", 8))
+        .args(["-map", "[out]", "-an"]);
+    apply_encoder_flags(&mut pipeline, Encoder::HevcNvenc, Some(1));
+    pipeline.args(["-f", "null", "-"]);
+    run_ffmpeg_with_deadline(&mut pipeline, &cancel, Some(Duration::from_secs(10)))
 }
 
 /// What encoder the caller picked for this invocation. Decided once at
@@ -231,6 +319,8 @@ pub struct EncodeArgs<'a> {
     /// flag rather than a global setting so the common (no-pad) case
     /// keeps the fast end-to-end CUDA path.
     pub software_input: bool,
+    /// Holds GPU encodes back while VRAM is short. Unused on the CPU path.
+    pub gpu_gate: &'a GpuGate<'a>,
 }
 
 /// Encode one (trip, tier, channel) output. Blocks until the encode
@@ -288,6 +378,7 @@ pub fn encode_trip_channel(
         scratch_dir: args.scratch_dir,
         cpu_pool_threads: args.cpu_pool_threads,
         software_input: args.software_input,
+        gpu_gate: args.gpu_gate,
     };
 
     let encode_result = if args.curve.len() <= 1 {
@@ -374,7 +465,7 @@ fn encode_single_shot(args: &EncodeArgs<'_>, cancel: &CancelFlag) -> Result<Path
 
     cmd.arg(args.output_path);
 
-    let result = run_ffmpeg_with_cancel(cmd, cancel);
+    let result = run_encode(cmd, args.encoder, args.gpu_gate, cancel);
     let _ = fs::remove_file(&source_path);
 
     match result {
@@ -461,6 +552,7 @@ fn encode_multi_window(args: &EncodeArgs<'_>, cancel: &CancelFlag) -> Result<Pat
             &window_path,
             args.ffmpeg_path,
             args.cpu_pool_threads,
+            args.gpu_gate,
             cancel,
         ) {
             Ok(()) => window_paths.push(window_path),
@@ -539,9 +631,9 @@ fn prepare_concat_source(
         .arg("-an")
         .arg(output);
 
-    let result = run_ffmpeg_with_cancel(cmd, cancel);
+    let result = run_ffmpeg_with_cancel(&mut cmd, cancel);
     let _ = fs::remove_file(&list_path);
-    result
+    Ok(result?)
 }
 
 /// Phase 2 of the multi-window pipeline: encode one curve segment as
@@ -562,6 +654,7 @@ fn encode_window(
     output: &Path,
     ffmpeg_path: &str,
     cpu_pool_threads: Option<usize>,
+    gpu_gate: &GpuGate<'_>,
     cancel: &CancelFlag,
 ) -> Result<(), AppError> {
     if output.exists() {
@@ -597,7 +690,7 @@ fn encode_window(
 
     cmd.arg(output);
 
-    match run_ffmpeg_with_cancel(cmd, cancel) {
+    match run_encode(cmd, encoder, gpu_gate, cancel) {
         Ok(()) => Ok(()),
         Err(e) => {
             if output.exists() {
@@ -644,9 +737,9 @@ fn concat_window_outputs(
         .arg("-an")
         .arg(output);
 
-    let result = run_ffmpeg_with_cancel(cmd, cancel);
+    let result = run_ffmpeg_with_cancel(&mut cmd, cancel);
     let _ = fs::remove_file(&list_path);
-    result
+    Ok(result?)
 }
 
 /// Write a concat-demuxer list file. Paths are wrapped in single
@@ -725,24 +818,49 @@ fn apply_encoder_flags(cmd: &mut Command, encoder: Encoder, cpu_pool_threads: Op
     cmd.arg("-tag:v").arg("hvc1");
 }
 
+/// Run an encode command, going through the GPU memory gate when the
+/// encoder uses the GPU. Relaunching the same command is safe because
+/// `-y` overwrites whatever a failed attempt left behind.
+fn run_encode(
+    mut cmd: Command,
+    encoder: Encoder,
+    gpu_gate: &GpuGate<'_>,
+    cancel: &CancelFlag,
+) -> Result<(), AppError> {
+    if encoder.needs_cuda_hwaccel() {
+        gpu_gate.run(cancel, || run_ffmpeg_with_cancel(&mut cmd, cancel))
+    } else {
+        Ok(run_ffmpeg_with_cancel(&mut cmd, cancel)?)
+    }
+}
+
 /// Spawn `cmd`, drain its stderr to a bounded tail, and poll `cancel`
 /// every 500 ms until the child exits or the user aborts. On clean
 /// exit returns `Ok(())`. On cancel returns
-/// `Err(AppError::Internal("cancelled"))` — the literal string is
+/// `AppError::Internal("cancelled")` — the literal string is
 /// matched by the worker to distinguish cancel from a real failure.
-/// On non-zero exit returns the last 8 lines of stderr.
+/// On non-zero exit the error carries the last 8 lines of stderr.
 ///
 /// The child's stdout is wired to /dev/null and stderr is piped into
 /// a `drain_to_tail` reader thread; this caps captured stderr at
 /// 64 KB regardless of how chatty the child gets, which is the fix
 /// for the parent-process OOM that hit when CUDA exhaustion made
 /// ffmpeg emit one error line per frame.
-fn run_ffmpeg_with_cancel(mut cmd: Command, cancel: &CancelFlag) -> Result<(), AppError> {
+fn run_ffmpeg_with_cancel(cmd: &mut Command, cancel: &CancelFlag) -> Result<(), RunError> {
+    run_ffmpeg_with_deadline(cmd, cancel, None)
+}
+
+fn run_ffmpeg_with_deadline(
+    cmd: &mut Command,
+    cancel: &CancelFlag,
+    timeout: Option<Duration>,
+) -> Result<(), RunError> {
+    let started = Instant::now();
     cmd.stdout(Stdio::null()).stderr(Stdio::piped());
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| AppError::Internal(format!("failed to spawn ffmpeg: {e}")))?;
+        .map_err(|e| RunError::Other(AppError::Internal(format!("failed to spawn ffmpeg: {e}"))))?;
 
     const STDERR_TAIL_BYTES: usize = 64 * 1024;
     let stderr_handle = child
@@ -754,41 +872,48 @@ fn run_ffmpeg_with_cancel(mut cmd: Command, cancel: &CancelFlag) -> Result<(), A
     // responsiveness and CPU wakeups — the worker-level progress
     // events already throttle at 250ms, so sub-second cancel is
     // plenty responsive for the user.
-    let cancelled = loop {
-        if cancel.load(Ordering::Relaxed) {
+    let (cancelled, timed_out) = loop {
+        let timed_out = timeout.is_some_and(|limit| started.elapsed() >= limit);
+        if cancel.load(Ordering::Relaxed) || timed_out {
             let _ = child.kill();
             let _ = child.wait();
-            break true;
+            break (true, timed_out);
         }
         match child.try_wait() {
-            Ok(Some(_status)) => break false,
+            Ok(Some(_status)) => break (false, false),
             Ok(None) => thread::sleep(Duration::from_millis(500)),
             Err(e) => {
-                return Err(AppError::Internal(format!(
+                return Err(RunError::Other(AppError::Internal(format!(
                     "error waiting on ffmpeg: {e}"
-                )));
+                ))));
             }
         }
     };
 
     let exit_status = child
         .wait()
-        .map_err(|e| AppError::Internal(format!("ffmpeg wait failed: {e}")))?;
+        .map_err(|e| RunError::Other(AppError::Internal(format!("ffmpeg wait failed: {e}"))))?;
 
     let stderr_tail = stderr_handle
         .map(|h| h.join().unwrap_or_default())
         .unwrap_or_default();
 
+    if timed_out {
+        return Err(RunError::Other(AppError::Internal(
+            "FFmpeg capability probe exceeded its deadline".into(),
+        )));
+    }
     if cancelled {
-        return Err(AppError::Internal("cancelled".into()));
+        return Err(RunError::Other(AppError::Internal("cancelled".into())));
     }
 
     if !exit_status.success() {
-        let stderr = String::from_utf8_lossy(&stderr_tail);
+        let stderr = String::from_utf8_lossy(&stderr_tail).into_owned();
         let tail = tail_lines(&stderr, 8);
-        return Err(AppError::Internal(format!(
-            "ffmpeg exited with {exit_status}: {tail}"
-        )));
+        return Err(RunError::Exit {
+            error: AppError::Internal(format!("ffmpeg exited with {exit_status}: {tail}")),
+            stderr,
+        });
     }
 
     Ok(())
@@ -799,7 +924,7 @@ fn run_ffmpeg_with_cancel(mut cmd: Command, cancel: &CancelFlag) -> Result<(), A
 /// buffer grows past 2× the cap, it drains the front half. The
 /// amortized cost is O(total bytes read) and the steady-state memory
 /// footprint is `2 * max_bytes` regardless of how chatty the child is.
-fn drain_to_tail<R: std::io::Read>(mut reader: R, max_bytes: usize) -> Vec<u8> {
+pub(crate) fn drain_to_tail<R: std::io::Read>(mut reader: R, max_bytes: usize) -> Vec<u8> {
     let mut buf: Vec<u8> = Vec::with_capacity(max_bytes.saturating_mul(2));
     let high_water = max_bytes.saturating_mul(2).max(8192);
     let mut chunk = [0u8; 4096];
@@ -822,7 +947,7 @@ fn drain_to_tail<R: std::io::Read>(mut reader: R, max_bytes: usize) -> Vec<u8> {
     buf
 }
 
-fn tail_lines(s: &str, n: usize) -> String {
+pub(crate) fn tail_lines(s: &str, n: usize) -> String {
     let lines: Vec<&str> = s.lines().collect();
     let start = lines.len().saturating_sub(n);
     lines[start..].join(" | ")
@@ -831,6 +956,149 @@ fn tail_lines(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn compiled_nvenc_without_a_usable_device_falls_back_to_cpu() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("synthetic-ffmpeg");
+        fs::write(
+            &binary,
+            r#"#!/bin/sh
+if [ "$1" = -version ]; then echo 'ffmpeg version synthetic'; exit 0; fi
+if [ "$2" = -encoders ]; then echo 'hevc_nvenc libx265'; exit 0; fi
+exit 1
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+        let caps = probe_ffmpeg(binary.to_str().unwrap()).unwrap();
+        assert!(!caps.nvenc_hevc);
+        assert!(matches!(Encoder::pick(&caps), Encoder::LibX265));
+    }
+
+    /// A fake ffmpeg that lists NVENC and runs `encode` for test encodes.
+    /// `$DIR` is its own folder.
+    #[cfg(unix)]
+    fn nvenc_result_when(encode: &str) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("synthetic-ffmpeg");
+        let script = format!(
+            r#"#!/bin/sh
+DIR=$(dirname "$0")
+if [ "$1" = -version ]; then echo 'ffmpeg version synthetic'; exit 0; fi
+if [ "$2" = -encoders ]; then echo 'hevc_nvenc libx265'; exit 0; fi
+{encode}
+"#
+        );
+        fs::write(&binary, script).unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+        probe_ffmpeg(binary.to_str().unwrap()).unwrap().nvenc_hevc
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn one_failed_nvenc_test_is_tried_again() {
+        assert!(nvenc_result_when(
+            r#"[ -e "$DIR/failed" ] && exit 0; touch "$DIR/failed"; exit 1"#
+        ));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_gpu_that_is_only_out_of_memory_is_still_used() {
+        assert!(nvenc_result_when(
+            "echo 'cuvidCreateDecoder failed: CUDA_ERROR_OUT_OF_MEMORY' >&2; exit 1"
+        ));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_hung_capability_probe_is_terminated_and_reported() {
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut command = Command::new("sh");
+        command.args(["-c", "exec sleep 60"]);
+        let started = Instant::now();
+        let error: AppError =
+            run_ffmpeg_with_deadline(&mut command, &cancel, Some(Duration::from_millis(20)))
+                .unwrap_err()
+                .into();
+        assert!(error.to_string().contains("deadline"));
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    #[ignore = "requires explicit TRIPVIEWER_TEST_FFMPEG; synthetic external encode/decode"]
+    fn real_ffmpeg_renders_two_hevc_segments_at_8x() {
+        let binary = std::env::var("TRIPVIEWER_TEST_FFMPEG").expect("set TRIPVIEWER_TEST_FFMPEG");
+        let dir = tempfile::tempdir().unwrap();
+        let mut sources = Vec::new();
+        for i in 0..2 {
+            let path = dir.path().join(format!("synthetic-{i}.mp4"));
+            let status = ffmpeg_command(&binary)
+                .args([
+                    "-y",
+                    "-hide_banner",
+                    "-nostdin",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=size=320x180:rate=30:duration=1",
+                    "-an",
+                    "-c:v",
+                    "libx265",
+                    "-preset",
+                    "ultrafast",
+                    "-x265-params",
+                    "pools=1:frame-threads=1:log-level=error",
+                ])
+                .arg(&path)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            sources.push(path.to_string_lossy().into_owned());
+        }
+        let output = dir.path().join("synthetic-timelapse.mp4");
+        let curve = [CurveSegment {
+            concat_start: 0.0,
+            concat_end: 2.0,
+            rate: 8,
+        }];
+        let args = EncodeArgs {
+            ffmpeg_path: &binary,
+            source_paths: &sources,
+            output_path: &output,
+            tier: Tier::Tier8x,
+            channel: Channel::Front,
+            encoder: Encoder::LibX265,
+            curve: &curve,
+            scratch_dir: dir.path(),
+            cpu_pool_threads: Some(1),
+            software_input: true,
+            gpu_gate: &GpuGate::new(|_| {}),
+        };
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        encode_trip_channel(&args, &cancel).unwrap();
+        let meta = crate::metadata::mp4_probe::probe(&output).unwrap();
+        assert!(meta.duration_s > 0.0 && meta.duration_s < 0.5);
+        let decoded = ffmpeg_command(&binary)
+            .args(["-nostdin", "-hide_banner", "-i"])
+            .arg(&output)
+            .args(["-f", "null", "-"])
+            .output()
+            .unwrap();
+        assert!(decoded.status.success(), "finished timelapse must decode");
+        assert!(String::from_utf8_lossy(&decoded.stderr).contains("Video: hevc"));
+        let caps = probe_ffmpeg(&binary).unwrap();
+        eprintln!(
+            "synthetic real FFmpeg probe: usable_nvenc={}",
+            caps.nvenc_hevc
+        );
+    }
 
     #[test]
     fn encoder_picks_nvenc_when_available() {

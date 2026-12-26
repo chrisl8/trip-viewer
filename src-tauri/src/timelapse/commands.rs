@@ -11,6 +11,7 @@ use crate::app_settings::AppSettingsHandle;
 use crate::archive::{require_db, ArchiveSlot};
 use crate::db;
 use crate::error::AppError;
+use crate::timelapse::coverage::{self, TripCoverage};
 use crate::timelapse::concurrency::{detect_recommended_concurrency, MAX_CONCURRENCY};
 use crate::timelapse::ffmpeg::{self, Encoder};
 use crate::timelapse::types::{Channel, FfmpegCapabilities, JobScope, Tier};
@@ -108,7 +109,10 @@ pub async fn test_ffmpeg(
     path: String,
     settings: State<'_, AppSettingsHandle>,
 ) -> Result<FfmpegCapabilities, AppError> {
-    let caps = ffmpeg::probe_ffmpeg(&path)?;
+    let probe_path = path.clone();
+    let caps = tauri::async_runtime::spawn_blocking(move || ffmpeg::probe_ffmpeg(&probe_path))
+        .await
+        .map_err(|error| AppError::Internal(format!("FFmpeg probe failed: {error}")))??;
     let caps_for_save = caps.clone();
     settings.update(move |s| {
         s.ffmpeg_path = Some(path);
@@ -127,6 +131,14 @@ pub struct StartTimelapseArgs {
     pub scope: JobScope,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelapseStarted {
+    /// NVENC worked when ffmpeg was set up but not now, so this run uses
+    /// the much slower CPU encoder.
+    pub gpu_fell_back: bool,
+}
+
 /// Kick off a background timelapse run. Returns immediately; progress
 /// arrives via `timelapse:start` / `timelapse:progress` / `timelapse:done`
 /// events. Errors if ffmpeg is not yet configured or another run is
@@ -138,23 +150,38 @@ pub async fn start_timelapse(
     slot: State<'_, ArchiveSlot>,
     settings: State<'_, AppSettingsHandle>,
     worker_state: State<'_, SharedWorkerState>,
-) -> Result<(), AppError> {
+) -> Result<TimelapseStarted, AppError> {
     let db = require_db(&slot)?;
+    // Checked again when the run is claimed below; this avoids testing the
+    // GPU while another run is using it.
+    if worker_state
+        .lock()
+        .map_err(|_| AppError::Internal("timelapse worker state poisoned".into()))?
+        .running
+    {
+        return Err(AppError::Internal("timelapse already running".into()));
+    }
     let s = settings.read();
     let ffmpeg_path = s.ffmpeg_path.ok_or_else(|| {
         AppError::Internal("ffmpeg not configured — set path in settings first".into())
     })?;
-    let caps = match (s.ffmpeg_version, s.nvenc_hevc) {
-        (Some(v), Some(n)) => FfmpegCapabilities {
-            version: v,
-            nvenc_hevc: n,
-        },
-        _ => {
-            return Err(AppError::Internal(
-                "ffmpeg capabilities not cached — run the Test button first".into(),
-            ))
-        }
-    };
+    // Revalidate here too: old settings may say "NVENC available" merely
+    // because the binary listed it, or the GPU/driver may have changed.
+    let probe_path = ffmpeg_path.clone();
+    let caps = tauri::async_runtime::spawn_blocking(move || ffmpeg::probe_ffmpeg(&probe_path))
+        .await
+        .map_err(|error| AppError::Internal(format!("FFmpeg probe failed: {error}")))??;
+    // The failure may be temporary, so keep the saved result: the next run
+    // tests again and can still tell the user if it falls back. Only the
+    // Test button turns NVENC off for good.
+    let gpu_fell_back = s.nvenc_hevc == Some(true) && !caps.nvenc_hevc;
+    if !gpu_fell_back {
+        let refreshed = caps.clone();
+        settings.update(move |s| {
+            s.ffmpeg_version = Some(refreshed.version);
+            s.nvenc_hevc = Some(refreshed.nvenc_hevc);
+        })?;
+    }
     let concurrency_override = s.timelapse_max_concurrent_jobs.map(|n| n as usize);
 
     // Concurrency: explicit override wins, otherwise auto-detect from
@@ -235,7 +262,7 @@ pub async fn start_timelapse(
         );
     });
 
-    Ok(())
+    Ok(TimelapseStarted { gpu_fell_back })
 }
 
 #[tauri::command]
@@ -302,74 +329,17 @@ pub async fn list_timelapse_jobs(
     Ok(rows)
 }
 
-/// On-disk archive completeness for a single trip. Used by the
-/// Delete-Originals / Delete-Selected-Segments confirmations to BLOCK
-/// the irreversible delete unless a usable timelapse genuinely exists on
-/// disk — not just a `done` row in the DB (the file could have been
-/// deleted out from under us, or live on an unplugged drive).
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ArchiveOnDisk {
-    /// Count of `done` timelapse_jobs rows for the trip.
-    pub done_jobs: usize,
-    /// Of those, how many output files are actually present on disk.
-    pub files_present: usize,
-    /// Archive-relative paths of `done` jobs whose file is missing.
-    pub missing_files: Vec<String>,
-    /// True when the archive root (Timelapses dir) is reachable at all.
-    /// False ⇒ the drive is likely unplugged; callers should treat the
-    /// result as "unknown" rather than "files missing".
-    pub archive_reachable: bool,
-}
-
-/// Verify a trip's timelapse outputs exist on disk right now. Live check
-/// (no cached status) so it catches a file deleted since the last
-/// startup sweep. `archive_reachable=false` distinguishes an unplugged
-/// drive from genuinely-missing files so the UI never falsely blocks.
+/// Timelapse completeness for each trip, checked live against the disk.
+/// Drives the delete-originals confirmations.
 #[tauri::command]
-pub async fn trip_archive_on_disk(
-    trip_id: String,
+pub async fn trip_timelapse_coverage(
+    trip_ids: Vec<String>,
     slot: State<'_, ArchiveSlot>,
-) -> Result<ArchiveOnDisk, AppError> {
+) -> Result<Vec<TripCoverage>, AppError> {
     let db = require_db(&slot)?;
     let archive_root = db.archive_root().to_path_buf();
-    let archive_reachable = archive_root.join("Timelapses").exists();
-
     let conn = db
         .lock()
         .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
-    let mut stmt = conn.prepare(
-        "SELECT output_path FROM timelapse_jobs
-         WHERE trip_id = ?1 AND status = ?2 AND output_path IS NOT NULL",
-    )?;
-    let rels: Vec<String> = stmt
-        .query_map(
-            rusqlite::params![trip_id, db::timelapse_jobs::STATUS_DONE],
-            |r| r.get::<_, String>(0),
-        )?
-        .filter_map(Result::ok)
-        .collect();
-
-    let mut files_present = 0usize;
-    let mut missing_files = Vec::new();
-    for rel in &rels {
-        let abs = crate::paths::from_archive_relative(rel, &archive_root);
-        if abs.exists() {
-            files_present += 1;
-        } else {
-            missing_files.push(rel.clone());
-        }
-    }
-    Ok(ArchiveOnDisk {
-        done_jobs: rels.len(),
-        files_present,
-        // If the drive is unplugged everything "looks" missing; don't
-        // report that as a real gap.
-        missing_files: if archive_reachable {
-            missing_files
-        } else {
-            Vec::new()
-        },
-        archive_reachable,
-    })
+    coverage::assess_trips(&conn, &archive_root, &trip_ids)
 }
