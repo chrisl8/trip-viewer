@@ -28,11 +28,19 @@ pub struct TimelapseSettings {
 pub async fn get_timelapse_settings(
     settings: State<'_, AppSettingsHandle>,
 ) -> Result<TimelapseSettings, AppError> {
+    // A Flatpak comes with ffmpeg, so there's nothing for the user to set up.
+    if crate::flatpak::is_flatpak() && settings.read().ffmpeg_path.is_none() {
+        let path = crate::flatpak::RUNTIME_FFMPEG.to_string();
+        if let Err(e) = test_ffmpeg(path, settings.clone()).await {
+            eprintln!("[timelapse] the Flatpak runtime's ffmpeg doesn't work: {e}");
+        }
+    }
     let s = settings.read();
     let capabilities = match (s.ffmpeg_version, s.nvenc_hevc) {
         (Some(v), Some(n)) => Some(FfmpegCapabilities {
             version: v,
             nvenc_hevc: n,
+            scale_cuda: false,
         }),
         _ => None,
     };

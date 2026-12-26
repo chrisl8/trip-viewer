@@ -621,7 +621,7 @@ pub fn count_orphan_timelapse_files(db: &DbHandle) -> Result<u64, AppError> {
 /// trip_id rewrite that didn't rename the files in lockstep — the DB
 /// no longer references them and they would never be read by the app.
 ///
-/// Files go to the OS trash via the existing `trash::delete` path so
+/// Files go to the OS trash via `flatpak::move_to_trash` so
 /// the user can recover them if a misclassification is discovered
 /// later. Not run automatically — invoked by the user via the
 /// `prune_orphan_timelapse_files` Tauri command.
@@ -735,7 +735,7 @@ fn sweep_orphan_files(
             continue;
         }
         let size = std::fs::metadata(&path).ok().map(|m| m.len()).unwrap_or(0);
-        match trash::delete(&path) {
+        match crate::flatpak::move_to_trash(&path) {
             Ok(()) => {
                 summary.trashed += 1;
                 summary.bytes_reclaimed += size;
@@ -1489,7 +1489,7 @@ mod tests {
     /// Verifies the orphan-prune logic: files whose trip_id matches a
     /// row in timelapse_jobs are kept, files whose trip_id matches
     /// nothing in the DB get moved to trash, non-UUID-shaped filenames
-    /// are ignored. Uses `trash::delete` so the test is somewhat
+    /// are ignored. Uses the real trash, so the test is somewhat
     /// environment-dependent (XDG trash on Linux, recycle bin on
     /// Windows); we just assert the file is gone from its original
     /// location, not where it ended up.

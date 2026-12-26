@@ -139,8 +139,9 @@ pub fn probe_ffmpeg(path: &str) -> Result<FfmpegCapabilities, AppError> {
     // Adapt the full fork's finite encode/decode/scale probe, keeping the
     // existing upstream capability shape and CPU fallback. A compiled NVENC
     // entry is not evidence that a usable NVIDIA device is installed.
+    let scale_cuda = has_filter(path, "scale_cuda");
     let nvenc_hevc = if encoders_text.contains("hevc_nvenc") {
-        nvenc_usable(path)
+        nvenc_usable(path, scale_cuda)
     } else {
         false
     };
@@ -153,18 +154,33 @@ pub fn probe_ffmpeg(path: &str) -> Result<FfmpegCapabilities, AppError> {
     Ok(FfmpegCapabilities {
         version: version_line,
         nvenc_hevc,
+        scale_cuda,
     })
+}
+
+fn has_filter(path: &str, name: &str) -> bool {
+    ffmpeg_command(path)
+        .args(["-hide_banner", "-filters"])
+        .output()
+        .is_ok_and(|o| lists_filter(&String::from_utf8_lossy(&o.stdout), name))
+}
+
+/// `-filters` prints ` .. scale_cuda  V->V  description` lines.
+fn lists_filter(listing: &str, name: &str) -> bool {
+    listing
+        .lines()
+        .any(|line| line.split_whitespace().nth(1) == Some(name))
 }
 
 /// One failed test encode shouldn't move a whole batch to the CPU, so a
 /// failure is tried again. A GPU that is merely out of memory counts as
 /// usable: `GpuGate` makes the encodes wait until there is room.
-fn nvenc_usable(path: &str) -> bool {
+fn nvenc_usable(path: &str, scale_cuda: bool) -> bool {
     for attempt in 1..=2 {
         if attempt > 1 {
             thread::sleep(Duration::from_secs(1));
         }
-        match verify_nvenc_pipeline(path) {
+        match verify_nvenc_pipeline(path, scale_cuda) {
             Ok(()) => return true,
             Err(error) if error.is_gpu_busy() => {
                 eprintln!("[timelapse] NVENC test ran out of GPU memory; encodes will wait");
@@ -179,7 +195,8 @@ fn nvenc_usable(path: &str) -> bool {
     false
 }
 
-fn verify_nvenc_pipeline(path: &str) -> Result<(), RunError> {
+fn verify_nvenc_pipeline(path: &str, scale_cuda: bool) -> Result<(), RunError> {
+    let encoder = Encoder::HevcNvenc { scale_cuda };
     struct ProbeFile(PathBuf);
     impl Drop for ProbeFile {
         fn drop(&mut self) {
@@ -202,26 +219,19 @@ fn verify_nvenc_pipeline(path: &str) -> Result<(), RunError> {
         "-vf",
         "format=nv12",
     ]);
-    apply_encoder_flags(&mut encode, Encoder::HevcNvenc, Some(1));
+    apply_encoder_flags(&mut encode, encoder, Some(1));
     encode.arg(&source.0);
     run_ffmpeg_with_deadline(&mut encode, &cancel, Some(Duration::from_secs(10)))?;
     let mut pipeline = ffmpeg_command(path);
     apply_loglevel_flags(&mut pipeline);
-    pipeline.args([
-        "-hwaccel",
-        "cuda",
-        "-hwaccel_output_format",
-        "cuda",
-        "-stream_loop",
-        "7",
-        "-i",
-    ]);
+    apply_input_flags(&mut pipeline, encoder, false);
+    pipeline.args(["-stream_loop", "7", "-i"]);
     pipeline
         .arg(&source.0)
         .arg("-filter_complex")
-        .arg(speed_curve::compose_window_filter("scale_cuda", 8))
+        .arg(speed_curve::compose_window_filter(encoder.scale_filter(false), 8))
         .args(["-map", "[out]", "-an"]);
-    apply_encoder_flags(&mut pipeline, Encoder::HevcNvenc, Some(1));
+    apply_encoder_flags(&mut pipeline, encoder, Some(1));
     pipeline.args(["-f", "null", "-"]);
     run_ffmpeg_with_deadline(&mut pipeline, &cancel, Some(Duration::from_secs(10)))
 }
@@ -231,40 +241,39 @@ fn verify_nvenc_pipeline(path: &str) -> Result<(), RunError> {
 /// consistent codec.
 #[derive(Debug, Clone, Copy)]
 pub enum Encoder {
-    HevcNvenc,
+    HevcNvenc {
+        /// ffmpeg can also resize on the GPU. Some builds with NVENC can't,
+        /// such as the one in the Flatpak runtime. Resizing on the CPU
+        /// between GPU decode and encode was just as fast (4K, RTX 3080 Ti).
+        scale_cuda: bool,
+    },
     LibX265,
 }
 
 impl Encoder {
     pub fn as_str(&self) -> &'static str {
         match self {
-            Encoder::HevcNvenc => "hevc_nvenc",
+            Encoder::HevcNvenc { .. } => "hevc_nvenc",
             Encoder::LibX265 => "libx265",
         }
     }
 
-    /// The filter name used for scaling in the filter graph. NVENC uses
-    /// `scale_cuda` so frames stay on the GPU end-to-end — without this
-    /// the filter chain downloads every frame to CPU for `scale`, then
-    /// re-uploads to GPU for NVENC, which starves the encoder and pegs
-    /// one CPU core instead of using the GPU.
-    pub fn scale_filter(&self) -> &'static str {
+    /// The filter that resizes frames. `scale_cuda` keeps them on the GPU
+    /// from decode to encode.
+    pub fn scale_filter(&self, software_input: bool) -> &'static str {
         match self {
-            Encoder::HevcNvenc => "scale_cuda",
-            Encoder::LibX265 => "scale",
+            Encoder::HevcNvenc { scale_cuda: true } if !software_input => "scale_cuda",
+            _ => "scale",
         }
     }
 
-    /// Whether this encoder wants `-hwaccel cuda -hwaccel_output_format cuda`
-    /// on the input so NVDEC handles decode and frames land in GPU memory
-    /// ready for `scale_cuda` → NVENC.
-    pub fn needs_cuda_hwaccel(&self) -> bool {
-        matches!(self, Encoder::HevcNvenc)
+    pub fn uses_gpu(&self) -> bool {
+        matches!(self, Encoder::HevcNvenc { .. })
     }
 
     pub fn pick(caps: &FfmpegCapabilities) -> Self {
         if caps.nvenc_hevc {
-            Encoder::HevcNvenc
+            Encoder::HevcNvenc { scale_cuda: caps.scale_cuda }
         } else {
             Encoder::LibX265
         }
@@ -440,18 +449,13 @@ fn encode_single_shot(args: &EncodeArgs<'_>, cancel: &CancelFlag) -> Result<Path
     // encodes in the multi-window path; the single-segment curve's
     // rate determines the speed factor.
     let rate = args.curve.first().map(|s| s.rate).unwrap_or(1);
-    let scale_filter = if args.software_input { "scale" } else { args.encoder.scale_filter() };
+    let scale_filter = args.encoder.scale_filter(args.software_input);
     let filter = speed_curve::compose_window_filter(scale_filter, rate);
 
     let mut cmd = ffmpeg_command(args.ffmpeg_path);
     apply_loglevel_flags(&mut cmd);
 
-    if args.encoder.needs_cuda_hwaccel() && !args.software_input {
-        cmd.arg("-hwaccel")
-            .arg("cuda")
-            .arg("-hwaccel_output_format")
-            .arg("cuda");
-    }
+    apply_input_flags(&mut cmd, args.encoder, args.software_input);
 
     cmd.arg("-i")
         .arg(&source_path)
@@ -661,18 +665,13 @@ fn encode_window(
         let _ = fs::remove_file(output);
     }
 
-    let scale_filter = if software_input { "scale" } else { encoder.scale_filter() };
+    let scale_filter = encoder.scale_filter(software_input);
     let filter = speed_curve::compose_window_filter(scale_filter, rate);
 
     let mut cmd = ffmpeg_command(ffmpeg_path);
     apply_loglevel_flags(&mut cmd);
 
-    if encoder.needs_cuda_hwaccel() && !software_input {
-        cmd.arg("-hwaccel")
-            .arg("cuda")
-            .arg("-hwaccel_output_format")
-            .arg("cuda");
-    }
+    apply_input_flags(&mut cmd, encoder, software_input);
 
     cmd.arg("-ss")
         .arg(format!("{window_start_s:.3}"))
@@ -769,6 +768,18 @@ fn apply_loglevel_flags(cmd: &mut Command) {
         .arg("error");
 }
 
+/// Decode on the GPU when encoding there. Frames only stay in GPU memory
+/// if `scale_cuda` is going to resize them.
+fn apply_input_flags(cmd: &mut Command, encoder: Encoder, software_input: bool) {
+    if !encoder.uses_gpu() || software_input {
+        return;
+    }
+    cmd.args(["-hwaccel", "cuda"]);
+    if encoder.scale_filter(software_input) == "scale_cuda" {
+        cmd.args(["-hwaccel_output_format", "cuda"]);
+    }
+}
+
 /// Apply the encoder-specific output args (codec, preset, quality).
 /// Shared across the single-shot and per-window paths so the two
 /// produce byte-identical encodes when fed equivalent input.
@@ -783,7 +794,7 @@ fn apply_loglevel_flags(cmd: &mut Command) {
 /// relies on.
 fn apply_encoder_flags(cmd: &mut Command, encoder: Encoder, cpu_pool_threads: Option<usize>) {
     match encoder {
-        Encoder::HevcNvenc => {
+        Encoder::HevcNvenc { .. } => {
             cmd.arg("-c:v")
                 .arg("hevc_nvenc")
                 .arg("-preset")
@@ -827,7 +838,7 @@ fn run_encode(
     gpu_gate: &GpuGate<'_>,
     cancel: &CancelFlag,
 ) -> Result<(), AppError> {
-    if encoder.needs_cuda_hwaccel() {
+    if encoder.uses_gpu() {
         gpu_gate.run(cancel, || run_ffmpeg_with_cancel(&mut cmd, cancel))
     } else {
         Ok(run_ffmpeg_with_cancel(&mut cmd, cancel)?)
@@ -990,12 +1001,36 @@ exit 1
 DIR=$(dirname "$0")
 if [ "$1" = -version ]; then echo 'ffmpeg version synthetic'; exit 0; fi
 if [ "$2" = -encoders ]; then echo 'hevc_nvenc libx265'; exit 0; fi
+if [ "$2" = -filters ]; then exit 0; fi
 {encode}
 "#
         );
         fs::write(&binary, script).unwrap();
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
         probe_ffmpeg(binary.to_str().unwrap()).unwrap().nvenc_hevc
+    }
+
+    #[test]
+    fn finds_a_filter_by_its_exact_name() {
+        let listing = " .. scale             V->V       Scale the input video.\n \
+                       .. scale_vaapi       V->V       Like scale_cuda.\n";
+        assert!(lists_filter(listing, "scale"));
+        assert!(!lists_filter(listing, "scale_cuda"));
+    }
+
+    #[test]
+    fn nvenc_without_the_gpu_filter_resizes_on_the_cpu() {
+        let args = |scale_cuda, software_input| {
+            let encoder = Encoder::HevcNvenc { scale_cuda };
+            let mut cmd = Command::new("ffmpeg");
+            apply_input_flags(&mut cmd, encoder, software_input);
+            let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            (encoder.scale_filter(software_input), args.join(" "))
+        };
+        let on_gpu = "-hwaccel cuda -hwaccel_output_format cuda".to_string();
+        assert_eq!(args(true, false), ("scale_cuda", on_gpu));
+        assert_eq!(args(false, false), ("scale", "-hwaccel cuda".to_string()));
+        assert_eq!(args(true, true), ("scale", String::new()));
     }
 
     #[test]
@@ -1105,11 +1140,16 @@ if [ "$2" = -encoders ]; then echo 'hevc_nvenc libx265'; exit 0; fi
         let caps = FfmpegCapabilities {
             version: "ffmpeg version 7.0".into(),
             nvenc_hevc: true,
+            scale_cuda: true,
         };
-        assert!(matches!(Encoder::pick(&caps), Encoder::HevcNvenc));
+        assert!(matches!(
+            Encoder::pick(&caps),
+            Encoder::HevcNvenc { scale_cuda: true }
+        ));
         let caps = FfmpegCapabilities {
             version: "ffmpeg version 7.0".into(),
             nvenc_hevc: false,
+            scale_cuda: false,
         };
         assert!(matches!(Encoder::pick(&caps), Encoder::LibX265));
     }

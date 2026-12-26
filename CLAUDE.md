@@ -50,6 +50,7 @@ Trip Viewer is a **Tauri v2** desktop app: Rust backend (`src-tauri/src/`) commu
 - **`trips/`** — manual trip merge (`merge.rs`). Merges are recorded in `manual_trip_merges` so they survive a rescan; it hard-blocks merges that would lose archive-only data. Also see `places/` and `tags/`.
 - **`video_server.rs`** — localhost HTTP Range server used for `<video>` on Linux/macOS (WebKitGTK/WKWebView can't play `asset://`). Windows uses Tauri's asset protocol.
 - **`video_display.rs`** — Linux video display settings. Turns saved choices into WebKit environment variables at the top of `main` (via `linux_media_env.rs`), so changes need a restart. A variable the user set always wins, and an unconfirmed change reverts on the next start. Don't tell users to set the WebKit variables themselves; extend this instead.
+- **`flatpak.rs`** — what differs inside a Flatpak (built by `flatpak/build.sh`): no self-update, ffmpeg from the runtime, trash through the desktop. Always delete with `flatpak::move_to_trash`, never `trash::delete`.
 - **`error.rs`** — `AppError` enum with `thiserror`; implements `Serialize` for automatic JSON conversion to the frontend.
 
 ### Frontend structure

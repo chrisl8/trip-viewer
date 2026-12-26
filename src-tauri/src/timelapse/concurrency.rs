@@ -35,7 +35,7 @@ pub const MAX_CONCURRENCY: usize = 4;
 /// wins; on a 16 GB box with the same GPU, the RAM cap drops it to `1`.
 pub fn detect_recommended_concurrency(encoder: Encoder) -> usize {
     let raw = match encoder {
-        Encoder::HevcNvenc => detect_nvenc_concurrency(),
+        Encoder::HevcNvenc { .. } => detect_nvenc_concurrency(),
         Encoder::LibX265 => detect_libx265_concurrency(),
         // TODO when VideoToolbox/AMF/QSV land — each has its own
         // session/queue characteristics worth modeling here.

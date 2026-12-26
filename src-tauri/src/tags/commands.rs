@@ -162,15 +162,15 @@ pub async fn delete_segments_to_trash(
                 any_ok = true;
                 continue;
             }
-            match trash::delete(path) {
+            match crate::flatpak::move_to_trash(path) {
                 Ok(_) => {
                     report.files_trashed += 1;
                     any_ok = true;
                 }
-                Err(e) => {
+                Err(message) => {
                     report.failures.push(DeleteFailure {
                         path: path_str.clone(),
-                        message: e.to_string(),
+                        message,
                     });
                 }
             }
