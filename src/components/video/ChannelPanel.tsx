@@ -107,6 +107,15 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
       }
     }, [src, label]);
 
+    // Keep only the selected camera audible without changing the app volume
+    // remembered by PipeWire/WirePlumber across streams.
+    useEffect(() => {
+      const video = localRef.current;
+      if (!video) return;
+      video.defaultMuted = !isMaster;
+      video.muted = !isMaster;
+    }, [isMaster, src]);
+
     // The loading overlay covers the <video> until `loadeddata` fires,
     // so the user sees "Loading…" rather than the black <video> element
     // while the decoder is preparing the first frame.
