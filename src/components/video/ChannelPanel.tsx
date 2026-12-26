@@ -71,7 +71,6 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
     // without a flash of "Loading…". Genuinely slow loads still show it.
     const [showLoading, setShowLoading] = useState(false);
     const localRef = useRef<HTMLVideoElement | null>(null);
-    const audibleVolumeRef = useRef(1);
 
     // Merge the forwarded ref with our local ref so we can attach debug
     // listeners without disturbing whatever the parent is doing with the ref.
@@ -108,22 +107,13 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
       }
     }, [src, label]);
 
-    // Mirror audio selection onto the media element as well as React's muted
-    // prop. Volume is a second guard for a stale WebKit audio branch; restore
-    // the previous audible level when this camera is selected again.
+    // Keep only the selected camera audible without changing the app volume
+    // remembered by PipeWire/WirePlumber across streams.
     useEffect(() => {
       const video = localRef.current;
       if (!video) return;
-      if (isMaster) {
-        video.volume = audibleVolumeRef.current;
-        video.defaultMuted = false;
-        video.muted = false;
-      } else {
-        if (video.volume > 0) audibleVolumeRef.current = video.volume;
-        video.muted = true;
-        video.defaultMuted = true;
-        video.volume = 0;
-      }
+      video.defaultMuted = !isMaster;
+      video.muted = !isMaster;
     }, [isMaster, src]);
 
     // The loading overlay covers the <video> until `loadeddata` fires,

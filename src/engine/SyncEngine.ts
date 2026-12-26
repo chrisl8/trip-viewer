@@ -96,6 +96,7 @@ export class SyncEngine {
   private pauseIntentional = false;
   // Invalidate async starts when Pause, disposal or a newer Play takes over.
   private transportGeneration = 0;
+  private startPending = false;
   private pendingSeeks = new Set<() => void>();
   private cleanups: Array<() => void> = [];
   private watchdogState: WeakMap<HTMLVideoElement, WatchdogEntry> =
@@ -218,6 +219,7 @@ export class SyncEngine {
     if (this.disposed) return;
     this.disposed = true;
     ++this.transportGeneration;
+    this.startPending = false;
     this.pauseIntentional = true;
     for (const finish of this.pendingSeeks) finish();
     for (const fn of this.cleanups) fn();
@@ -339,7 +341,7 @@ export class SyncEngine {
   private attachStallWatchdog(): void {
     if (!ENABLE_STALL_WATCHDOG) return;
     const handle = setInterval(() => {
-      if (this.disposed || this.pauseIntentional) return;
+      if (this.disposed || this.pauseIntentional || this.startPending) return;
       if (!useStore.getState().isPlaying) return;
       this.checkOne(this.master, "master");
       for (let i = 0; i < this.slaves.length; i++) {
@@ -425,7 +427,7 @@ export class SyncEngine {
     if (!ENABLE_DRIFT_REANCHOR) return;
     const lastActionAt = new WeakMap<HTMLVideoElement, number>();
     const handle = setInterval(() => {
-      if (this.disposed || this.pauseIntentional) return;
+      if (this.disposed || this.pauseIntentional || this.startPending) return;
       if (!useStore.getState().isPlaying) return;
       if (
         this.master.readyState < 2 ||
@@ -505,6 +507,8 @@ export class SyncEngine {
   async play(): Promise<void> {
     if (this.disposed) return;
     const generation = ++this.transportGeneration;
+    this.startPending = true;
+    this.watchdogState = new WeakMap();
     for (const finish of this.pendingSeeks) finish();
     this.pauseIntentional = true;
     // Pause must remain available while a decoder's play Promise is pending.
@@ -530,6 +534,7 @@ export class SyncEngine {
       );
       await masterStart;
       if (this.disposed || generation !== this.transportGeneration) return;
+      this.startPending = false;
       useStore.getState().setIsPlaying(true);
     } catch (e) {
       if (this.disposed || generation !== this.transportGeneration) return;
@@ -545,6 +550,7 @@ export class SyncEngine {
   pause(): void {
     if (this.disposed) return;
     ++this.transportGeneration;
+    this.startPending = false;
     this.pauseIntentional = true;
     for (const finish of this.pendingSeeks) finish();
     useStore.getState().setIsPlaying(false);

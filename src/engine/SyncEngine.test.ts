@@ -76,6 +76,28 @@ describe("SyncEngine playback lifecycle", () => {
     await playback;
   });
 
+  it("does not kick a three-second startup before play resolves", async () => {
+    const master = new FakeVideo();
+    const slave = new FakeVideo();
+    const pending = deferredPlay(master);
+    const playback = engineFor(master, [slave]).play();
+
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(master.play).toHaveBeenCalledOnce();
+    expect(slave.play).toHaveBeenCalledOnce();
+    expect(master.pause).not.toHaveBeenCalled();
+    expect(slave.pause).not.toHaveBeenCalled();
+    expect(useStore.getState().isPlaying).toBe(true);
+    pending.resolve();
+    await playback;
+    expect(useStore.getState().error).toBeNull();
+
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(master.pause).toHaveBeenCalled();
+    log.mockRestore();
+  });
+
   it("keeps Pause authoritative while the master is still starting", async () => {
     const master = new FakeVideo();
     const slave = new FakeVideo();
