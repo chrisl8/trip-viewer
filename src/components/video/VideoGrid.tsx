@@ -3,6 +3,7 @@ import type { Segment } from "../../types/model";
 import { ChannelPanel } from "./ChannelPanel";
 import { useStore } from "../../state/store";
 import { videoSrcFor } from "../../utils/videoSrc";
+import { useWindowFullscreen } from "./useWindowFullscreen";
 
 // Both Linux and macOS need the tiny loopback HTTP server
 // (src-tauri/src/video_server.rs) for <video> playback, for different
@@ -74,6 +75,8 @@ export function VideoGrid({ channelRefs, activeSegment }: Props) {
   const setPrimaryChannel = useStore((s) => s.setPrimaryChannel);
   const videoPort = useStore((s) => s.videoPort);
 
+  const windowFullscreen = useWindowFullscreen();
+
   // On first render of a segment (or when primaryChannel is null from a
   // trip/segment change), initialize primary to the first channel in
   // canonical order. This is also the sync master.
@@ -125,12 +128,16 @@ export function VideoGrid({ channelRefs, activeSegment }: Props) {
   }
 
   function handleMainDoubleClick() {
+    if (IS_LINUX) {
+      windowFullscreen.toggle();
+      return;
+    }
     if (document.fullscreenElement) {
       document.exitFullscreen();
       return;
     }
-    // Fullscreen the panel, not the <video>: WebKitGTK shows a fullscreen
-    // <video> element as a black screen.
+    // Fullscreen the panel, not the <video>, so the zoom controls stay
+    // available.
     const video = channelRefs.current.get(effectivePrimary);
     void video?.parentElement?.requestFullscreen();
   }
@@ -162,6 +169,7 @@ export function VideoGrid({ channelRefs, activeSegment }: Props) {
               label={channel.label}
               src={videoSrcFor(channel.filePath, videoPort)}
               isMaster={isPrimary}
+              fillWindow={isPrimary && windowFullscreen.active}
               onClick={isPrimary ? undefined : () => setPrimaryChannel(channel.label)}
               onDoubleClick={isPrimary ? handleMainDoubleClick : undefined}
             />
