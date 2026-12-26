@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Trip Viewer
+Comment=Browse, play and import dashcam footage
+Exec=tripviewer
+Icon=io.github.chrisl8.trip_viewer
+Terminal=false
+Categories=AudioVideo;Video;Player;

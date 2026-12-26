@@ -1,6 +1,10 @@
 import { useEffect, useState } from "react";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { invoke } from "@tauri-apps/api/core";
+
+const DOWNLOAD_PAGE = "https://github.com/chrisl8/trip-viewer/releases/latest";
 
 export function UpdateChecker() {
   const [update, setUpdate] = useState<Update | null>(null);
@@ -9,10 +13,13 @@ export function UpdateChecker() {
   );
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState(false);
+  // A Flatpak can't replace itself, so it links to the download instead.
+  const [flatpak, setFlatpak] = useState(false);
 
   useEffect(() => {
-    check()
-      .then((u) => {
+    Promise.all([check(), invoke<boolean>("running_in_flatpak")])
+      .then(([u, inFlatpak]) => {
+        setFlatpak(inFlatpak);
         if (u?.available) setUpdate(u);
       })
       .catch((err) => {
@@ -61,10 +68,10 @@ export function UpdateChecker() {
             v{update.version} available
           </span>
           <button
-            onClick={handleUpdate}
+            onClick={flatpak ? () => void openUrl(DOWNLOAD_PAGE) : handleUpdate}
             className="rounded bg-blue-600 px-3 py-1 text-xs font-medium text-white hover:bg-blue-500"
           >
-            Update & Restart
+            {flatpak ? "Download" : "Update & Restart"}
           </button>
           <button
             onClick={() => setDismissed(true)}

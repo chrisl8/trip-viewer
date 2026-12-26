@@ -20,7 +20,8 @@ pub fn issues_delete_to_trash(path: String) -> Result<(), AppError> {
             p.display()
         )));
     }
-    trash::delete(p).map_err(|e| AppError::Internal(format!("trash::delete failed: {e}")))
+    crate::flatpak::move_to_trash(p)
+        .map_err(|e| AppError::Internal(format!("could not move to trash: {e}")))
 }
 
 /// Drop the library's record of clips whose files were all just deleted

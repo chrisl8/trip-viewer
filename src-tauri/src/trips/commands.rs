@@ -381,8 +381,8 @@ fn try_trash(path_str: &str) -> TrashOutcome {
     if !path.exists() {
         return TrashOutcome::AlreadyGone;
     }
-    match trash::delete(path) {
+    match crate::flatpak::move_to_trash(path) {
         Ok(_) => TrashOutcome::Trashed,
-        Err(e) => TrashOutcome::Failed(e.to_string()),
+        Err(e) => TrashOutcome::Failed(e),
     }
 }

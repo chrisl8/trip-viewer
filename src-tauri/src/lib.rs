@@ -3,6 +3,7 @@ mod archive;
 mod db;
 mod error;
 mod export;
+mod flatpak;
 pub mod gps;
 mod import;
 mod issues;
@@ -276,6 +277,7 @@ pub fn run() {
             import::start_folder_import,
             import::cancel_import,
             import::resolve_unknowns,
+            flatpak::running_in_flatpak,
             issues::issues_delete_to_trash,
             issues::issues_forget_deleted_segments,
             tags::commands::get_tags_for_trip,
