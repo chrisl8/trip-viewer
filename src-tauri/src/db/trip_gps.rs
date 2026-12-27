@@ -46,6 +46,17 @@ pub fn load(conn: &Connection, trip_id: &str) -> Result<Option<Vec<GpsPoint>>, A
     Ok(Some(points))
 }
 
+/// A 70mai log was imported, so routes saved as empty can be read now. A
+/// refresh keeps the saved row if the originals are gone.
+pub fn mark_empty_mai70_stale(conn: &Connection) -> Result<usize, AppError> {
+    Ok(conn.execute(
+        "UPDATE trip_gps SET parser_version = 0
+         WHERE point_count = 0
+           AND trip_id IN (SELECT id FROM trips WHERE camera_kind = 'mai70')",
+        [],
+    )?)
+}
+
 #[allow(dead_code)] // reserved for an explicit invalidation path
 pub fn delete(conn: &Connection, trip_id: &str) -> Result<usize, AppError> {
     Ok(conn.execute(
@@ -205,6 +216,24 @@ mod tests {
         assert!(has_current(&conn, "trip-1", 2).unwrap(), "exactly current");
         assert!(has_current(&conn, "trip-1", 1).unwrap(), "above min");
         assert!(!has_current(&conn, "trip-1", 3).unwrap(), "below current");
+    }
+
+    #[test]
+    fn a_new_log_only_makes_empty_70mai_routes_stale() {
+        let db = open_in_memory().unwrap();
+        for id in ["empty", "full", "other"] {
+            insert_trip(&db, id);
+        }
+        let conn = db.lock().unwrap();
+        conn.execute("UPDATE trips SET camera_kind = 'mai70' WHERE id != 'other'", [])
+            .unwrap();
+        upsert(&conn, "empty", &[], 2).unwrap();
+        upsert(&conn, "full", &sample_points(), 2).unwrap();
+        upsert(&conn, "other", &[], 2).unwrap();
+        assert_eq!(mark_empty_mai70_stale(&conn).unwrap(), 1);
+        assert!(!has_current(&conn, "empty", 2).unwrap());
+        assert!(has_current(&conn, "full", 2).unwrap());
+        assert!(has_current(&conn, "other", 2).unwrap());
     }
 
     #[test]

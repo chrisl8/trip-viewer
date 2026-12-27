@@ -78,7 +78,7 @@ On Windows the app renders front, interior, and rear simultaneously by default. 
 | Maps | Leaflet + react-leaflet + OpenStreetMap tiles |
 | Video sync | `requestVideoFrameCallback` API |
 | Container parsing | `mp4` crate (pure Rust) |
-| GPS decoding | Custom ShenShu MetaData binary parser (Wolf Box) + NovaTek `gps0` atom parser (Miltona) + per-frame telemetry-track parser (70mai) + NMEA text-track parser (Thinkware U3000 Pro) |
+| GPS decoding | Custom ShenShu MetaData binary parser (Wolf Box) + NovaTek `gps0` atom parser (Miltona) + per-frame telemetry-track parser (70mai T800) + text log parser (70mai A410) + NMEA text-track parser (Thinkware U3000 Pro) |
 | Audio analysis | `symphonia` (pure Rust decoder, AAC / MP3 / ISO-MP4) for silence detection |
 | File hashing | `sha2` crate (SHA-256, optimized in dev builds) |
 | Tag + Place store | SQLite via `rusqlite` (bundled) + `rusqlite_migration` |
@@ -129,7 +129,7 @@ File detection uses Wolf Box naming: `YYYY_MM_DD_HHMMSS_EE_C.MP4` where `EE` is 
 
 - **N-channel synchronized playback** — one `<video>` per channel, kept in lockstep via `requestVideoFrameCallback` with drift correction. Channel count adapts to the dashcam (1 to 4).
 - **Click-to-swap layout** — click a side video to promote it to the main position; videos stay playing during swap (stable DOM, CSS-only repositioning)
-- **Fullscreen main video** — double-click the main panel to enter fullscreen (browser Fullscreen API), Escape to exit
+- **Fullscreen main video** — double-click the main panel for that camera, or press F for all of them, Escape to exit (browser Fullscreen API; on Linux the app window goes fullscreen instead)
 - **Transport controls** — play/pause, seek ±5s/±30s, speed (0.5x/1x/2x/4x/8x), source mode picker (originals vs. timelapse tier)
 - **Keyboard shortcuts** — Space, arrows, Shift+arrows, brackets for speed, D for drift HUD, M to enable multi-channel on Linux
 - **Segment auto-advance** — continuous playback across multi-segment trips

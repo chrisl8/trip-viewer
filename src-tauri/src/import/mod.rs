@@ -415,7 +415,21 @@ fn process_source(
         }
     };
 
-    result.files_left = files_left;
+    if wipe_eligible {
+        result.files_left = files_left;
+    }
+
+    // Before anything is deleted, and even without new clips: the camera
+    // overwrites its log, and it may hold routes of clips imported earlier.
+    let gps_saved = save_gps_logs(Path::new(&source.path), root_path, app, logger);
+    if let Err(e) = &gps_saved {
+        let kept = if wipe_eligible { " Nothing was removed from the card." } else { "" };
+        logger.warn(&format!("Saving the GPS log failed: {e}"));
+        result
+            .warnings
+            .push(format!("The camera's GPS log couldn't be saved: {e}.{kept}"));
+    }
+
     if manifest.is_empty() {
         result.no_files = true;
         return result;
@@ -428,6 +442,7 @@ fn process_source(
     let all_verified = manifest.iter().all(|e| e.verified);
     if wipe_eligible
         && all_verified
+        && gps_saved.is_ok()
         && !cancel_flag.load(Ordering::Relaxed)
         && !source.read_only
     {
@@ -485,6 +500,29 @@ fn process_source(
     }
 
     result
+}
+
+/// Add the camera's GPS log, if it keeps one, to the archive.
+fn save_gps_logs(
+    source: &Path,
+    root_path: &Path,
+    app: &tauri::AppHandle,
+    logger: &mut ImportLogger,
+) -> Result<(), AppError> {
+    use tauri::Manager;
+    let Some(rows) = crate::gps::mai70_log::save_logs(source, root_path)? else {
+        return Ok(());
+    };
+    logger.info(&format!("Saved the camera's GPS log: {rows} new rows"));
+    if rows > 0 {
+        if let Ok(db) = crate::archive::require_db(&app.state::<crate::archive::ArchiveSlot>()) {
+            let conn = db
+                .lock()
+                .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
+            crate::db::trip_gps::mark_empty_mai70_stale(&conn)?;
+        }
+    }
+    Ok(())
 }
 
 /// Emit unknowns to frontend and block until decisions arrive via channel.

@@ -2,6 +2,7 @@
 //! `CameraKind` since each dashcam stores GPS in its own proprietary layout.
 
 pub mod mai70;
+pub(crate) mod mai70_log;
 pub mod miltona;
 mod mp4_samples;
 pub mod shenshu;

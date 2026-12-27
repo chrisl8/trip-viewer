@@ -1,5 +1,8 @@
 //! 70mai (4K T800) GPS decoder.
 //!
+//! Clips without this track (A410) get their points from the camera's log
+//! instead, see [`super::mai70_log`].
+//!
 //! The T800 stores one small telemetry record per video frame in an extra
 //! MP4 track whose handler is `hint` (sample entry `rtp `). It is not a real
 //! RTP track, just a carrier: a 60 s clip at 25 fps has 1500 samples of
@@ -57,12 +60,19 @@ const KMH_TO_MPS: f64 = 1000.0 / 3600.0;
 const FALLBACK_FPS: f64 = 25.0;
 
 pub fn extract(path: &Path) -> Result<Vec<GpsPoint>, AppError> {
-    extract_with_policy(path, false)
+    with_log_fallback(path, extract_with_policy(path, false)?)
 }
 
 /// Keep tolerant live decoding separate from all-or-nothing archival reads.
 pub(crate) fn extract_complete(path: &Path) -> Result<Vec<GpsPoint>, AppError> {
-    extract_with_policy(path, true)
+    with_log_fallback(path, extract_with_policy(path, true)?)
+}
+
+fn with_log_fallback(path: &Path, points: Vec<GpsPoint>) -> Result<Vec<GpsPoint>, AppError> {
+    if points.is_empty() {
+        return super::mai70_log::points_for_clip(path);
+    }
+    Ok(points)
 }
 
 fn extract_with_policy(path: &Path, complete: bool) -> Result<Vec<GpsPoint>, AppError> {

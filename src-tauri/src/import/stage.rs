@@ -52,7 +52,9 @@ fn build_manifest(
         if is_placeholder(&filename) {
             continue;
         }
-        if footage_only && !is_footage(&filename) {
+        // Saved separately, by `save_gps_logs`.
+        let gps_log = crate::gps::mai70_log::is_log(entry.path());
+        if gps_log || (footage_only && !is_footage(&filename)) {
             left_out += 1;
             continue;
         }
@@ -256,8 +258,10 @@ mod tests {
         let footage = ["cont_rec/a.MP4", "photo/b.jpg"].map(String::from).to_vec();
         assert_eq!(listed(card.path(), true), (footage, 2));
 
-        // A folder import still offers every real file.
+        // A folder import still offers every real file, except a GPS log,
+        // which is saved without asking.
+        fs::write(card.path().join("GPSData000001.txt"), b"$V02\n").unwrap();
         let all = ["SETTING/user.cfg", "cont_rec/a.MP4", "device.uid", "photo/b.jpg"];
-        assert_eq!(listed(card.path(), false), (all.map(String::from).to_vec(), 0));
+        assert_eq!(listed(card.path(), false), (all.map(String::from).to_vec(), 1));
     }
 }
