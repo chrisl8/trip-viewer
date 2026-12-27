@@ -269,8 +269,8 @@ fn close_trip(segments: Vec<Segment>) -> Trip {
     }
 }
 
-/// Find the sibling file for a given front-channel file in its parent
-/// directory.
+/// Find the sibling file for a given front-channel file, in its parent
+/// directory or the other cameras' folders (see `camera_folders`).
 ///
 /// Mirrors the scanner's Stage 1 (`group_key` bucketing) + Stage 2
 /// (`merge_fuzzy_neighbors`) matching — but for the common "I have one
@@ -291,7 +291,7 @@ pub fn find_sibling_file(
     let Some(parent) = front_path.parent() else {
         return Ok(None);
     };
-    let listing = read_and_parse_listing(parent)?;
+    let listing = read_camera_listing(parent)?;
     find_sibling_in_listing(front_path, target_channel_label, &listing)
 }
 
@@ -303,6 +303,54 @@ pub fn find_sibling_file(
 pub struct ListingEntry {
     pub path: PathBuf,
     pub parsed: naming::ParsedName,
+}
+
+/// Words that mark a folder as holding one camera's files.
+const CAMERA_FOLDER_WORDS: &[&str] = &[
+    "front", "rear", "back", "cabin", "inside", "interior", "inner", "left", "right", "extra",
+];
+
+fn is_camera_folder(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|name| {
+        name.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| CAMERA_FOLDER_WORDS.contains(&word))
+    })
+}
+
+/// Folders that can hold the other cameras' files for a clip in `parent`.
+///
+/// Importing puts every camera in one folder, but on the card many dashcams
+/// give each camera its own (`Front/` + `Rear/`, `front_norm/` + `rear_norm/`).
+/// The scanner groups across folders, so a card opened in place shows all its
+/// cameras; anything that looks for a clip's other files must do the same.
+/// Always starts with `parent`.
+pub fn camera_folders(parent: &Path) -> Vec<PathBuf> {
+    let mut folders = vec![parent.to_path_buf()];
+    if !is_camera_folder(parent) {
+        return folders;
+    }
+    let Some(entries) = parent.parent().and_then(|p| std::fs::read_dir(p).ok()) else {
+        return folders;
+    };
+    let mut others: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p != parent && is_camera_folder(p) && p.is_dir())
+        .collect();
+    others.sort();
+    folders.extend(others);
+    folders
+}
+
+/// Parsed files from all of `camera_folders(parent)`. Any unreadable folder
+/// is an error, so a camera is never mistaken for one that didn't record.
+pub fn read_camera_listing(parent: &Path) -> Result<Vec<ListingEntry>, AppError> {
+    let mut out = Vec::new();
+    for folder in camera_folders(parent) {
+        out.extend(read_and_parse_listing(&folder)?);
+    }
+    Ok(out)
 }
 
 /// Read a single directory, parsing each filename and discarding
@@ -386,6 +434,24 @@ mod tests {
             path: PathBuf::from(format!("E:\\fake\\{name}")),
             parsed: naming::parse(name).unwrap(),
         }
+    }
+
+    #[test]
+    fn siblings_are_found_in_the_other_cameras_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |rel: &str| {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"x").unwrap();
+            path
+        };
+        let front = file("MOVIE/Front/20260830161915_000034F.MP4");
+        let inside = file("MOVIE/Inside/20260830161915_000033I.MP4");
+        file("MOVIE/Backup/20260830161915_000035R.MP4");
+        assert_eq!(find_sibling_file(&front, LABEL_INTERIOR).unwrap(), Some(inside));
+        // Only folders named after a camera are searched.
+        assert_eq!(find_sibling_file(&front, LABEL_REAR).unwrap(), None);
+        assert_eq!(camera_folders(&dir.path().join("MOVIE")).len(), 1);
     }
 
     #[test]

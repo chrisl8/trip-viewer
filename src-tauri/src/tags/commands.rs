@@ -129,6 +129,7 @@ pub async fn delete_segments_to_trash(
             &conn,
             db.archive_root(),
             &segment_ids,
+            &in_memory_paths,
             accept_incomplete,
         )?;
         for seg_id in &segment_ids {
