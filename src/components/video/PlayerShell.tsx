@@ -625,7 +625,7 @@ export function PlayerShell() {
       </div>
       {!gpsSupported && activeSegmentForUi && (
         <div className="border-t border-neutral-800 bg-neutral-950 px-4 py-1 text-xs text-neutral-500">
-          This camera model doesn&rsquo;t record GPS data.
+          This clip has no GPS data.
         </div>
       )}
       <div className="border-t border-neutral-800 bg-neutral-950">

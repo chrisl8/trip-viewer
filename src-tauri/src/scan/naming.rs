@@ -41,9 +41,8 @@ impl CameraKind {
     /// Does this camera record GPS data we know how to decode? Used to
     /// decide whether to render the map panel or collapse it with a caption.
     ///
-    /// Thinkware is `false` because the only sample we have contains no GPS
-    /// track at all (just a g-sensor/CAN text track). If a Thinkware model
-    /// with GPS shows up, flip this and add a decoder.
+    /// Thinkware is `false` here because only some models record GPS. The
+    /// scanner turns it on for each clip that has it (see `gps/thinkware.rs`).
     pub fn gps_supported(self) -> bool {
         match self {
             CameraKind::WolfBox => true,

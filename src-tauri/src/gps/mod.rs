@@ -3,7 +3,9 @@
 
 pub mod mai70;
 pub mod miltona;
+mod mp4_samples;
 pub mod shenshu;
+pub mod thinkware;
 pub mod viofo;
 mod viofo_timing;
 
@@ -67,6 +69,7 @@ fn extract_complete_for_kind(path: &Path, kind: CameraKind) -> Result<Vec<GpsPoi
     match kind {
         CameraKind::WolfBox => shenshu::extract_complete(path),
         CameraKind::Mai70 => mai70::extract_complete(path),
+        CameraKind::Thinkware => thinkware::extract_complete(path),
         _ => extract_for_kind(path, kind),
     }
 }
@@ -156,10 +159,7 @@ pub fn extract_for_kind(path: &Path, kind: CameraKind) -> Result<Vec<GpsPoint>, 
     match kind {
         CameraKind::WolfBox => shenshu::extract(path),
         CameraKind::Miltona => miltona::extract(path),
-        // Thinkware: no GPS decoder (the sample we have contains no GPS
-        // data at all). If a GPS-equipped Thinkware model turns up, add a
-        // decoder and flip `CameraKind::gps_supported` for that variant.
-        CameraKind::Thinkware => Ok(vec![]),
+        CameraKind::Thinkware => thinkware::extract(path),
         CameraKind::Mai70 => mai70::extract(path),
         CameraKind::Viofo => viofo::extract_video(path),
         // Generic fallback: try Wolf Box's decoder as a best-guess since

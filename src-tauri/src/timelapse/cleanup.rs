@@ -1672,7 +1672,7 @@ mod tests {
                         id,
                         index,
                         path,
-                        if index == 0 { "thinkware" } else { "wolfBox" }
+                        if index == 0 { "generic" } else { "wolfBox" }
                     ],
                 )
                 .unwrap();

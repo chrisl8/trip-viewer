@@ -78,7 +78,7 @@ On Windows the app renders front, interior, and rear simultaneously by default. 
 | Maps | Leaflet + react-leaflet + OpenStreetMap tiles |
 | Video sync | `requestVideoFrameCallback` API |
 | Container parsing | `mp4` crate (pure Rust) |
-| GPS decoding | Custom ShenShu MetaData binary parser (Wolf Box) + NovaTek `gps0` atom parser (Miltona) + per-frame telemetry-track parser (70mai) |
+| GPS decoding | Custom ShenShu MetaData binary parser (Wolf Box) + NovaTek `gps0` atom parser (Miltona) + per-frame telemetry-track parser (70mai) + NMEA text-track parser (Thinkware U3000 Pro) |
 | Audio analysis | `symphonia` (pure Rust decoder, AAC / MP3 / ISO-MP4) for silence detection |
 | File hashing | `sha2` crate (SHA-256, optimized in dev builds) |
 | Tag + Place store | SQLite via `rusqlite` (bundled) + `rusqlite_migration` |

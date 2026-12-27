@@ -156,6 +156,18 @@ pub fn scan_folder_sync(root: &Path, archive_root: &Path) -> Result<ScanResult, 
         .map(|paths| probe_segment(paths))
         .collect();
 
+    // Only some Thinkware models record GPS, so look inside each clip.
+    trips
+        .par_iter_mut()
+        .flat_map(|t| t.segments.par_iter_mut())
+        .filter(|seg| seg.camera_kind == naming::CameraKind::Thinkware)
+        .for_each(|seg| {
+            seg.gps_supported = seg
+                .channels
+                .first()
+                .is_some_and(|c| crate::gps::thinkware::has_gps_track(Path::new(&c.file_path)));
+        });
+
     // Apply probe outcomes to segments.
     {
         let seg_iter = trips.iter_mut().flat_map(|t| t.segments.iter_mut());
@@ -297,7 +309,7 @@ fn close_trip(segments: Vec<Segment>) -> Trip {
     let end_time = last.start_time + Duration::seconds(last_duration as i64);
     let id = crate::model::derive_trip_id(segments[0].id);
     let camera_kind = segments[0].camera_kind;
-    let gps_supported = segments[0].gps_supported;
+    let gps_supported = segments.iter().any(|s| s.gps_supported);
     Trip {
         id,
         start_time,

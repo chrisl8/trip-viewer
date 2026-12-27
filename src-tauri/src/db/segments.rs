@@ -384,6 +384,7 @@ struct GpsMember {
     start_time_ms: i64,
     duration_s: f64,
     camera_kind: String,
+    gps_supported: bool,
     tombstone: bool,
 }
 
@@ -392,7 +393,7 @@ type GpsMembership = Vec<GpsMember>;
 fn gps_memberships(conn: &Connection) -> Result<HashMap<String, GpsMembership>, AppError> {
     let mut stmt = conn.prepare(
         "SELECT s.trip_id, s.id, s.master_path, s.start_time_ms, s.duration_s,
-                s.camera_kind, s.is_tombstone
+                s.camera_kind, s.is_tombstone, s.gps_supported
          FROM segments s JOIN trip_gps g ON g.trip_id = s.trip_id
          ORDER BY s.start_time_ms, s.id",
     )?;
@@ -407,6 +408,7 @@ fn gps_memberships(conn: &Connection) -> Result<HashMap<String, GpsMembership>, 
                 duration_s: r.get(4)?,
                 camera_kind: r.get(5)?,
                 tombstone: r.get::<_, i64>(6)? != 0,
+                gps_supported: r.get::<_, i64>(7)? != 0,
             },
         ))
     })?;
@@ -1139,6 +1141,26 @@ mod tests {
             conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))
                 .unwrap(),
             13
+        );
+    }
+
+    #[test]
+    fn clips_that_turn_out_to_have_gps_refresh_the_saved_track() {
+        // Before U3000 Pro GPS was supported, its trips were saved as empty.
+        let root = tempfile::tempdir().unwrap();
+        let clip = root.path().join("clip.mp4");
+        std::fs::write(&clip, b"fixture").unwrap();
+        let db = crate::db::open_in_memory_with_root(root.path()).unwrap();
+        let mut trip = sample_trip(vec![sample_segment(clip.to_str().unwrap(), 0)]);
+        trip.segments[0].gps_supported = false;
+        let id = trip.id.to_string();
+        let mut conn = db.lock().unwrap();
+        persist_and_gc(&mut conn, &[trip.clone()], 1000, root.path()).unwrap();
+        crate::db::trip_gps::upsert(&conn, &id, &[], crate::gps::GPS_PARSER_VERSION).unwrap();
+        trip.segments[0].gps_supported = true;
+        persist_and_gc(&mut conn, &[trip], 2000, root.path()).unwrap();
+        assert!(
+            !crate::db::trip_gps::has_current(&conn, &id, crate::gps::GPS_PARSER_VERSION).unwrap()
         );
     }
 
