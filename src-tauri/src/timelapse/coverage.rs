@@ -17,7 +17,7 @@ use serde::Serialize;
 use crate::db::timelapse_jobs::STATUS_DONE;
 use crate::error::AppError;
 use crate::scan::grouping::{
-    find_sibling_in_listing, read_and_parse_listing, ListingEntry, SEGMENT_FUZZY_WINDOW_S,
+    camera_folders, find_sibling_in_listing, read_camera_listing, ListingEntry, SEGMENT_FUZZY_WINDOW_S,
 };
 use crate::scan::naming;
 use crate::timelapse::speed_curve::deserialize_curve;
@@ -232,13 +232,13 @@ fn recorded_clips(
     Ok(out)
 }
 
-/// Files in the clip's folder that start close enough to belong to it.
+/// Files in the clip's camera folders that start close enough to belong to it.
 fn nearby_files<'a>(master: &Path, listings: &'a mut Listings) -> &'a [ListingEntry] {
     let (Some(parent), Ok(anchor)) = (master.parent(), naming::parse_path(master)) else {
         return &[];
     };
     let listing = listings.entry(parent.to_path_buf()).or_insert_with(|| {
-        let mut listing = read_and_parse_listing(parent).ok()?;
+        let mut listing = read_camera_listing(parent).ok()?;
         listing.sort_by_key(|e| e.parsed.start_time);
         Some(listing)
     });
@@ -251,10 +251,15 @@ fn nearby_files<'a>(master: &Path, listings: &'a mut Listings) -> &'a [ListingEn
 
 /// Refuse to delete originals from a trip whose timelapses are
 /// incomplete unless the user explicitly accepted losing the footage.
+///
+/// `files` is what would be deleted per segment, master file first. A file
+/// in a folder the timelapses never look in was not checked, so it counts
+/// as incomplete.
 pub fn ensure_originals_deletable(
     conn: &Connection,
     archive_root: &Path,
     segment_ids: &[String],
+    files: &HashMap<String, Vec<String>>,
     accept_incomplete: bool,
 ) -> Result<(), AppError> {
     if accept_incomplete {
@@ -280,6 +285,19 @@ pub fn ensure_originals_deletable(
                         .into(),
                 ))
             }
+        }
+    }
+    let mut folders: HashMap<&Path, Vec<PathBuf>> = HashMap::new();
+    for paths in segment_ids.iter().filter_map(|id| files.get(id)) {
+        let mut parents = paths.iter().filter_map(|p| Path::new(p).parent());
+        let Some(master_dir) = parents.next() else { continue };
+        let known = folders
+            .entry(master_dir)
+            .or_insert_with(|| camera_folders(master_dir));
+        if parents.any(|p| !known.iter().any(|k| k == p)) {
+            return Err(AppError::IncompleteTimelapses(
+                "some cameras' files are in folders that timelapses don't cover".into(),
+            ));
         }
     }
     let trip_ids: Vec<String> = trip_ids.into_iter().collect();
@@ -394,7 +412,7 @@ pub(crate) mod test_support {
             }
         }
 
-        fn video(hour: u32, channel: char) -> String {
+        pub fn video(hour: u32, channel: char) -> String {
             format!("Videos/2026_08_09_{hour:02}0000_00_{channel}.MP4")
         }
     }
@@ -418,7 +436,7 @@ mod tests {
 
     fn check(conn: &Connection, a: &TestArchive, trips: &[&str], accept: bool) -> bool {
         let segs: Vec<String> = trips.iter().map(|t| format!("seg-{t}")).collect();
-        ensure_originals_deletable(conn, &a.0, &segs, accept).is_ok()
+        ensure_originals_deletable(conn, &a.0, &segs, &HashMap::new(), accept).is_ok()
     }
 
     /// The 2026-12-21 data loss: one interior render finished, eight
@@ -461,6 +479,52 @@ mod tests {
         let c = assess(&conn, &a, "t");
         assert_eq!(c.expected, 3);
         assert!(c.is_complete());
+    }
+
+    /// 70mai, Wolfcam and Wolf Box cards keep each camera in its own folder.
+    /// The other cameras must still be expected when such a card (or a copy
+    /// of it) is opened in place.
+    #[test]
+    fn cameras_in_their_own_folders_are_expected() {
+        for (front, rear) in [
+            ("Front/NO20260809-040000-000352F.MP4", "Rear/NO20260809-040000-000352R.MP4"),
+            ("Front/20260809040000_000001F.MP4", "Inside/20260809040000_000002I.MP4"),
+            ("front_norm/2026_08_09_040000_00_F.MP4", "rear_norm/2026_08_09_040001_00_R.MP4"),
+        ] {
+            let (db, a) = (open_in_memory().unwrap(), TestArchive::new());
+            let conn = db.lock().unwrap();
+            a.add_trip(&conn, "t", 4, "F");
+            let videos = a.0.join("Videos");
+            std::fs::remove_file(a.0.join(TestArchive::video(4, 'F'))).unwrap();
+            for f in [front, rear] {
+                std::fs::create_dir_all(videos.join(f).parent().unwrap()).unwrap();
+                std::fs::write(videos.join(f), b"x").unwrap();
+            }
+            conn.execute("UPDATE segments SET master_path = ?1", [format!("Videos/{front}")])
+                .unwrap();
+            a.add_all_done(&conn, "t", "F");
+            assert_eq!(assess(&conn, &a, "t").missing.len(), 3, "{rear}");
+            assert!(!check(&conn, &a, &["t"], false), "{rear}");
+        }
+    }
+
+    #[test]
+    fn files_in_folders_the_timelapses_skip_are_refused() {
+        let (db, a) = (open_in_memory().unwrap(), TestArchive::new());
+        let conn = db.lock().unwrap();
+        a.add_trip(&conn, "t", 4, "F");
+        a.add_all_done(&conn, "t", "F");
+        let segs = ["seg-t".to_string()];
+        let deletable = |other: &str, accept| {
+            let files = HashMap::from([(
+                segs[0].clone(),
+                vec!["/card/one/a_F.MP4".to_string(), other.to_string()],
+            )]);
+            ensure_originals_deletable(&conn, &a.0, &segs, &files, accept).is_ok()
+        };
+        assert!(deletable("/card/one/a_R.MP4", false));
+        assert!(!deletable("/card/two/a_R.MP4", false));
+        assert!(deletable("/card/two/a_R.MP4", true));
     }
 
     #[test]
