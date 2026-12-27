@@ -437,10 +437,8 @@ impl FilenameParser for WolfcamParser {
             (LABEL_FRONT, n)
         } else if let Some(n) = tail.strip_suffix('I') {
             (LABEL_INTERIOR, n)
-        } else if let Some(n) = tail.strip_suffix('R') {
-            (LABEL_REAR, n)
         } else {
-            return None;
+            (LABEL_REAR, tail.strip_suffix('R')?)
         };
         if serial.is_empty() || !serial.bytes().all(|b| b.is_ascii_digit()) {
             return None;
