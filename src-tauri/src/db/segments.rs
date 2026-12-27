@@ -521,8 +521,9 @@ pub fn persist_and_gc(
             {
                 continue;
             }
+            // The file is gone, so it no longer counts towards library size.
             tx.execute(
-                "UPDATE segments SET is_tombstone = 1
+                "UPDATE segments SET is_tombstone = 1, size_bytes = NULL
                  WHERE id = ?1 AND last_seen_ms < ?2",
                 params![member.id, scan_started_ms],
             )?;
@@ -1444,7 +1445,8 @@ mod tests {
         let original = root.path().join("front.mp4");
         std::fs::write(&original, b"fixture").unwrap();
         let db = crate::db::open_in_memory_with_root(root.path()).unwrap();
-        let trip = sample_trip(vec![sample_segment(original.to_str().unwrap(), 0)]);
+        let mut trip = sample_trip(vec![sample_segment(original.to_str().unwrap(), 0)]);
+        trip.segments[0].size_bytes = Some(7);
         let id = trip.id.to_string();
         let mut conn = db.lock().unwrap();
         persist_and_gc(&mut conn, std::slice::from_ref(&trip), 1000, root.path()).unwrap();
@@ -1464,6 +1466,10 @@ mod tests {
         assert_eq!(archived.len(), 1);
         assert_eq!(archived[0].id.to_string(), id);
         assert!(archived[0].archive_only);
+        let size: Option<i64> = conn
+            .query_row("SELECT size_bytes FROM segments", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(size, None, "a missing file must not count as used space");
         assert!(archived[0].segments.is_empty());
         assert_eq!(
             conn.query_row(
