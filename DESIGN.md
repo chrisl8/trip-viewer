@@ -147,7 +147,7 @@ File detection uses Wolf Box naming: `YYYY_MM_DD_HHMMSS_EE_C.MP4` where `EE` is 
 
 - **Multi-format dashcam support** — Wolf Box 3-channel, Thinkware 2-channel, Miltona MNCD60 single-channel, 70mai T800 3-channel, generic 4-channel. Modular parser architecture in `scan/naming.rs` for adding more.
 - **Folder scanner** — recursive MP4 discovery, per-format filename parsing, fuzzy triplet matching, trip grouping. Skips `Timelapses/` and dot-directories on rescan.
-- **SD card import** — full pipeline: discover removable drives → stage with SHA-256 verification → wipe source → distribute to Videos/Photos. Duplicate detection, collision handling, unknown file prompts, cancel support, interrupt safety, lock file with PID recovery, logging with 30-day rotation
+- **SD card import** — full pipeline: discover removable drives → stage with SHA-256 verification → delete the imported files from the card (nothing else) → distribute to Videos/Photos. Duplicate detection, collision handling, unknown file prompts, cancel support, interrupt safety, lock file with PID recovery, logging with 30-day rotation
 - **Import from a folder** — non-destructive variant of the same pipeline for files already on disk; no source wipe
 - **Import progress UI** — live progress bar with speed, file counter, phase indicators, cancel button; events throttled to ~15/sec to avoid IPC saturation
 - **Trip operations** — delete a whole trip (originals, timelapses, tags, optional source folder), or mark two or more trips and merge them manually. Merge dialog has a strategy picker for the surviving trip's timelapses (concatenate vs. drop and rebuild).

@@ -93,10 +93,16 @@ export function ImportSummary() {
                       </span>
                     </>
                   )}
-                  <span className="text-neutral-400">Source wiped</span>
+                  <span className="text-neutral-400">Removed from source</span>
                   <span className={src.sourceWiped ? "text-green-400" : "text-yellow-400"}>
                     {src.sourceWiped ? "Yes" : "No"}
                   </span>
+                  {src.filesLeft > 0 && (
+                    <>
+                      <span className="text-neutral-400">Other files left on card</span>
+                      <span className="text-neutral-200">{src.filesLeft}</span>
+                    </>
+                  )}
                 </div>
               )}
 

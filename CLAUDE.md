@@ -77,13 +77,14 @@ See DESIGN.md for full context. Key ones:
 
 The SD card import pipeline in `src-tauri/src/import/` has strict safety guarantees. Do not break these:
 
-1. **Verify-before-wipe**: `wipe_source()` only runs if `manifest.iter().all(|e| e.verified)` is true, not cancelled, and not read-only.
-2. **Cancel safety**: cancel flag is checked between every file operation. Cancel during staging → source NOT wiped.
-3. **Lock file with PID recovery**: `<root>/.staging/.lock` contains the PID. On startup, if the PID is dead (verified via Windows `OpenProcess`), the stale lock is reclaimed.
-4. **Hash-while-copy**: single-pass SHA-256 via explicit loop (no `TeeReader` in Rust std). Destination is re-hashed independently to detect storage corruption.
-5. **Sequential phases**: pre-flight → stage → wipe → distribute → unknowns → cleanup. Each source is processed fully before the next.
-6. **PreAllocFiles are skipped during staging** (not just deleted after) — they'd inflate progress counters and waste copy time.
-7. **Import root adjustment**: if the user-supplied `root_path` ends in `/Videos`, the parent is used as the import root. Videos/ and Photos/ are siblings at the root.
+1. **Delete only what was imported**: the wipe deletes exactly the verified files in the manifest, never folders, camera settings, `.PreAllocFile_*` placeholders or anything else. SD imports only stage recordings and photos (`discovery::is_footage`); folder imports stage everything and never delete.
+2. **Verify-before-wipe**: `wipe_source()` only runs if `manifest.iter().all(|e| e.verified)` is true, not cancelled, and not read-only.
+3. **Cancel safety**: cancel flag is checked between every file operation. Cancel during staging → source NOT wiped.
+4. **Lock file with PID recovery**: `<root>/.staging/.lock` contains the PID. On startup, if the PID is dead (verified via Windows `OpenProcess`), the stale lock is reclaimed.
+5. **Hash-while-copy**: single-pass SHA-256 via explicit loop (no `TeeReader` in Rust std). Destination is re-hashed independently to detect storage corruption.
+6. **Sequential phases**: pre-flight → stage → wipe → distribute → unknowns → cleanup. Each source is processed fully before the next.
+7. **PreAllocFiles are skipped and stay on the card** — a Wolf Box recreates about 300 of them if they're deleted.
+8. **Import root adjustment**: if the user-supplied `root_path` ends in `/Videos`, the parent is used as the import root. Videos/ and Photos/ are siblings at the root.
 
 ## Video layout rules
 

@@ -1,5 +1,5 @@
 use crate::error::AppError;
-use crate::import::discovery::is_skipped_dir;
+use crate::import::discovery::{is_footage, is_placeholder, is_skipped_dir};
 use crate::import::diskspace;
 use crate::import::hasher;
 use crate::import::logger::ImportLogger;
@@ -14,31 +14,19 @@ use walkdir::WalkDir;
 /// Minimum interval between progress events (66ms ≈ 15 updates/sec).
 const PROGRESS_THROTTLE_MS: u128 = 66;
 
-/// Copy all files from source to `.staging/<label>/`, computing and verifying
-/// SHA-256 hashes for each file. Returns the manifest of staged files.
-/// On hash mismatch, returns a fatal error — the caller must NOT wipe the source.
-pub(crate) fn stage_source(
-    source: &ImportSource,
-    root_path: &Path,
+/// List the files to copy from `source_path`, and count the ones left out.
+///
+/// `footage_only` (SD cards) leaves settings, logs and anything else that
+/// isn't a recording or photo where it is. A folder import lists every file,
+/// so the user can say what to do with the unknown ones. Placeholders are
+/// never listed or counted: they are empty, and would skew the progress.
+fn build_manifest(
+    source_path: &Path,
+    footage_only: bool,
     cancel_flag: &AtomicBool,
-    app: &tauri::AppHandle,
-    logger: &mut ImportLogger,
-) -> Result<Vec<FileEntry>, AppError> {
-    logger.info(&format!(
-        "Phase 1: Staging files from {} ({})",
-        source.label, source.path
-    ));
-    let _ = app.emit("import:phase", super::types::ImportPhaseChange {
-        phase: ImportPhase::Staging,
-        source_label: source.label.clone(),
-        message: format!("Staging files from {} ({})", source.label, source.path),
-    });
-
-    let source_path = Path::new(&source.path);
-
-    // Walk source and build manifest
+) -> Result<(Vec<FileEntry>, u32), AppError> {
     let mut manifest: Vec<FileEntry> = Vec::new();
-    let mut total_size: u64 = 0;
+    let mut left_out = 0u32;
 
     for entry in WalkDir::new(source_path)
         .follow_links(false)
@@ -56,16 +44,16 @@ pub(crate) fn stage_source(
         }
 
         let entry = entry.map_err(|e| AppError::Internal(format!("walk source: {e}")))?;
-
         if !entry.file_type().is_file() {
             continue;
         }
 
-        // Skip PreAllocFiles — they're dashcam pre-allocated placeholders with
-        // no useful content. Excluding them avoids inflating the file count and
-        // wasting time copying large empty files. They get deleted during wipe.
         let filename = entry.file_name().to_string_lossy();
-        if filename.starts_with(".PreAllocFile_") {
+        if is_placeholder(&filename) {
+            continue;
+        }
+        if footage_only && !is_footage(&filename) {
+            left_out += 1;
             continue;
         }
 
@@ -76,21 +64,52 @@ pub(crate) fn stage_source(
             .to_string_lossy()
             .to_string();
 
-        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-
         manifest.push(FileEntry {
             rel_path,
-            size,
+            size: entry.metadata().map(|m| m.len()).unwrap_or(0),
             source_hash: [0u8; 32],
             staged_path: std::path::PathBuf::new(),
             verified: false,
         });
-        total_size += size;
+    }
+
+    Ok((manifest, left_out))
+}
+
+/// Copy files from source to `.staging/<label>/`, computing and verifying
+/// SHA-256 hashes for each one. Returns the manifest of staged files and how
+/// many other files were left alone (see `build_manifest`).
+/// On hash mismatch, returns a fatal error — the caller must NOT delete
+/// anything from the source.
+pub(crate) fn stage_source(
+    source: &ImportSource,
+    root_path: &Path,
+    footage_only: bool,
+    cancel_flag: &AtomicBool,
+    app: &tauri::AppHandle,
+    logger: &mut ImportLogger,
+) -> Result<(Vec<FileEntry>, u32), AppError> {
+    logger.info(&format!(
+        "Phase 1: Staging files from {} ({})",
+        source.label, source.path
+    ));
+    let _ = app.emit("import:phase", super::types::ImportPhaseChange {
+        phase: ImportPhase::Staging,
+        source_label: source.label.clone(),
+        message: format!("Staging files from {} ({})", source.label, source.path),
+    });
+
+    let source_path = Path::new(&source.path);
+
+    let (mut manifest, left_out) = build_manifest(source_path, footage_only, cancel_flag)?;
+    let total_size: u64 = manifest.iter().map(|e| e.size).sum();
+    if left_out > 0 {
+        logger.info(&format!("Leaving {left_out} other files on {}", source.label));
     }
 
     if manifest.is_empty() {
         logger.info(&format!("No files found in {}", source.path));
-        return Ok(manifest);
+        return Ok((manifest, left_out));
     }
 
     logger.info(&format!(
@@ -201,5 +220,44 @@ pub(crate) fn stage_source(
         source.label
     ));
 
-    Ok(manifest)
+    Ok((manifest, left_out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listed(root: &Path, footage_only: bool) -> (Vec<String>, u32) {
+        let (manifest, left_out) =
+            build_manifest(root, footage_only, &AtomicBool::new(false)).unwrap();
+        let mut names: Vec<String> = manifest
+            .into_iter()
+            .map(|e| e.rel_path.replace('\\', "/"))
+            .collect();
+        names.sort();
+        (names, left_out)
+    }
+
+    #[test]
+    fn an_sd_import_copies_only_recordings_and_photos() {
+        let card = tempfile::tempdir().unwrap();
+        for f in [
+            "cont_rec/a.MP4",
+            "photo/b.jpg",
+            "photo/.PreAllocFile_1",
+            "SETTING/user.cfg",
+            "device.uid",
+            "System Volume Information/c.mp4",
+        ] {
+            let path = card.path().join(f);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"x").unwrap();
+        }
+        let footage = ["cont_rec/a.MP4", "photo/b.jpg"].map(String::from).to_vec();
+        assert_eq!(listed(card.path(), true), (footage, 2));
+
+        // A folder import still offers every real file.
+        let all = ["SETTING/user.cfg", "cont_rec/a.MP4", "device.uid", "photo/b.jpg"];
+        assert_eq!(listed(card.path(), false), (all.map(String::from).to_vec(), 0));
+    }
 }

@@ -264,7 +264,8 @@ pub async fn resolve_unknowns(
 ///
 /// `wipe_eligible` controls whether the wipe phase may run on a source
 /// after staging completes. SD-card import passes `true` (the wipe is
-/// the whole point — free the card after verified copy). Folder import
+/// the whole point — free the card after verified copy, by deleting only the
+/// files that were copied). Folder import
 /// passes `false` (the user keeps the original folder; we never touch
 /// it). The wipe is *additionally* gated on `all_verified`, the cancel
 /// flag, and `source.read_only`, regardless of `wipe_eligible`.
@@ -382,6 +383,7 @@ fn process_source(
         files_staged: 0,
         bytes_staged: 0,
         source_wiped: false,
+        files_left: 0,
         read_only: source.read_only,
         videos_moved: 0,
         photos_moved: 0,
@@ -395,7 +397,17 @@ fn process_source(
     };
 
     // Phase 1: Stage
-    let manifest = match stage::stage_source(source, root_path, cancel_flag, app, logger) {
+    // An SD card's settings and other files stay on the card, so only
+    // footage is copied. A folder import offers every file.
+    let footage_only = wipe_eligible;
+    let (manifest, files_left) = match stage::stage_source(
+        source,
+        root_path,
+        footage_only,
+        cancel_flag,
+        app,
+        logger,
+    ) {
         Ok(m) => m,
         Err(e) => {
             result.error = Some(e.to_string());
@@ -403,6 +415,7 @@ fn process_source(
         }
     };
 
+    result.files_left = files_left;
     if manifest.is_empty() {
         result.no_files = true;
         return result;
@@ -418,11 +431,16 @@ fn process_source(
         && !cancel_flag.load(Ordering::Relaxed)
         && !source.read_only
     {
-        match wipe::wipe_source(source, cancel_flag, app, logger) {
-            Ok(()) => result.source_wiped = true,
+        match wipe::wipe_source(source, &manifest, cancel_flag, app, logger) {
+            Ok(0) => result.source_wiped = true,
+            Ok(n) => result.warnings.push(format!(
+                "{n} imported files couldn't be removed from the card. They were copied and checked first, so nothing is lost."
+            )),
             Err(e) => {
-                logger.warn(&format!("Wipe failed: {e}"));
-                result.warnings.push(format!("Wipe failed: {e}"));
+                logger.warn(&format!("Removing imported files failed: {e}"));
+                result
+                    .warnings
+                    .push(format!("Removing imported files from the card failed: {e}"));
             }
         }
     } else if wipe_eligible && source.read_only {
@@ -575,6 +593,7 @@ fn error_result(msg: String, log_path: Option<String>) -> ImportResult {
             files_staged: 0,
             bytes_staged: 0,
             source_wiped: false,
+            files_left: 0,
             read_only: false,
             videos_moved: 0,
             photos_moved: 0,
@@ -597,6 +616,7 @@ fn cancelled_result(source: &ImportSource) -> SourceResult {
         files_staged: 0,
         bytes_staged: 0,
         source_wiped: false,
+        files_left: 0,
         read_only: source.read_only,
         videos_moved: 0,
         photos_moved: 0,

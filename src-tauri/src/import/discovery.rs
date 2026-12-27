@@ -222,7 +222,22 @@ pub fn is_writable(path: &Path) -> bool {
     }
 }
 
-/// Walk a source directory and count all files (excluding system dirs and PreAllocFiles).
+/// Empty files a Wolf Box creates ahead of time and turns into photos.
+pub(crate) fn is_placeholder(filename: &str) -> bool {
+    filename.starts_with(".PreAllocFile_")
+}
+
+/// Is this a recording or photo? An SD import copies only these, and so only
+/// ever deletes these. Everything else on the card belongs to the camera.
+pub(crate) fn is_footage(filename: &str) -> bool {
+    let ext = Path::new(filename)
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase());
+    !is_placeholder(filename)
+        && matches!(ext.as_deref(), Some("mp4" | "jpg" | "jpeg" | "png"))
+}
+
+/// Count the recordings and photos an SD import would copy.
 fn count_files_and_size(root: &Path) -> (u32, u64) {
     let mut count = 0u32;
     let mut total = 0u64;
@@ -235,11 +250,7 @@ fn count_files_and_size(root: &Path) -> (u32, u64) {
         }
     }) {
         let Ok(entry) = entry else { continue };
-        if entry.file_type().is_file() {
-            let name = entry.file_name().to_string_lossy();
-            if name.starts_with(".PreAllocFile_") {
-                continue;
-            }
+        if entry.file_type().is_file() && is_footage(&entry.file_name().to_string_lossy()) {
             count += 1;
             total += entry.metadata().map(|m| m.len()).unwrap_or(0);
         }

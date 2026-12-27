@@ -96,7 +96,10 @@ pub struct SourceResult {
     pub source_path: String,
     pub files_staged: u32,
     pub bytes_staged: u64,
+    /// Every imported file was deleted from the source.
     pub source_wiped: bool,
+    /// Files that aren't footage, left on an SD card.
+    pub files_left: u32,
     pub read_only: bool,
     pub videos_moved: u32,
     pub photos_moved: u32,

@@ -59,6 +59,7 @@ export interface SourceResult {
   filesStaged: number;
   bytesStaged: number;
   sourceWiped: boolean;
+  filesLeft: number;
   readOnly: boolean;
   videosMoved: number;
   photosMoved: number;

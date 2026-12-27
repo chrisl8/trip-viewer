@@ -120,6 +120,11 @@ export function ImportConfirmDialog() {
           ))}
         </div>
 
+        <p className="mb-4 text-xs text-neutral-400">
+          Clips and photos are copied to your library, checked, and then deleted
+          from the card. Everything else on the card stays.
+        </p>
+
         <div className="flex justify-end gap-2">
           <button
             onClick={resetImport}
