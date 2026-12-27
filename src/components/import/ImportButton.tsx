@@ -9,6 +9,7 @@ export function ImportButton() {
   const setImportSources = useStore((s) => s.setImportSources);
   const setImportError = useStore((s) => s.setImportError);
   const setImportRootPath = useStore((s) => s.setImportRootPath);
+  const resetImport = useStore((s) => s.resetImport);
   const currentArchive = useStore((s) => s.currentArchive);
   const setCurrentArchive = useStore((s) => s.setCurrentArchive);
 
@@ -38,6 +39,8 @@ export function ImportButton() {
     // user with a folder picker on Start Import.
     const rootPath = await ensureArchiveRoot("Select your dashcam archive folder");
     if (!rootPath) return; // user cancelled — stay idle, no error
+    // Clear the last attempt's error and leftovers so they don't linger.
+    resetImport();
     setImportRootPath(rootPath);
 
     setImportStatus("discovering");
@@ -61,6 +64,7 @@ export function ImportButton() {
     const rootPath = await ensureArchiveRoot("Select your dashcam archive folder");
     if (!rootPath) return;
 
+    resetImport();
     setImportRootPath(rootPath);
     // Folder import has no confirm step — the user already picked the
     // single source folder, there's nothing to deselect. Go straight
