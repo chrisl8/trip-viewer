@@ -60,19 +60,12 @@ const KMH_TO_MPS: f64 = 1000.0 / 3600.0;
 const FALLBACK_FPS: f64 = 25.0;
 
 pub fn extract(path: &Path) -> Result<Vec<GpsPoint>, AppError> {
-    with_log_fallback(path, extract_with_policy(path, false)?)
+    extract_with_policy(path, false)
 }
 
 /// Keep tolerant live decoding separate from all-or-nothing archival reads.
 pub(crate) fn extract_complete(path: &Path) -> Result<Vec<GpsPoint>, AppError> {
-    with_log_fallback(path, extract_with_policy(path, true)?)
-}
-
-fn with_log_fallback(path: &Path, points: Vec<GpsPoint>) -> Result<Vec<GpsPoint>, AppError> {
-    if points.is_empty() {
-        return super::mai70_log::points_for_clip(path);
-    }
-    Ok(points)
+    extract_with_policy(path, true)
 }
 
 fn extract_with_policy(path: &Path, complete: bool) -> Result<Vec<GpsPoint>, AppError> {

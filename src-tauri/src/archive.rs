@@ -49,6 +49,8 @@ fn replace_slot(slot: &ArchiveSlot, value: Option<DbHandle>) -> Result<(), AppEr
     let mut guard = slot
         .write()
         .map_err(|_| AppError::Internal("archive slot poisoned".into()))?;
+    crate::gps::progressive::stop();
+    crate::gps::cache::close();
     *guard = value;
     Ok(())
 }

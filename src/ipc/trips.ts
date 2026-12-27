@@ -106,6 +106,8 @@ export interface MergeReport {
    *  itself failed — the merge still succeeded, but these weren't
    *  auto-cleared and need a manual Prune later. */
   pruned: PruneSummary | null;
+  /** Clips whose GPS couldn't be read. Saved routes were kept as they were. */
+  unreadableClips: string[];
 }
 
 export function assessTripMerge(

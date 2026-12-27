@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import type { CameraKind, GpsBatchItem, GpsPoint } from "../types/model";
 
 /**
@@ -20,16 +20,32 @@ export function extractGps(
   return invoke<GpsPoint[]>("extract_gps", { path, cameraKind });
 }
 
-export function extractGpsBatch(
+export interface GpsProgress {
+  /** Clips read so far, which can be ahead of the clips handed over. */
+  done: number;
+  total: number;
+  items: GpsBatchItem[];
+}
+
+/**
+ * Read the clips' GPS, starting with `requests[first]`, and hand over each
+ * clip as it is ready. Resolves when every clip was handed over, or when
+ * another call stopped this one.
+ */
+export function readTripGps(
   requests: GpsRequest[],
-): Promise<GpsBatchItem[]> {
-  return invoke<GpsBatchItem[]>("extract_gps_batch", { requests });
+  first: number,
+  onProgress: (progress: GpsProgress) => void,
+): Promise<void> {
+  const channel = new Channel<GpsProgress>();
+  channel.onmessage = onProgress;
+  return invoke<void>("read_trip_gps", { requests, first, onProgress: channel });
 }
 
 /**
  * Fetch trip-stitched GPS archived in the DB (migration 0012). Returns
  * an empty array when no row exists — caller falls back to
- * `extractGpsBatch` over the segment files. Populated as a side effect
+ * `readTripGps` over the segment files. Populated as a side effect
  * of timelapse encoding so the map and speed graph keep working after
  * "Delete originals".
  */

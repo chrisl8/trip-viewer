@@ -1,10 +1,12 @@
 //! GPS extraction — dispatches to a brand-specific decoder based on
 //! `CameraKind` since each dashcam stores GPS in its own proprietary layout.
 
+pub(crate) mod cache;
 pub mod mai70;
 pub(crate) mod mai70_log;
 pub mod miltona;
 mod mp4_samples;
+pub mod progressive;
 pub mod shenshu;
 pub mod thinkware;
 pub mod viofo;
@@ -12,7 +14,7 @@ mod viofo_timing;
 
 use crate::archive::{require_db, ArchiveSlot};
 use crate::error::AppError;
-use crate::model::{GpsBatchItem, GpsPoint};
+use crate::model::GpsPoint;
 use crate::scan::naming::CameraKind;
 use rayon::prelude::*;
 use serde::Deserialize;
@@ -48,67 +50,102 @@ pub async fn extract_gps(path: String, camera_kind: CameraKind) -> Result<Vec<Gp
     extract_for_kind(Path::new(&path), camera_kind)
 }
 
-#[tauri::command]
-pub async fn extract_gps_batch(requests: Vec<GpsRequest>) -> Result<Vec<GpsBatchItem>, AppError> {
-    extract_batch_with_other(&requests, extract_for_kind, false)
-}
-
+#[derive(Clone)]
 enum Decoded {
     Other(Vec<GpsPoint>),
+    /// Points with their UTC, which the check between clips needs.
     Viofo(Vec<viofo::TimedGpsPoint>),
 }
 
-/// Keep input/descriptor order and validate adjacent VIOFO boundaries before
-/// discarding UTC evidence. Used by live extraction and archived GPS stitching.
-pub(crate) fn extract_batch(requests: &[GpsRequest]) -> Result<Vec<GpsBatchItem>, AppError> {
-    extract_batch_with_other(requests, extract_complete_for_kind, true)
-}
-
-// These decoders deliberately tolerate some partial reads for live callers.
-// A batch can be archived, so it must distinguish those from complete results.
-fn extract_complete_for_kind(path: &Path, kind: CameraKind) -> Result<Vec<GpsPoint>, AppError> {
-    match kind {
-        CameraKind::WolfBox => shenshu::extract_complete(path),
-        CameraKind::Mai70 => mai70::extract_complete(path),
-        CameraKind::Thinkware => thinkware::extract_complete(path),
-        _ => extract_for_kind(path, kind),
+impl Decoded {
+    fn into_points(self) -> Vec<GpsPoint> {
+        match self {
+            Decoded::Other(points) => points,
+            Decoded::Viofo(points) => points.into_iter().map(|p| p.point).collect(),
+        }
     }
 }
 
-fn extract_batch_with_other<F>(
-    requests: &[GpsRequest],
-    decode_other: F,
-    strict: bool,
-) -> Result<Vec<GpsBatchItem>, AppError>
-where
-    F: Fn(&Path, CameraKind) -> Result<Vec<GpsPoint>, AppError> + Sync,
-{
-    let mut decoded: Vec<Decoded> = requests
-        .par_iter()
-        .map(|req| {
-            let result = if req.camera_kind == CameraKind::Viofo {
-                viofo::extract_video_timed(Path::new(&req.path)).map(Decoded::Viofo)
-            } else {
-                decode_other(Path::new(&req.path), req.camera_kind).map(Decoded::Other)
-            };
-            match result {
-                Ok(points) => Ok(points),
-                Err(error) if strict => Err(AppError::Internal(format!(
-                    "GPS read failed for {}: {error}", req.path
-                ))),
-                Err(error) => {
-                    eprintln!("[gps] read failed for {}: {error}", req.path);
-                    Ok(if req.camera_kind == CameraKind::Viofo {
-                        Decoded::Viofo(Vec::new())
-                    } else {
-                        Decoded::Other(Vec::new())
-                    })
+/// Read one clip completely, or fail. Goes through the cache.
+fn decode_complete(request: &GpsRequest) -> Result<Decoded, AppError> {
+    let (path, kind) = (Path::new(&request.path), request.camera_kind);
+    let key = cache::key(path, kind);
+    let decoded = match key.as_ref().and_then(cache::get) {
+        Some(decoded) => decoded,
+        None => {
+            let decoded = match kind {
+                CameraKind::Viofo => Decoded::Viofo(viofo::extract_video_timed(path)?),
+                CameraKind::WolfBox => Decoded::Other(shenshu::extract_complete(path)?),
+                CameraKind::Mai70 => Decoded::Other(mai70::extract_complete(path)?),
+                CameraKind::Thinkware => Decoded::Other(thinkware::extract_complete(path)?),
+                CameraKind::Miltona | CameraKind::Generic => {
+                    Decoded::Other(extract_tolerant(path, kind)?)
                 }
+            };
+            if let Some(key) = &key {
+                cache::put(key, &decoded);
+            }
+            decoded
+        }
+    };
+    with_camera_log(path, kind, decoded)
+}
+
+/// For playback: a damaged clip yields the points before the damage.
+fn decode_live(request: &GpsRequest) -> Result<Decoded, AppError> {
+    let (path, kind) = (Path::new(&request.path), request.camera_kind);
+    decode_complete(request).or_else(|_| {
+        with_camera_log(path, kind, Decoded::Other(extract_tolerant(path, kind)?))
+    })
+}
+
+/// Some 70mai cameras keep GPS in a log beside the clips. That isn't cached,
+/// because the log can arrive after the clip.
+fn with_camera_log(path: &Path, kind: CameraKind, decoded: Decoded) -> Result<Decoded, AppError> {
+    match decoded {
+        Decoded::Other(points) if kind == CameraKind::Mai70 && points.is_empty() => {
+            Ok(Decoded::Other(mai70_log::points_for_clip(path)?))
+        }
+        decoded => Ok(decoded),
+    }
+}
+
+/// Read every clip completely, in order. Each clip that can't be read is an
+/// error of its own, so callers never mistake it for a clip without GPS.
+pub(crate) fn extract_clips(requests: &[GpsRequest]) -> Vec<Result<Vec<GpsPoint>, AppError>> {
+    extract_clips_with(requests, decode_complete)
+}
+
+fn extract_clips_with(
+    requests: &[GpsRequest],
+    decode: impl Fn(&GpsRequest) -> Result<Decoded, AppError> + Sync,
+) -> Vec<Result<Vec<GpsPoint>, AppError>> {
+    let (mut clips, errors): (Vec<Decoded>, Vec<Option<AppError>>) = requests
+        .par_iter()
+        .map(|request| match decode(request) {
+            Ok(clip) => (clip, None),
+            Err(e) => {
+                let e = format!("GPS read failed for {}: {e}", request.path);
+                (Decoded::Other(vec![]), Some(AppError::Internal(e)))
             }
         })
-        .collect::<Result<_, _>>()?;
-    for index in 0..decoded.len().saturating_sub(1) {
-        let (left, right) = decoded.split_at_mut(index + 1);
+        .unzip();
+    validate_boundaries(requests, &mut clips);
+    clips
+        .into_iter()
+        .zip(errors)
+        .map(|(clip, error)| match error {
+            Some(e) => Err(e),
+            None => Ok(clip.into_points()),
+        })
+        .collect()
+}
+
+/// Validate adjacent VIOFO boundaries before discarding UTC evidence. Clips
+/// must be in recording order.
+fn validate_boundaries(requests: &[GpsRequest], clips: &mut [Decoded]) {
+    for index in 0..clips.len().saturating_sub(1) {
+        let (left, right) = clips.split_at_mut(index + 1);
         if let (Decoded::Viofo(left), Decoded::Viofo(right)) = (&mut left[index], &mut right[0]) {
             viofo::validate_boundary(
                 &requests[index].path,
@@ -118,17 +155,6 @@ where
             );
         }
     }
-    Ok(requests
-        .iter()
-        .zip(decoded)
-        .map(|(req, decoded)| GpsBatchItem {
-            file_path: req.path.clone(),
-            points: match decoded {
-                Decoded::Other(points) => points,
-                Decoded::Viofo(points) => points.into_iter().map(|p| p.point).collect(),
-            },
-        })
-        .collect())
 }
 
 /// Load archived trip-stitched GPS from the DB. Returns an empty vec
@@ -156,7 +182,16 @@ pub async fn dump_miltona_gps_debug(path: String) -> Result<String, AppError> {
     Ok(out.to_string_lossy().into_owned())
 }
 
+/// One clip's points. A damaged clip yields those before the damage.
 pub fn extract_for_kind(path: &Path, kind: CameraKind) -> Result<Vec<GpsPoint>, AppError> {
+    let request = GpsRequest {
+        path: path.to_string_lossy().into_owned(),
+        camera_kind: kind,
+    };
+    decode_live(&request).map(Decoded::into_points)
+}
+
+fn extract_tolerant(path: &Path, kind: CameraKind) -> Result<Vec<GpsPoint>, AppError> {
     match kind {
         CameraKind::WolfBox => shenshu::extract(path),
         CameraKind::Miltona => miltona::extract(path),
@@ -171,108 +206,48 @@ pub fn extract_for_kind(path: &Path, kind: CameraKind) -> Result<Vec<GpsPoint>, 
 }
 
 #[cfg(test)]
-mod batch_dispatch_tests {
+mod tests {
     use super::*;
 
-    #[test]
-    fn non_viofo_points_and_request_order_pass_through_unchanged() {
-        let requests = [
-            GpsRequest {
-                path: "rear.mp4".into(),
-                camera_kind: CameraKind::Mai70,
-            },
-            GpsRequest {
-                path: "front.mp4".into(),
-                camera_kind: CameraKind::WolfBox,
-            },
-            GpsRequest {
-                path: "generic.mp4".into(),
-                camera_kind: CameraKind::Generic,
-            },
-        ];
-        let points = |kind| {
-            vec![GpsPoint {
-                t_offset_s: 1.25,
-                lat: if kind == CameraKind::Mai70 { 1.0 } else { 2.0 },
-                lon: 3.0,
-                speed_mps: 4.0,
-                heading_deg: 5.0,
-                altitude_m: 6.0,
-                fix_ok: true,
-            }]
-        };
-        let batch = extract_batch_with_other(&requests, |_, kind| Ok(points(kind)), true).unwrap();
-        for (request, result) in requests.iter().zip(&batch) {
-            assert_eq!(result.file_path, request.path);
-            assert_eq!(
-                serde_json::to_value(&result.points).unwrap(),
-                serde_json::to_value(points(request.camera_kind)).unwrap()
-            );
+    fn request(path: &str, camera_kind: CameraKind) -> GpsRequest {
+        GpsRequest { path: path.into(), camera_kind }
+    }
+
+    fn point(lat: f64) -> GpsPoint {
+        GpsPoint {
+            t_offset_s: 1.25,
+            lat,
+            lon: 3.0,
+            speed_mps: 4.0,
+            heading_deg: 5.0,
+            altitude_m: 6.0,
+            fix_ok: true,
         }
     }
 
     #[test]
-    fn batch_read_failure_is_not_an_empty_success() {
-        let requests = [GpsRequest {
-            path: "unreadable.mp4".into(),
-            camera_kind: CameraKind::WolfBox,
-        }];
-        let result = extract_batch_with_other(
-            &requests,
-            |_, _| Err(AppError::Internal("read failed".into())),
-            true,
-        );
-        assert!(result.is_err());
-        assert!(extract_batch(&[GpsRequest {
-            path: "missing-viofo-file.mp4".into(),
-            camera_kind: CameraKind::Viofo,
-        }])
-        .is_err());
+    fn clips_keep_their_order_and_a_failed_one_is_an_error_of_its_own() {
+        let requests = [
+            request("1", CameraKind::Mai70),
+            request("bad", CameraKind::WolfBox),
+            request("empty", CameraKind::Thinkware),
+            request("2", CameraKind::Generic),
+        ];
+        let clips = extract_clips_with(&requests, |r| match r.path.as_str() {
+            "bad" => Err(AppError::Internal("read failed".into())),
+            "empty" => Ok(Decoded::Other(vec![])),
+            lat => Ok(Decoded::Other(vec![point(lat.parse().unwrap())])),
+        });
+        assert_eq!(clips[0].as_ref().unwrap(), &[point(1.0)]);
+        assert!(clips[1].as_ref().unwrap_err().to_string().contains("bad"));
+        assert!(clips[2].as_ref().unwrap().is_empty());
+        assert_eq!(clips[3].as_ref().unwrap(), &[point(2.0)]);
     }
 
     #[test]
-    fn empty_success_remains_distinct_from_read_failure() {
-        let requests = [GpsRequest {
-            path: "no-gps.mp4".into(),
-            camera_kind: CameraKind::Thinkware,
-        }];
-        let batch = extract_batch_with_other(&requests, |_, _| Ok(Vec::new()), true).unwrap();
-        assert_eq!(batch.len(), 1);
-        assert!(batch[0].points.is_empty());
+    fn a_missing_file_is_an_error_for_every_camera() {
+        for kind in [CameraKind::Viofo, CameraKind::WolfBox, CameraKind::Mai70] {
+            assert!(extract_clips(&[request("missing.mp4", kind)])[0].is_err());
+        }
     }
-    #[test]
-    fn live_batch_keeps_healthy_clips_when_another_read_fails() {
-        let requests: Vec<_> = ["first.mp4", "unreadable.mp4", "last.mp4"]
-            .into_iter()
-            .map(|path| GpsRequest {
-                path: path.into(),
-                camera_kind: CameraKind::WolfBox,
-            })
-            .collect();
-        let batch = extract_batch_with_other(
-            &requests,
-            |path, _| {
-                if path == Path::new("unreadable.mp4") {
-                    return Err(AppError::Internal("read failed".into()));
-                }
-                Ok(vec![GpsPoint {
-                    t_offset_s: 1.0,
-                    lat: 1.0,
-                    lon: 2.0,
-                    speed_mps: 0.0,
-                    heading_deg: 0.0,
-                    altitude_m: 0.0,
-                    fix_ok: true,
-                }])
-            },
-            false,
-        )
-        .unwrap();
-        assert_eq!(batch.len(), 3);
-        assert_eq!(batch[0].points.len(), 1);
-        assert!(batch[1].points.is_empty());
-        assert_eq!(batch[2].points.len(), 1);
-        assert_eq!(batch[2].file_path, "last.mp4");
-    }
-
 }

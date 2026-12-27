@@ -86,14 +86,22 @@ interface Props {
   activeSegment: Segment | null;
 }
 
+type GpsProgress = { done: number; total: number } | null;
+
+function progressText({ done, total }: NonNullable<GpsProgress>) {
+  return `Reading GPS: ${done} of ${total} clips`;
+}
+
 function GpsMissingRibbon({
   gpsPoints,
   interpolationTime,
   activeSegment,
+  progress,
 }: {
   gpsPoints: GpsPoint[];
   interpolationTime: number;
   activeSegment: Segment | null;
+  progress: GpsProgress;
 }) {
   const interp = useMemo(
     () =>
@@ -101,6 +109,13 @@ function GpsMissingRibbon({
     [gpsPoints, interpolationTime, activeSegment],
   );
 
+  if (progress) {
+    return (
+      <div className="pointer-events-none absolute left-0 right-0 top-0 z-[1000] bg-neutral-900/80 px-3 py-1 text-center text-xs text-neutral-200">
+        {progressText(progress)}
+      </div>
+    );
+  }
   if (!activeSegment) return null;
 
   const noGps = gpsPoints.length === 0;
@@ -118,6 +133,7 @@ function GpsMissingRibbon({
 export function MapPanel({ activeSegment }: Props) {
   const gpsByFile = useStore((s) => s.gpsByFile);
   const tripGpsByTrip = useStore((s) => s.tripGpsByTrip);
+  const gpsProgress = useStore((s) => s.gpsProgress);
   const loadedTripId = useStore((s) => s.loadedTripId);
   const trips = useStore((s) => s.trips);
   const currentTime = useStore((s) => s.currentTime);
@@ -223,13 +239,14 @@ export function MapPanel({ activeSegment }: Props) {
             tripGpsPoints={tripGpsPoints}
             interpolationTime={consumerInterpTime}
             activeSegment={activeSegment}
+            reading={gpsProgress !== null}
           />
         )}
       </MapContainer>
 
       {!hasTripGps && (
         <div className="pointer-events-none absolute inset-0 z-[1000] flex items-center justify-center bg-neutral-900/70 text-xs text-neutral-400">
-          Loading GPS…
+          {gpsProgress ? progressText(gpsProgress) : "No GPS data"}
         </div>
       )}
 
@@ -237,6 +254,7 @@ export function MapPanel({ activeSegment }: Props) {
         gpsPoints={consumerGpsPoints}
         interpolationTime={consumerInterpTime}
         activeSegment={activeSegment}
+        progress={hasTripGps ? gpsProgress : null}
       />
 
       {activeSegment && <MiltonaDebugButton segment={activeSegment} />}

@@ -73,7 +73,14 @@ pub async fn scan_folder(
             scan_started_ms,
             &archive_root,
         ) {
-            Ok(merged) => result.trips = merged,
+            Ok(merged) => {
+                result.trips = merged;
+                let clips = result.trips.iter().flat_map(|t| &t.segments);
+                crate::gps::cache::prune(
+                    &archive_root,
+                    clips.filter_map(|s| Some(s.channels.first()?.file_path.as_str())),
+                );
+            }
             Err(e) => eprintln!("[db] persist_and_gc failed: {e}"),
         }
         // Hydrate tombstones (segments whose originals were deleted but

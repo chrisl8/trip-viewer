@@ -846,7 +846,7 @@ pub(crate) fn trip_segment_info_from_conn(
 /// far past `cursor`, so the *next* segment's points appear to jump
 /// backwards in concat time. That non-monotonic timeline is what desyncs
 /// the map marker (which advances smoothly) from the video (parked).
-fn append_segment_points(
+pub(crate) fn append_segment_points(
     out: &mut Vec<GpsPoint>,
     cursor: f64,
     duration_s: f64,
@@ -878,9 +878,8 @@ pub(crate) fn stitch_trip_gps(segments: &[SegmentInfo]) -> Result<Vec<GpsPoint>,
             camera_kind: seg.camera_kind,
         })
         .collect();
-    for (seg, result) in segments.iter().zip(gps::extract_batch(&requests)?) {
-        let points = result.points;
-        append_segment_points(&mut out, cursor, seg.duration_s, points);
+    for (seg, points) in segments.iter().zip(gps::extract_clips(&requests)) {
+        append_segment_points(&mut out, cursor, seg.duration_s, points?);
         cursor += seg.duration_s;
     }
     Ok(out)

@@ -9,6 +9,7 @@ import type {
 import { pruneOrphanTimelapseFiles } from "../../ipc/timelapse";
 import { formatBytes } from "../../utils/format";
 import { formatTripStart } from "../../utils/format";
+import { openTrip } from "../../utils/openTrip";
 import { parseCurveJson } from "../../utils/speedCurve";
 import { fallbackCurveForTier } from "../../utils/tripTime";
 import { TripActionsMenu } from "../trip/TripActionsMenu";
@@ -125,7 +126,6 @@ export function TimelapseView() {
   const refreshJobs = useStore((s) => s.refreshTimelapseJobs);
   const startRun = useStore((s) => s.startTimelapseRun);
   const cancelRun = useStore((s) => s.cancelTimelapseRun);
-  const selectTrip = useStore((s) => s.selectTrip);
   const setSourceMode = useStore((s) => s.setSourceMode);
 
   const [showConfig, setShowConfig] = useState(false);
@@ -781,7 +781,7 @@ export function TimelapseView() {
                                         job.speedCurveJson ?? null,
                                       ) ?? fallbackCurveForTier(t, tier);
                                     if (!curve) return;
-                                    selectTrip(t.id);
+                                    void openTrip(t.id);
                                     setSourceMode(tier, curve);
                                     setMainView("player");
                                   }}

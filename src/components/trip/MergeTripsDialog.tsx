@@ -398,6 +398,22 @@ function MergeResultView({
             the Timelapse Library to clear them.
           </p>
         )}
+        {result.unreadableClips.length > 0 && (
+          <div className="mt-2 rounded-md bg-amber-950 px-2 py-1 text-xs text-amber-200">
+            <p>
+              GPS couldn&apos;t be read from{" "}
+              {result.unreadableClips.length === 1 ? "this clip" : "these clips"}.
+              Routes that were already saved are kept.
+            </p>
+            <ul className="mt-1 max-h-24 overflow-y-auto">
+              {result.unreadableClips.map((name) => (
+                <li key={name} className="break-all">
+                  {name}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {rebuildCount > 0 && (
           <p className="mt-2 text-xs text-neutral-500">
             Click Rebuild on the merged trip in the Timelapse Library to

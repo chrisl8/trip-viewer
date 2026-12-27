@@ -17,6 +17,8 @@ interface Props {
    *  the trip-stitched `gpsPoints`) in tiered mode. */
   interpolationTime: number;
   activeSegment: Segment | null;
+  /** More of the trip's GPS is still arriving. */
+  reading: boolean;
 }
 
 export function VehicleMarker({
@@ -24,13 +26,16 @@ export function VehicleMarker({
   tripGpsPoints,
   interpolationTime,
   activeSegment,
+  reading,
 }: Props) {
   const map = useMap();
   const loadedTripId = useStore((s) => s.loadedTripId);
   const isPlaying = useStore((s) => s.isPlaying);
+  const firstFitTripRef = useRef<string | null>(null);
   const fittedTripRef = useRef<string | null>(null);
   const zoomedInTripRef = useRef<string | null>(null);
   const userInteractingRef = useRef(false);
+  const userMovedMapRef = useRef(false);
 
   const interp = useMemo(
     () =>
@@ -41,9 +46,24 @@ export function VehicleMarker({
   // Reset one-shots when the trip changes so the new trip gets its
   // own fit-bounds + first-play zoom-in.
   useEffect(() => {
+    firstFitTripRef.current = null;
     fittedTripRef.current = null;
     zoomedInTripRef.current = null;
+    userMovedMapRef.current = false;
   }, [loadedTripId]);
+
+  useEffect(() => {
+    const container = map.getContainer();
+    const onMove = () => {
+      userMovedMapRef.current = true;
+    };
+    container.addEventListener("pointerdown", onMove);
+    container.addEventListener("wheel", onMove, { passive: true });
+    return () => {
+      container.removeEventListener("pointerdown", onMove);
+      container.removeEventListener("wheel", onMove);
+    };
+  }, [map]);
 
   // Track whether the user is currently dragging or zooming the map.
   // Pan-follow defers to active gestures — yanking the view mid-drag
@@ -67,14 +87,22 @@ export function VehicleMarker({
     };
   }, [map]);
 
-  // Fit-bounds once per trip, as soon as trip-level GPS is available.
+  // Fit-bounds as soon as any of the trip's GPS is available, and again when
+  // all of it is, unless playback or the user has taken over the view.
   // maxZoom caps the initial view so very short trips don't end up
   // zoomed in tighter than the eventual vehicle-level zoom.
   useEffect(() => {
     if (!loadedTripId || fittedTripRef.current === loadedTripId) return;
     if (tripGpsPoints.length === 0) return;
+    const takenOver =
+      userMovedMapRef.current || zoomedInTripRef.current === loadedTripId;
+    if (firstFitTripRef.current === loadedTripId && (reading || takenOver)) {
+      if (!reading) fittedTripRef.current = loadedTripId;
+      return;
+    }
 
-    fittedTripRef.current = loadedTripId;
+    firstFitTripRef.current = loadedTripId;
+    if (!reading) fittedTripRef.current = loadedTripId;
     // Force a fresh size read before fitBounds. Leaflet's cached
     // _size can be stale on the first fit after mount, which makes
     // fitBounds compute the wrong center+zoom for the actual viewport.
@@ -88,7 +116,7 @@ export function VehicleMarker({
       ],
       { padding: [30, 30], maxZoom: 15 },
     );
-  }, [loadedTripId, tripGpsPoints, map]);
+  }, [loadedTripId, tripGpsPoints, map, reading]);
 
   // First-play zoom-in: snap to the vehicle once per trip when
   // playback first starts and we have a usable interpolated point.

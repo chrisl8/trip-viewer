@@ -271,7 +271,7 @@ pub fn run() {
             scan::scan_folder,
             metadata::probe_file,
             gps::extract_gps,
-            gps::extract_gps_batch,
+            gps::progressive::read_trip_gps,
             gps::load_trip_gps,
             import::discover_sources,
             import::start_import,
