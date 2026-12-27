@@ -258,7 +258,8 @@ pub fn load_tombstones_for_trips(
 }
 
 /// Load every trip from the DB that has at least one timelapse_jobs row
-/// but currently has no segments. These are the archive-only trips —
+/// but currently has no live segments. Tombstones only describe deleted
+/// originals and do not hide an archive-only trip. These are trips where
 /// the source MP4s have been deleted but the trip's pre-rendered
 /// timelapse(s) remain. Returned with `archive_only = true` and an empty
 /// `segments` vec so the frontend can interleave them with the scanned
@@ -268,7 +269,7 @@ pub fn list_archive_only_trips(conn: &Connection) -> Result<Vec<Trip>, AppError>
         "SELECT t.id, t.start_time_ms, t.end_time_ms, t.camera_kind, t.gps_supported
          FROM trips t
          WHERE EXISTS (SELECT 1 FROM timelapse_jobs j WHERE j.trip_id = t.id)
-           AND NOT EXISTS (SELECT 1 FROM segments s WHERE s.trip_id = t.id)
+           AND NOT EXISTS (SELECT 1 FROM segments s WHERE s.trip_id = t.id AND s.is_tombstone = 0)
          ORDER BY t.start_time_ms",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -1435,6 +1436,61 @@ mod tests {
             1
         );
         assert!(crate::db::trip_gps::load(&conn, &id).unwrap().is_some());
+    }
+
+    #[test]
+    fn externally_deleted_originals_leave_timelapses_visible_as_archive_only() {
+        let root = tempfile::tempdir().unwrap();
+        let original = root.path().join("front.mp4");
+        std::fs::write(&original, b"fixture").unwrap();
+        let db = crate::db::open_in_memory_with_root(root.path()).unwrap();
+        let trip = sample_trip(vec![sample_segment(original.to_str().unwrap(), 0)]);
+        let id = trip.id.to_string();
+        let mut conn = db.lock().unwrap();
+        persist_and_gc(&mut conn, std::slice::from_ref(&trip), 1000, root.path()).unwrap();
+        conn.execute(
+            "INSERT INTO timelapse_jobs
+            (trip_id, tier, channel, status, output_path, created_at_ms)
+            VALUES (?1, '8x', 'F', 'done', 'Timelapses/saved.mp4', 0)",
+            params![id],
+        )
+        .unwrap();
+        crate::db::trip_gps::upsert(&conn, &id, &[], crate::gps::GPS_PARSER_VERSION).unwrap();
+        assert!(list_archive_only_trips(&conn).unwrap().is_empty());
+
+        std::fs::remove_file(&original).unwrap();
+        persist_and_gc(&mut conn, &[], 2000, root.path()).unwrap();
+        let archived = list_archive_only_trips(&conn).unwrap();
+        assert_eq!(archived.len(), 1);
+        assert_eq!(archived[0].id.to_string(), id);
+        assert!(archived[0].archive_only);
+        assert!(archived[0].segments.is_empty());
+        assert_eq!(
+            conn.query_row(
+                "SELECT count(*) FROM segments WHERE trip_id = ?1
+            AND is_tombstone = 1",
+                params![id],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT output_path FROM timelapse_jobs WHERE trip_id = ?1",
+                params![id],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "Timelapses/saved.mp4"
+        );
+        assert!(crate::db::trip_gps::load(&conn, &id).unwrap().is_some());
+        persist_and_gc(&mut conn, &[], 3000, root.path()).unwrap();
+        assert_eq!(list_archive_only_trips(&conn).unwrap().len(), 1);
+
+        std::fs::write(original, b"fixture").unwrap();
+        persist_and_gc(&mut conn, &[trip], 4000, root.path()).unwrap();
+        assert!(list_archive_only_trips(&conn).unwrap().is_empty());
     }
 
 }

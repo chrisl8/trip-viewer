@@ -329,8 +329,8 @@ fn chronologically_sequential(
     Ok(true)
 }
 
-/// Trips among `trip_ids` with no rows in `segments` — originals
-/// already deleted, so any timelapse render they still have is the
+/// Trips among `trip_ids` with no live segments. Tombstones retain metadata
+/// for deleted originals; any timelapse render they still have is the
 /// only remaining copy of that content. Rebuild is impossible for
 /// these; see `compute_archive_only_risk`.
 fn load_archive_only_ids(
@@ -346,7 +346,7 @@ fn load_archive_only_ids(
     let sql = format!(
         "SELECT t.id FROM trips t
          WHERE t.id IN ({placeholders})
-           AND NOT EXISTS (SELECT 1 FROM segments s WHERE s.trip_id = t.id)"
+           AND NOT EXISTS (SELECT 1 FROM segments s WHERE s.trip_id = t.id AND s.is_tombstone = 0)"
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(rusqlite::params_from_iter(trip_ids.iter()), |r| {
@@ -1773,4 +1773,36 @@ mod tests {
         )
         .unwrap());
     }
+    #[test]
+    fn tombstone_only_trip_keeps_archive_only_merge_protection() {
+        let db = open_in_memory().unwrap();
+        let primary = parse("11111111-1111-1111-1111-111111111111");
+        let archived = parse("22222222-2222-2222-2222-222222222222");
+        seed_trip_with_timelapses(&db, &primary.to_string(), "live-segment");
+        seed_trip_with_timelapses(&db, &archived.to_string(), "missing-segment");
+        {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "UPDATE segments SET is_tombstone = 1 WHERE trip_id = ?1",
+                params![archived.to_string()],
+            )
+            .unwrap();
+            let only =
+                load_archive_only_ids(&conn, &[primary.to_string(), archived.to_string()]).unwrap();
+            assert!(only.contains(&archived.to_string()));
+            assert!(!only.contains(&primary.to_string()));
+        }
+        let assessment = assess_timelapse_merge(&db, primary, &[archived]).unwrap();
+        assert!(!assessment.archive_only_at_risk.is_empty());
+        assert!(merge_trips(
+            &db,
+            primary,
+            &[archived],
+            TimelapseMergeStrategy::DiscardAll,
+            None
+        )
+        .is_err());
+        assert_eq!(count_jobs(&db, &archived.to_string()), 9);
+    }
+
 }
