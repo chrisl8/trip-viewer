@@ -329,8 +329,8 @@ fn chronologically_sequential(
     Ok(true)
 }
 
-/// Trips among `trip_ids` with no rows in `segments` — originals
-/// already deleted, so any timelapse render they still have is the
+/// Trips among `trip_ids` with no live segments. Tombstones retain metadata
+/// for deleted originals; any timelapse render they still have is the
 /// only remaining copy of that content. Rebuild is impossible for
 /// these; see `compute_archive_only_risk`.
 fn load_archive_only_ids(
@@ -346,7 +346,7 @@ fn load_archive_only_ids(
     let sql = format!(
         "SELECT t.id FROM trips t
          WHERE t.id IN ({placeholders})
-           AND NOT EXISTS (SELECT 1 FROM segments s WHERE s.trip_id = t.id)"
+           AND NOT EXISTS (SELECT 1 FROM segments s WHERE s.trip_id = t.id AND s.is_tombstone = 0)"
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(rusqlite::params_from_iter(trip_ids.iter()), |r| {
@@ -436,6 +436,54 @@ fn load_camera_kinds(
 
 // ── Merge ──────────────────────────────────────────────────────────
 
+// A merge may delete absorbed GPS rows. Read every original successfully
+// before replacing any saved track, or refuse before file/DB side effects.
+fn gps_merge_sources(
+    conn: &Connection,
+    root: &std::path::Path,
+    ids: &[String],
+) -> Result<Option<Vec<crate::timelapse::worker::SegmentInfo>>, AppError> {
+    let mut saved = false;
+    for id in ids {
+        saved |= conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM trip_gps WHERE trip_id = ?1 AND point_count > 0)",
+            params![id],
+            |r| r.get::<_, bool>(0),
+        )?;
+    }
+    if !saved {
+        return Ok(None);
+    }
+    let mut sources = Vec::new();
+    for id in ids {
+        let tombstones: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM segments WHERE trip_id = ?1 AND is_tombstone = 1)",
+            params![id],
+            |r| r.get(0),
+        )?;
+        let segments = crate::timelapse::worker::trip_segment_info_from_conn(conn, root, id)?;
+        if tombstones
+            || segments.is_empty()
+            || segments
+                .iter()
+                .any(|s| !std::path::Path::new(&s.master_path).is_file())
+        {
+            let clip = segments
+                .iter()
+                .find(|segment| !std::path::Path::new(&segment.master_path).is_file())
+                .map(|segment| segment.master_path.clone())
+                .unwrap_or_else(|| format!("missing originals in trip {id}"));
+            return Err(AppError::Internal(format!(
+                "merge blocked: saved GPS cannot be safely rebuilt because {clip} is unavailable. \
+                 Restore or re-import the missing clip, rescan, and retry. Previous trips and GPS were retained."
+            )));
+        }
+        sources.extend(segments);
+    }
+    sources.sort_by(|a, b| a.start_time_ms.cmp(&b.start_time_ms).then(a.id.cmp(&b.id)));
+    Ok(Some(sources))
+}
+
 pub fn merge_trips(
     db: &DbHandle,
     primary: Uuid,
@@ -480,6 +528,19 @@ pub fn merge_trips(
             .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
         load_job_rows(&conn, &all_ids, &archive_root)?
     };
+
+    let gps_inputs = {
+        let conn = db.lock()
+            .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
+        gps_merge_sources(&conn, &archive_root, &all_ids)?
+    };
+    let merged_gps = gps_inputs.as_ref()
+        .map(|sources| crate::timelapse::worker::stitch_trip_gps(sources))
+        .transpose()
+        .map_err(|error| AppError::Internal(format!(
+            "merge blocked to preserve saved GPS: {error}. \
+             Restore or replace the named clip, rescan, and retry. Previous trips and GPS were retained."
+        )))?;
 
     // Hard guard: an archive-only trip (originals already deleted) has
     // no source to rebuild from, so its timelapse render is the only
@@ -544,7 +605,10 @@ pub fn merge_trips(
         let mut conn = db
             .lock()
             .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if gps_merge_sources(&tx, &archive_root, &all_ids)? != gps_inputs {
+            return Err(AppError::Internal("Trip changed during merge GPS extraction; retry required".into()));
+        }
 
         let now_ms = chrono::Utc::now().timestamp_millis();
         let removed_during_timelapse =
@@ -553,12 +617,15 @@ pub fn merge_trips(
 
         rewrite_trip_id_columns(&tx, &primary_str, &absorbed_strs)?;
         rebuild_primary_trip_row(&tx, &primary_str)?;
-        // The merged span now covers absorbed segments too — primary's
-        // existing trip_gps row (if any) is stale. Drop it so the next
-        // timelapse encode rebuilds with the union; the frontend falls
-        // back to per-file extraction in the meantime. Absorbed rows
-        // cascade-delete with their trips below.
-        crate::db::trip_gps::delete(&tx, &primary_str)?;
+        if let Some(points) = &merged_gps {
+            crate::db::trip_gps::upsert(
+                &tx, &primary_str, points, crate::gps::GPS_PARSER_VERSION,
+            )?;
+        } else {
+            // An empty saved result contains no positions to lose, but the
+            // changed input set must not keep it current.
+            tx.execute("UPDATE trip_gps SET parser_version = 0 WHERE trip_id = ?1", params![primary_str])?;
+        }
         delete_absorbed_trip_rows(&tx, &absorbed_strs)?;
 
         for absorbed_id in absorbed {
@@ -1585,4 +1652,157 @@ mod tests {
             "archive-only trip's timelapse rows must survive a failed merge"
         );
     }
+
+    fn saved_positions() -> Vec<crate::model::GpsPoint> {
+        vec![crate::model::GpsPoint {
+            t_offset_s: 0.0,
+            lat: 1.0,
+            lon: 2.0,
+            speed_mps: 0.0,
+            heading_deg: 0.0,
+            altitude_m: 0.0,
+            fix_ok: true,
+        }]
+    }
+
+    #[test]
+    fn merge_retains_saved_gps_and_outputs_when_sources_are_missing_or_unreadable() {
+        let root = tempfile::tempdir().unwrap();
+        let db = crate::db::open_in_memory_with_root(root.path()).unwrap();
+        let a = parse("11111111-1111-1111-1111-111111111111");
+        let b = parse("22222222-2222-2222-2222-222222222222");
+        seed_trip_with_timelapses(&db, &a.to_string(), "seg-a");
+        seed_trip_with_timelapses(&db, &b.to_string(), "seg-b");
+        crate::db::trip_gps::upsert(
+            &db.lock().unwrap(),
+            &a.to_string(),
+            &saved_positions(),
+            crate::gps::GPS_PARSER_VERSION,
+        )
+        .unwrap();
+        let check = || {
+            let error = merge_trips(&db, a, &[b], TimelapseMergeStrategy::DiscardAll, None)
+                .unwrap_err().to_string();
+            assert!(error.contains(".MP4"), "the error must identify the clip: {error}");
+            assert!(error.contains("retry"), "the error must explain recovery: {error}");
+            assert_eq!(count_jobs(&db, &a.to_string()), 9);
+            assert_eq!(count_jobs(&db, &b.to_string()), 9);
+            assert!(
+                crate::db::trip_gps::load(&db.lock().unwrap(), &a.to_string())
+                    .unwrap()
+                    .is_some()
+            );
+        };
+        check();
+        std::fs::create_dir(root.path().join("Videos")).unwrap();
+        for id in [a, b] {
+            std::fs::write(
+                root.path().join(format!("Videos/{id}.MP4")),
+                b"invalid-header",
+            )
+            .unwrap();
+        }
+        db.lock()
+            .unwrap()
+            .execute("UPDATE segments SET camera_kind = 'wolfBox'", [])
+            .unwrap();
+        check();
+    }
+
+    #[test]
+    fn merge_publishes_successfully_empty_gps_within_its_transaction() {
+        let root = tempfile::tempdir().unwrap();
+        let db = crate::db::open_in_memory_with_root(root.path()).unwrap();
+        let a = parse("11111111-1111-1111-1111-111111111111");
+        let b = parse("22222222-2222-2222-2222-222222222222");
+        seed_trip_with_timelapses(&db, &a.to_string(), "seg-a");
+        seed_trip_with_timelapses(&db, &b.to_string(), "seg-b");
+        std::fs::create_dir(root.path().join("Videos")).unwrap();
+        for id in [a, b] {
+            std::fs::write(root.path().join(format!("Videos/{id}.MP4")), b"fixture").unwrap();
+        }
+        {
+            let conn = db.lock().unwrap();
+            conn.execute("UPDATE segments SET camera_kind = 'generic'", [])
+                .unwrap();
+            crate::db::trip_gps::upsert(&conn, &a.to_string(), &saved_positions(), 0).unwrap();
+        }
+        merge_trips(&db, a, &[b], TimelapseMergeStrategy::DiscardAll, None).unwrap();
+        let conn = db.lock().unwrap();
+        assert!(crate::db::trip_gps::has_current(
+            &conn,
+            &a.to_string(),
+            crate::gps::GPS_PARSER_VERSION
+        )
+        .unwrap());
+        assert!(crate::db::trip_gps::load(&conn, &a.to_string())
+            .unwrap()
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))
+                .unwrap(),
+            13
+        );
+    }
+
+    #[test]
+    fn empty_archived_gps_does_not_block_merge_without_originals() {
+        let db = open_in_memory().unwrap();
+        let a = parse("11111111-1111-1111-1111-111111111111");
+        let b = parse("22222222-2222-2222-2222-222222222222");
+        seed_trip_with_timelapses(&db, &a.to_string(), "seg-a");
+        seed_trip_with_timelapses(&db, &b.to_string(), "seg-b");
+        db.lock().unwrap().execute("DELETE FROM timelapse_jobs", []).unwrap();
+        crate::db::trip_gps::upsert(
+            &db.lock().unwrap(),
+            &a.to_string(),
+            &[],
+            crate::gps::GPS_PARSER_VERSION,
+        )
+        .unwrap();
+        merge_trips(&db, a, &[b], TimelapseMergeStrategy::DiscardAll, None).unwrap();
+        let conn = db.lock().unwrap();
+        assert!(crate::db::trip_gps::load(&conn, &a.to_string())
+            .unwrap()
+            .is_some());
+        assert!(!crate::db::trip_gps::has_current(
+            &conn,
+            &a.to_string(),
+            crate::gps::GPS_PARSER_VERSION
+        )
+        .unwrap());
+    }
+    #[test]
+    fn tombstone_only_trip_keeps_archive_only_merge_protection() {
+        let db = open_in_memory().unwrap();
+        let primary = parse("11111111-1111-1111-1111-111111111111");
+        let archived = parse("22222222-2222-2222-2222-222222222222");
+        seed_trip_with_timelapses(&db, &primary.to_string(), "live-segment");
+        seed_trip_with_timelapses(&db, &archived.to_string(), "missing-segment");
+        {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "UPDATE segments SET is_tombstone = 1 WHERE trip_id = ?1",
+                params![archived.to_string()],
+            )
+            .unwrap();
+            let only =
+                load_archive_only_ids(&conn, &[primary.to_string(), archived.to_string()]).unwrap();
+            assert!(only.contains(&archived.to_string()));
+            assert!(!only.contains(&primary.to_string()));
+        }
+        let assessment = assess_timelapse_merge(&db, primary, &[archived]).unwrap();
+        assert!(!assessment.archive_only_at_risk.is_empty());
+        assert!(merge_trips(
+            &db,
+            primary,
+            &[archived],
+            TimelapseMergeStrategy::DiscardAll,
+            None
+        )
+        .is_err());
+        assert_eq!(count_jobs(&db, &archived.to_string()), 9);
+    }
+
 }

@@ -24,6 +24,15 @@ const OFF_ALT: usize = 0x58;
 const MIN_SAMPLE_LEN: usize = 0x78;
 
 pub fn extract(path: &Path) -> Result<Vec<GpsPoint>, AppError> {
+    extract_with_policy(path, false)
+}
+
+/// Archival callers must not mistake a partial read for a complete track.
+pub(crate) fn extract_complete(path: &Path) -> Result<Vec<GpsPoint>, AppError> {
+    extract_with_policy(path, true)
+}
+
+fn extract_with_policy(path: &Path, complete: bool) -> Result<Vec<GpsPoint>, AppError> {
     let file = File::open(path)?;
     let size = file.metadata()?.len();
     let reader = BufReader::new(file);
@@ -31,6 +40,9 @@ pub fn extract(path: &Path) -> Result<Vec<GpsPoint>, AppError> {
     let mut mp4 = match mp4::Mp4Reader::read_header(reader, size) {
         Ok(r) => r,
         Err(e) => {
+            if complete {
+                return Err(AppError::Parse(e.to_string()));
+            }
             eprintln!("gps: mp4 header failed for {}: {e}", path.display());
             return Ok(vec![]);
         }
@@ -47,6 +59,10 @@ pub fn extract(path: &Path) -> Result<Vec<GpsPoint>, AppError> {
     for sample_id in 1..=sample_count {
         let sample = match mp4.read_sample(meta_track_id, sample_id) {
             Ok(Some(s)) => s,
+            Err(e) if complete => return Err(AppError::Parse(e.to_string())),
+            Ok(None) if complete => {
+                return Err(AppError::Parse(format!("missing GPS sample {sample_id}")));
+            }
             _ => continue,
         };
 
@@ -133,4 +149,17 @@ fn bearing_deg(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     let y = dlon.sin() * lat2.cos();
     let x = lat1.cos() * lat2.sin() - lat1.sin() * lat2.cos() * dlon.cos();
     (y.atan2(x).to_degrees() + 360.0) % 360.0
+}
+
+#[cfg(test)]
+mod completeness_tests {
+    use super::*;
+
+    #[test]
+    fn invalid_header_is_not_a_complete_empty_gps_result() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), b"invalid-header").unwrap();
+        assert!(extract(file.path()).unwrap().is_empty());
+        assert!(extract_complete(file.path()).is_err());
+    }
 }

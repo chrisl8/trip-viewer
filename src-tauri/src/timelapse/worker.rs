@@ -734,33 +734,18 @@ fn build_trip_context(
     let front_sources: Vec<String> =
         segments.iter().map(|s| s.master_path.clone()).collect();
     let front_durations: Vec<f64> = segments.iter().map(|s| s.duration_s).collect();
-    let stitched = stitch_trip_gps(&segments);
-
-    // Persist trip-stitched GPS so map + speed graph survive a future
-    // "Delete originals". Idempotent — has_current() skips re-writes
-    // when an existing row is already at/above the current parser
-    // version. Persistence failures don't fail the encode; we just
-    // leave the row stale and pick it up on the next pass.
-    if !segments.is_empty() {
-        if let Ok(conn) = db.lock() {
-            let needs_write = !crate::db::trip_gps::has_current(
-                &conn,
-                trip_id,
-                crate::gps::GPS_PARSER_VERSION,
-            )
-            .unwrap_or(false);
-            if needs_write {
-                if let Err(e) = crate::db::trip_gps::upsert(
-                    &conn,
-                    trip_id,
-                    &stitched,
-                    crate::gps::GPS_PARSER_VERSION,
-                ) {
-                    eprintln!("[timelapse] trip_gps upsert failed for {trip_id}: {e}");
-                }
-            }
+    // Reuse a complete track. A failed read must not replace it or be saved
+    // as a successful empty extraction; GPS failure alone needn't stop encoding.
+    let stitched = match load_or_extract_trip_gps(db, trip_id) {
+        Ok(points) => points,
+        Err(e) => {
+            eprintln!("[timelapse] GPS extraction failed for {trip_id}: {e}");
+            let conn = db
+                .lock()
+                .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
+            crate::db::trip_gps::load(&conn, trip_id)?.unwrap_or_default()
         }
-    }
+    };
 
     let windows = events::detect_events(&stitched);
     Ok(TripEncodeContext {
@@ -773,8 +758,10 @@ fn build_trip_context(
 
 /// One segment's worth of info needed to build the concat list and
 /// stitch GPS across the trip.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SegmentInfo {
+    pub(crate) id: String,
+    pub(crate) start_time_ms: i64,
     pub(crate) master_path: String,
     pub(crate) duration_s: f64,
     pub(crate) camera_kind: CameraKind,
@@ -800,31 +787,45 @@ fn camera_kind_from_str(s: &str) -> CameraKind {
 /// so each row is rejoined to `db.archive_root()` here.
 /// `from_archive_relative` returns the stored value unchanged when it's
 /// already absolute, so pre-migration rows still resolve correctly.
-pub(crate) fn trip_segment_info(db: &DbHandle, trip_id: &str) -> Result<Vec<SegmentInfo>, AppError> {
-    let archive_root = db.archive_root().to_path_buf();
+pub(crate) fn trip_segment_info(
+    db: &DbHandle,
+    trip_id: &str,
+) -> Result<Vec<SegmentInfo>, AppError> {
     let conn = db
         .lock()
         .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
+    trip_segment_info_from_conn(&conn, db.archive_root(), trip_id)
+}
+
+pub(crate) fn trip_segment_info_from_conn(
+    conn: &rusqlite::Connection,
+    archive_root: &std::path::Path,
+    trip_id: &str,
+) -> Result<Vec<SegmentInfo>, AppError> {
     // Tombstones have no scannable file — exclude them so the concat
     // list and GPS stitcher only ever see real originals.
     let mut stmt = conn.prepare(
-        "SELECT master_path, duration_s, camera_kind
+        "SELECT master_path, duration_s, camera_kind, id, start_time_ms
          FROM segments
          WHERE trip_id = ?1 AND is_tombstone = 0
-         ORDER BY start_time_ms ASC",
+         ORDER BY start_time_ms ASC, id ASC",
     )?;
     let rows = stmt.query_map(params![trip_id], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, f64>(1)?,
             r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, i64>(4)?,
         ))
     })?;
     let mut out = Vec::new();
     for r in rows {
-        let (rel_path, duration, kind) = r?;
-        let abs_path = crate::paths::from_archive_relative(&rel_path, &archive_root);
+        let (rel_path, duration, kind, id, start_time_ms) = r?;
+        let abs_path = crate::paths::from_archive_relative(&rel_path, archive_root);
         out.push(SegmentInfo {
+            id,
+            start_time_ms,
             master_path: abs_path.to_string_lossy().into_owned(),
             duration_s: duration,
             camera_kind: camera_kind_from_str(&kind),
@@ -865,20 +866,95 @@ fn append_segment_points(
 /// Stitch GPS across all segments of a trip, remapping each point's
 /// `t_offset_s` to concat-timeline (cumulative duration of prior
 /// segments). Segments with no GPS contribute no points but still
-/// advance the time cursor. Failed extractions are treated as empty
-/// — a missing GPS trace shouldn't fail the whole encode.
-pub(crate) fn stitch_trip_gps(segments: &[SegmentInfo]) -> Vec<GpsPoint> {
+/// advance the time cursor. A failed extraction is an error, not a
+/// completed empty track; callers can retain an earlier saved track.
+pub(crate) fn stitch_trip_gps(segments: &[SegmentInfo]) -> Result<Vec<GpsPoint>, AppError> {
     let mut out = Vec::new();
     let mut cursor = 0.0;
-    let requests: Vec<_> = segments.iter().map(|seg| gps::GpsRequest {
-        path: seg.master_path.clone(), camera_kind: seg.camera_kind,
-    }).collect();
-    for (seg, result) in segments.iter().zip(gps::extract_batch(&requests)) {
+    let requests: Vec<_> = segments
+        .iter()
+        .map(|seg| gps::GpsRequest {
+            path: seg.master_path.clone(),
+            camera_kind: seg.camera_kind,
+        })
+        .collect();
+    for (seg, result) in segments.iter().zip(gps::extract_batch(&requests)?) {
         let points = result.points;
         append_segment_points(&mut out, cursor, seg.duration_s, points);
         cursor += seg.duration_s;
     }
-    out
+    Ok(out)
+}
+
+/// Refresh only after every original was read successfully. Keep the saved
+/// track when originals are absent, including trips with tombstone segments.
+/// No database lock is held while reading media.
+pub(crate) fn load_or_extract_trip_gps(
+    db: &DbHandle,
+    trip_id: &str,
+) -> Result<Vec<GpsPoint>, AppError> {
+    load_or_extract_trip_gps_with(db, trip_id, stitch_trip_gps)
+}
+
+fn load_or_extract_trip_gps_with<F>(
+    db: &DbHandle,
+    trip_id: &str,
+    extract: F,
+) -> Result<Vec<GpsPoint>, AppError>
+where
+    F: FnOnce(&[SegmentInfo]) -> Result<Vec<GpsPoint>, AppError>,
+{
+    let (segments, saved, complete) = {
+        let conn = db
+            .lock()
+            .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
+        let saved = db::trip_gps::load(&conn, trip_id)?;
+        if db::trip_gps::has_current(&conn, trip_id, gps::GPS_PARSER_VERSION)? {
+            return Ok(saved.unwrap_or_default());
+        }
+        let segments = trip_segment_info_from_conn(&conn, db.archive_root(), trip_id)?;
+        let tombstones: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM segments WHERE trip_id = ?1 AND is_tombstone = 1)",
+            params![trip_id],
+            |r| r.get(0),
+        )?;
+        (segments, saved, !tombstones)
+    };
+    if segments.is_empty()
+        || !complete
+        || segments
+            .iter()
+            .any(|s| !std::path::Path::new(&s.master_path).is_file())
+    {
+        return saved.ok_or_else(|| AppError::Internal("GPS originals are unavailable".into()));
+    }
+    let points = extract(&segments)?;
+    let mut conn = db
+        .lock()
+        .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
+    // Also serialize against writers using another connection/process. The
+    // input check and publication must observe one database state.
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if trip_segment_info_from_conn(&tx, db.archive_root(), trip_id)? != segments {
+        return Err(AppError::Internal(
+            "Trip changed during GPS extraction; retry required".into(),
+        ));
+    }
+    let tombstones: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM segments WHERE trip_id = ?1 AND is_tombstone = 1)",
+        params![trip_id],
+        |r| r.get(0),
+    )?;
+    if tombstones
+        || segments
+            .iter()
+            .any(|s| !std::path::Path::new(&s.master_path).is_file())
+    {
+        return saved.ok_or_else(|| AppError::Internal("GPS originals became unavailable".into()));
+    }
+    db::trip_gps::upsert(&tx, trip_id, &points, gps::GPS_PARSER_VERSION)?;
+    tx.commit()?;
+    Ok(points)
 }
 
 /// Resolve the sibling channel file for a front-channel path by
@@ -1675,4 +1751,284 @@ mod tests {
 
         let _ = fs::remove_dir_all(&scan_dir);
     }
+}
+
+#[cfg(test)]
+mod gps_cache_tests {
+    use super::*;
+
+    fn fixture() -> (tempfile::TempDir, DbHandle) {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("front.mp4"), b"fixture").unwrap();
+        let db = crate::db::open_in_memory_with_root(root.path()).unwrap();
+        {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO trips (id, start_time_ms, end_time_ms, camera_kind, gps_supported, last_seen_ms)
+                 VALUES ('trip', 0, 60000, 'wolfBox', 1, 0)", [],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO segments (id, trip_id, start_time_ms, duration_s, master_path, is_event, camera_kind, gps_supported, last_seen_ms)
+                 VALUES ('segment', 'trip', 0, 60, 'front.mp4', 0, 'wolfBox', 1, 0)", [],
+            ).unwrap();
+        }
+        (root, db)
+    }
+
+    fn points() -> Vec<GpsPoint> {
+        vec![GpsPoint {
+            t_offset_s: 2.0,
+            lat: 1.0,
+            lon: 2.0,
+            speed_mps: 3.0,
+            heading_deg: 4.0,
+            altitude_m: 5.0,
+            fix_ok: true,
+        }]
+    }
+
+    fn row(db: &DbHandle) -> Option<(String, i32, i64)> {
+        use rusqlite::OptionalExtension;
+        let conn = db.lock().unwrap();
+        conn.query_row("SELECT points_json, parser_version, created_at_ms FROM trip_gps WHERE trip_id = 'trip'",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().unwrap()
+    }
+
+    fn save(db: &DbHandle, version: i32) {
+        crate::db::trip_gps::upsert(&db.lock().unwrap(), "trip", &points(), version).unwrap();
+    }
+
+    #[test]
+    fn current_track_skips_original_reads() {
+        let (_root, db) = fixture();
+        save(&db, gps::GPS_PARSER_VERSION);
+        let before = row(&db);
+        let loaded =
+            load_or_extract_trip_gps_with(&db, "trip", |_| panic!("cache hit must not read media"))
+                .unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(row(&db), before);
+    }
+
+    #[test]
+    fn failed_refresh_preserves_good_track_and_retries() {
+        let (_root, db) = fixture();
+        save(&db, 1);
+        let before = row(&db);
+        for reason in ["read failed", "cancelled"] {
+            assert!(load_or_extract_trip_gps_with(&db, "trip", |_| {
+                Err(AppError::Internal(reason.into()))
+            }).is_err());
+            assert_eq!(row(&db), before);
+        }
+        load_or_extract_trip_gps_with(&db, "trip", |_| Ok(points())).unwrap();
+        assert_eq!(row(&db).unwrap().1, gps::GPS_PARSER_VERSION);
+    }
+
+    #[test]
+    fn failed_first_read_is_not_persisted_as_empty() {
+        let (_root, db) = fixture();
+        assert!(
+            load_or_extract_trip_gps_with(&db, "trip", |_| Err(AppError::Internal(
+                "read failed".into()
+            )))
+            .is_err()
+        );
+        assert!(row(&db).is_none());
+    }
+
+    #[test]
+    fn successful_empty_read_is_cached() {
+        let (_root, db) = fixture();
+        load_or_extract_trip_gps_with(&db, "trip", |_| Ok(Vec::new())).unwrap();
+        assert_eq!(row(&db).unwrap().0, "[]");
+        load_or_extract_trip_gps_with(&db, "trip", |_| {
+            panic!("completed empty track must be reused")
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn missing_originals_preserve_even_an_old_track() {
+        let (root, db) = fixture();
+        save(&db, 1);
+        let before = row(&db);
+        std::fs::remove_file(root.path().join("front.mp4")).unwrap();
+        let loaded = load_or_extract_trip_gps_with(&db, "trip", |_| {
+            panic!("missing originals must not rebuild")
+        })
+        .unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(row(&db), before);
+        db.lock()
+            .unwrap()
+            .execute("DELETE FROM segments", [])
+            .unwrap();
+        load_or_extract_trip_gps_with(&db, "trip", |_| panic!("archive-only must not rebuild"))
+            .unwrap();
+        assert_eq!(row(&db), before);
+    }
+
+    #[test]
+    fn partially_deleted_originals_do_not_shorten_saved_track() {
+        let (_root, db) = fixture();
+        save(&db, 1);
+        let before = row(&db);
+        db.lock().unwrap().execute(
+            "INSERT INTO segments (id, trip_id, start_time_ms, duration_s, master_path, is_event, camera_kind, gps_supported, last_seen_ms, is_tombstone)
+             VALUES ('deleted', 'trip', 60000, 60, '', 0, 'wolfBox', 1, 0, 1)", [],
+        ).unwrap();
+        load_or_extract_trip_gps_with(&db, "trip", |_| {
+            panic!("partial source must not replace full route")
+        })
+        .unwrap();
+        assert_eq!(row(&db), before);
+    }
+
+    #[test]
+    fn changed_membership_during_extraction_rejects_stale_write() {
+        let (_root, db) = fixture();
+        save(&db, 1);
+        let before = row(&db);
+        let result = load_or_extract_trip_gps_with(&db, "trip", |_| {
+            db.lock()
+                .unwrap()
+                .execute("UPDATE segments SET duration_s = 120", [])
+                .unwrap();
+            Ok(Vec::new())
+        });
+        assert!(result.is_err());
+        assert_eq!(row(&db), before);
+    }
+
+    #[test]
+    fn disappearing_source_during_extraction_preserves_saved_track() {
+        let (root, db) = fixture();
+        save(&db, 1);
+        let before = row(&db);
+        load_or_extract_trip_gps_with(&db, "trip", |_| {
+            std::fs::remove_file(root.path().join("front.mp4")).unwrap();
+            Ok(Vec::new())
+        })
+        .unwrap();
+        assert_eq!(row(&db), before);
+    }
+
+    #[test]
+    fn membership_refresh_accepts_a_validated_viofo_boundary_correction() {
+        let (_root, db) = fixture();
+        let timed = |ms: i64, lon, speed_mps, heading_deg| gps::viofo::TimedGpsPoint {
+            utc: chrono::DateTime::from_timestamp_millis(ms)
+                .unwrap()
+                .naive_utc(),
+            point: GpsPoint {
+                t_offset_s: ms as f64 / 1000.0,
+                lat: 0.0,
+                lon,
+                speed_mps,
+                heading_deg,
+                altitude_m: 0.0,
+                fix_ok: true,
+            },
+        };
+        let mut left = vec![
+            timed(0, 0.0, 11.12, 90.0),
+            timed(1_000, 0.0001, 11.12, 90.0),
+            timed(2_000, 20.0, 0.0, 0.0),
+        ];
+        let mut right = vec![
+            timed(3_000, 0.0003, 11.12, 90.0),
+            timed(4_000, 0.0004, 11.12, 90.0),
+        ];
+        let saved: Vec<_> = left.iter().map(|p| p.point.clone()).collect();
+        crate::db::trip_gps::upsert(&db.lock().unwrap(), "trip", &saved, 0).unwrap();
+        gps::viofo::validate_boundary("left", &mut left, "right", &mut right);
+        assert_eq!(
+            left.len(),
+            2,
+            "neighbor evidence excludes the old terminal point"
+        );
+        let corrected: Vec<_> = left.into_iter().chain(right).map(|p| p.point).collect();
+        let result = load_or_extract_trip_gps_with(&db, "trip", |_| Ok(corrected.clone())).unwrap();
+        assert_eq!(
+            serde_json::to_value(result).unwrap(),
+            serde_json::to_value(&corrected).unwrap()
+        );
+        assert_eq!(row(&db).unwrap().1, gps::GPS_PARSER_VERSION);
+        assert!(!row(&db).unwrap().0.contains("20.0"));
+    }
+
+    #[test]
+    fn membership_refresh_accepts_changed_timeline_offsets() {
+        let (_root, db) = fixture();
+        save(&db, 0);
+        let mut corrected = points();
+        corrected[0].t_offset_s += 1.0;
+        load_or_extract_trip_gps_with(&db, "trip", |_| Ok(corrected.clone())).unwrap();
+        assert_eq!(row(&db).unwrap().1, gps::GPS_PARSER_VERSION);
+        assert_eq!(
+            crate::db::trip_gps::load(&db.lock().unwrap(), "trip")
+                .unwrap()
+                .unwrap()[0]
+                .t_offset_s,
+            3.0
+        );
+    }
+
+    #[test]
+    fn changed_segment_identity_during_extraction_rejects_stale_write() {
+        let (_root, db) = fixture();
+        save(&db, 1);
+        let before = row(&db);
+        let result = load_or_extract_trip_gps_with(&db, "trip", |_| {
+            db.lock()
+                .unwrap()
+                .execute(
+                    "UPDATE segments SET id = 'replacement', start_time_ms = 1000",
+                    [],
+                )
+                .unwrap();
+            Ok(points())
+        });
+        assert!(result.is_err());
+        assert_eq!(row(&db), before);
+    }
+
+    #[test]
+    fn gps_failure_does_not_stop_video_context_or_mark_backfill_complete() {
+        let (_root, db) = fixture();
+        save(&db, 1);
+        let before = row(&db);
+        let context = build_trip_context(&db, "trip").unwrap();
+        assert_eq!(context.front_sources.len(), 1);
+        assert_eq!(context.total_duration_s, 60.0);
+        assert_eq!(row(&db), before);
+        assert!(!crate::timelapse::cleanup::backfill_one_trip(&db, "trip").unwrap());
+        let after = row(&db).unwrap();
+        let before = before.unwrap();
+        assert_eq!((after.0, after.1), (before.0, before.1));
+    }
+
+    #[test]
+    fn another_connection_changing_inputs_rejects_stale_publication() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("front.mp4"), b"fixture").unwrap();
+        let db = crate::db::open(root.path()).unwrap();
+        db.lock().unwrap().execute_batch(
+            "INSERT INTO trips (id, start_time_ms, end_time_ms, camera_kind, gps_supported, last_seen_ms)
+             VALUES ('trip', 0, 60000, 'wolfBox', 1, 0);
+             INSERT INTO segments (id, trip_id, start_time_ms, duration_s, master_path, is_event, camera_kind, gps_supported, last_seen_ms)
+             VALUES ('segment', 'trip', 0, 60, 'front.mp4', 0, 'wolfBox', 1, 0);"
+        ).unwrap();
+        save(&db, 1);
+        let before = row(&db);
+        let result = load_or_extract_trip_gps_with(&db, "trip", |_| {
+            let external = rusqlite::Connection::open(root.path().join(".tripviewer/tripviewer.db")).unwrap();
+            external.execute("UPDATE segments SET duration_s = 120", []).unwrap();
+            Ok(points())
+        });
+        assert!(result.is_err());
+        assert_eq!(row(&db), before);
+    }
+
 }
