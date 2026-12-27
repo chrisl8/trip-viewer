@@ -73,6 +73,24 @@ pub fn has_current(
     Ok(row.map(|pv| pv as i32 >= min_parser_version).unwrap_or(false))
 }
 
+/// Rotate a failed/incomplete backfill behind trips not attempted yet. Keep
+/// saved points and their parser version untouched; a new marker is stale,
+/// never a completed empty track. A concurrent successful save takes priority.
+pub fn note_backfill_attempt(
+    conn: &Connection,
+    trip_id: &str,
+    version: i32,
+) -> Result<(), AppError> {
+    conn.execute(
+        "INSERT INTO trip_gps (trip_id, points_json, point_count, parser_version, created_at_ms)
+         SELECT id, '[]', 0, 0, ?2 FROM trips WHERE id = ?1
+         ON CONFLICT(trip_id) DO UPDATE SET created_at_ms = excluded.created_at_ms
+         WHERE trip_gps.parser_version < ?3",
+        params![trip_id, chrono::Utc::now().timestamp_millis(), version],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,4 +234,37 @@ mod tests {
             "trip_gps row should cascade-delete when its trip row is removed"
         );
     }
+    #[test]
+    fn backfill_attempt_retains_saved_data_and_does_not_replace_a_current_track() {
+        let db = open_in_memory().unwrap();
+        insert_trip(&db, "trip");
+        let conn = db.lock().unwrap();
+        upsert(&conn, "trip", &sample_points(), 0).unwrap();
+        conn.execute("UPDATE trip_gps SET created_at_ms = -1", [])
+            .unwrap();
+        note_backfill_attempt(&conn, "trip", 2).unwrap();
+        assert_eq!(
+            serde_json::to_value(load(&conn, "trip").unwrap()).unwrap(),
+            serde_json::to_value(Some(sample_points())).unwrap()
+        );
+        assert!(!has_current(&conn, "trip", 2).unwrap());
+        assert!(
+            conn.query_row("SELECT created_at_ms FROM trip_gps", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap()
+                > 0
+        );
+        upsert(&conn, "trip", &sample_points(), 2).unwrap();
+        conn.execute("UPDATE trip_gps SET created_at_ms = -1", [])
+            .unwrap();
+        note_backfill_attempt(&conn, "trip", 2).unwrap();
+        assert_eq!(
+            conn.query_row("SELECT created_at_ms FROM trip_gps", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            -1
+        );
+        assert!(has_current(&conn, "trip", 2).unwrap());
+    }
+
 }

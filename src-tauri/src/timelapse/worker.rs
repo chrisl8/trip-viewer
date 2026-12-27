@@ -2004,7 +2004,9 @@ mod gps_cache_tests {
         assert_eq!(context.total_duration_s, 60.0);
         assert_eq!(row(&db), before);
         assert!(!crate::timelapse::cleanup::backfill_one_trip(&db, "trip").unwrap());
-        assert_eq!(row(&db), before);
+        let after = row(&db).unwrap();
+        let before = before.unwrap();
+        assert_eq!((after.0, after.1), (before.0, before.1));
     }
 
     #[test]

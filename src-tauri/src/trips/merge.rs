@@ -468,9 +468,15 @@ fn gps_merge_sources(
                 .iter()
                 .any(|s| !std::path::Path::new(&s.master_path).is_file())
         {
-            return Err(AppError::Internal(
-                "merge blocked: saved GPS cannot be safely rebuilt while originals are missing; previous trips retained".into(),
-            ));
+            let clip = segments
+                .iter()
+                .find(|segment| !std::path::Path::new(&segment.master_path).is_file())
+                .map(|segment| segment.master_path.clone())
+                .unwrap_or_else(|| format!("missing originals in trip {id}"));
+            return Err(AppError::Internal(format!(
+                "merge blocked: saved GPS cannot be safely rebuilt because {clip} is unavailable. \
+                 Restore or re-import the missing clip, rescan, and retry. Previous trips and GPS were retained."
+            )));
         }
         sources.extend(segments);
     }
@@ -530,7 +536,11 @@ pub fn merge_trips(
     };
     let merged_gps = gps_inputs.as_ref()
         .map(|sources| crate::timelapse::worker::stitch_trip_gps(sources))
-        .transpose()?;
+        .transpose()
+        .map_err(|error| AppError::Internal(format!(
+            "merge blocked to preserve saved GPS: {error}. \
+             Restore or replace the named clip, rescan, and retry. Previous trips and GPS were retained."
+        )))?;
 
     // Hard guard: an archive-only trip (originals already deleted) has
     // no source to rebuild from, so its timelapse render is the only
@@ -1671,7 +1681,10 @@ mod tests {
         )
         .unwrap();
         let check = || {
-            assert!(merge_trips(&db, a, &[b], TimelapseMergeStrategy::DiscardAll, None).is_err());
+            let error = merge_trips(&db, a, &[b], TimelapseMergeStrategy::DiscardAll, None)
+                .unwrap_err().to_string();
+            assert!(error.contains(".MP4"), "the error must identify the clip: {error}");
+            assert!(error.contains("retry"), "the error must explain recovery: {error}");
             assert_eq!(count_jobs(&db, &a.to_string()), 9);
             assert_eq!(count_jobs(&db, &b.to_string()), 9);
             assert!(

@@ -912,7 +912,8 @@ pub fn backfill_trip_gps(db: &DbHandle, max_trips: usize) -> Result<usize, AppEr
 /// criteria as `backfill_trip_gps`: completed timelapse, at least one
 /// non-tombstone segment on disk, no `trip_gps` row at the current
 /// `parser_version`. Bounded by `max_trips` so a heavy library doesn't
-/// pin startup on one launch.
+/// pin startup on one launch. Failed attempts rotate behind untouched trips
+/// using existing row metadata; they must not starve older candidates.
 pub fn backfill_candidates(
     db: &DbHandle,
     max_trips: usize,
@@ -934,7 +935,12 @@ pub fn backfill_candidates(
              SELECT 1 FROM trip_gps g
              WHERE g.trip_id = t.id AND g.parser_version >= ?2
          )
-         ORDER BY t.start_time_ms DESC
+         AND NOT EXISTS (
+             SELECT 1 FROM segments s
+             WHERE s.trip_id = t.id AND s.is_tombstone = 1
+         )
+         ORDER BY COALESCE((SELECT g.created_at_ms FROM trip_gps g WHERE g.trip_id = t.id), 0),
+                  t.start_time_ms DESC, t.id
          LIMIT ?3",
     )?;
     let rows = stmt.query_map(
@@ -958,6 +964,14 @@ pub fn backfill_candidates(
 /// during stitch or upsert are logged and folded into `Ok(false)` so a
 /// single bad trip doesn't abort a sweep.
 pub fn backfill_one_trip(db: &DbHandle, trip_id: &str) -> Result<bool, AppError> {
+    {
+        let conn = db.lock()
+            .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
+        if db::trip_gps::has_current(&conn, trip_id, GPS_PARSER_VERSION)? {
+            return Ok(false);
+        }
+        db::trip_gps::note_backfill_attempt(&conn, trip_id, GPS_PARSER_VERSION)?;
+    }
     let segments = match worker::trip_segment_info(db, trip_id) {
         Ok(s) => s,
         Err(e) => {
@@ -1635,4 +1649,57 @@ mod tests {
 
         let _ = fs::remove_dir_all(&archive_root);
     }
+    #[test]
+    fn failed_backfill_batch_does_not_starve_older_trips() {
+        let root = tempfile::tempdir().unwrap();
+        let db = crate::db::open_in_memory_with_root(root.path()).unwrap();
+        {
+            let conn = db.lock().unwrap();
+            for index in 0..=50 {
+                let id = format!("trip-{index:02}");
+                let path = format!("clip-{index}.mp4");
+                fs::write(root.path().join(&path), b"invalid-header").unwrap();
+                conn.execute(
+                    "INSERT INTO trips (id, start_time_ms, end_time_ms, last_seen_ms)
+                    VALUES (?1, ?2, ?2 + 1000, 0)",
+                    params![id, index],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO segments (id, trip_id, start_time_ms, duration_s,
+                    master_path, camera_kind, last_seen_ms) VALUES (?1, ?1, ?2, 1, ?3, ?4, 0)",
+                    params![
+                        id,
+                        index,
+                        path,
+                        if index == 0 { "thinkware" } else { "wolfBox" }
+                    ],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO timelapse_jobs (trip_id, tier, channel, status, created_at_ms)
+                    VALUES (?1, '8x', 'F', ?2, 0)",
+                    params![id, db::timelapse_jobs::STATUS_DONE],
+                )
+                .unwrap();
+            }
+        }
+        assert_eq!(backfill_candidates(&db, 50).unwrap().len(), 50);
+        assert_eq!(backfill_trip_gps(&db, 50).unwrap(), 0);
+        assert_eq!(backfill_candidates(&db, 1).unwrap(), ["trip-00"]);
+        assert_eq!(backfill_trip_gps(&db, 1).unwrap(), 1);
+        let conn = db.lock().unwrap();
+        assert!(db::trip_gps::has_current(&conn, "trip-00", GPS_PARSER_VERSION).unwrap());
+        assert!(!db::trip_gps::has_current(&conn, "trip-01", GPS_PARSER_VERSION).unwrap());
+        conn.execute(
+            "UPDATE segments SET is_tombstone = 1 WHERE trip_id = 'trip-01'",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        assert!(!backfill_candidates(&db, 100)
+            .unwrap()
+            .contains(&"trip-01".to_string()));
+    }
+
 }

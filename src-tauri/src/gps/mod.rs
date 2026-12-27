@@ -47,7 +47,7 @@ pub async fn extract_gps(path: String, camera_kind: CameraKind) -> Result<Vec<Gp
 
 #[tauri::command]
 pub async fn extract_gps_batch(requests: Vec<GpsRequest>) -> Result<Vec<GpsBatchItem>, AppError> {
-    extract_batch(&requests)
+    extract_batch_with_other(&requests, extract_for_kind, false)
 }
 
 enum Decoded {
@@ -58,7 +58,7 @@ enum Decoded {
 /// Keep input/descriptor order and validate adjacent VIOFO boundaries before
 /// discarding UTC evidence. Used by live extraction and archived GPS stitching.
 pub(crate) fn extract_batch(requests: &[GpsRequest]) -> Result<Vec<GpsBatchItem>, AppError> {
-    extract_batch_with_other(requests, extract_complete_for_kind)
+    extract_batch_with_other(requests, extract_complete_for_kind, true)
 }
 
 // These decoders deliberately tolerate some partial reads for live callers.
@@ -74,6 +74,7 @@ fn extract_complete_for_kind(path: &Path, kind: CameraKind) -> Result<Vec<GpsPoi
 fn extract_batch_with_other<F>(
     requests: &[GpsRequest],
     decode_other: F,
+    strict: bool,
 ) -> Result<Vec<GpsBatchItem>, AppError>
 where
     F: Fn(&Path, CameraKind) -> Result<Vec<GpsPoint>, AppError> + Sync,
@@ -81,10 +82,24 @@ where
     let mut decoded: Vec<Decoded> = requests
         .par_iter()
         .map(|req| {
-            if req.camera_kind == CameraKind::Viofo {
+            let result = if req.camera_kind == CameraKind::Viofo {
                 viofo::extract_video_timed(Path::new(&req.path)).map(Decoded::Viofo)
             } else {
                 decode_other(Path::new(&req.path), req.camera_kind).map(Decoded::Other)
+            };
+            match result {
+                Ok(points) => Ok(points),
+                Err(error) if strict => Err(AppError::Internal(format!(
+                    "GPS read failed for {}: {error}", req.path
+                ))),
+                Err(error) => {
+                    eprintln!("[gps] read failed for {}: {error}", req.path);
+                    Ok(if req.camera_kind == CameraKind::Viofo {
+                        Decoded::Viofo(Vec::new())
+                    } else {
+                        Decoded::Other(Vec::new())
+                    })
+                }
             }
         })
         .collect::<Result<_, _>>()?;
@@ -122,26 +137,10 @@ pub async fn load_trip_gps(
     slot: State<'_, ArchiveSlot>,
 ) -> Result<Vec<GpsPoint>, AppError> {
     let db = require_db(&slot)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let saved = {
-            let conn = db
-                .lock()
-                .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
-            crate::db::trip_gps::load(&conn, &trip_id)?
-        };
-        let Some(saved) = saved else {
-            return Ok(Vec::new());
-        };
-        match crate::timelapse::worker::load_or_extract_trip_gps(&db, &trip_id) {
-            Ok(points) => Ok(points),
-            Err(e) => {
-                eprintln!("[gps] track refresh failed for {trip_id}: {e}");
-                Ok(saved)
-            }
-        }
-    })
-    .await
-    .map_err(|e| AppError::Internal(format!("GPS worker failed: {e}")))?
+    let conn = db
+        .lock()
+        .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
+    Ok(crate::db::trip_gps::load(&conn, &trip_id)?.unwrap_or_default())
 }
 
 /// Write a diagnostic dump of a Miltona file's `gps0` atom. Used by the
@@ -201,7 +200,7 @@ mod batch_dispatch_tests {
                 fix_ok: true,
             }]
         };
-        let batch = extract_batch_with_other(&requests, |_, kind| Ok(points(kind))).unwrap();
+        let batch = extract_batch_with_other(&requests, |_, kind| Ok(points(kind)), true).unwrap();
         for (request, result) in requests.iter().zip(&batch) {
             assert_eq!(result.file_path, request.path);
             assert_eq!(
@@ -217,9 +216,11 @@ mod batch_dispatch_tests {
             path: "unreadable.mp4".into(),
             camera_kind: CameraKind::WolfBox,
         }];
-        let result = extract_batch_with_other(&requests, |_, _| {
-            Err(AppError::Internal("read failed".into()))
-        });
+        let result = extract_batch_with_other(
+            &requests,
+            |_, _| Err(AppError::Internal("read failed".into())),
+            true,
+        );
         assert!(result.is_err());
         assert!(extract_batch(&[GpsRequest {
             path: "missing-viofo-file.mp4".into(),
@@ -234,8 +235,43 @@ mod batch_dispatch_tests {
             path: "no-gps.mp4".into(),
             camera_kind: CameraKind::Thinkware,
         }];
-        let batch = extract_batch_with_other(&requests, |_, _| Ok(Vec::new())).unwrap();
+        let batch = extract_batch_with_other(&requests, |_, _| Ok(Vec::new()), true).unwrap();
         assert_eq!(batch.len(), 1);
         assert!(batch[0].points.is_empty());
     }
+    #[test]
+    fn live_batch_keeps_healthy_clips_when_another_read_fails() {
+        let requests: Vec<_> = ["first.mp4", "unreadable.mp4", "last.mp4"]
+            .into_iter()
+            .map(|path| GpsRequest {
+                path: path.into(),
+                camera_kind: CameraKind::WolfBox,
+            })
+            .collect();
+        let batch = extract_batch_with_other(
+            &requests,
+            |path, _| {
+                if path == Path::new("unreadable.mp4") {
+                    return Err(AppError::Internal("read failed".into()));
+                }
+                Ok(vec![GpsPoint {
+                    t_offset_s: 1.0,
+                    lat: 1.0,
+                    lon: 2.0,
+                    speed_mps: 0.0,
+                    heading_deg: 0.0,
+                    altitude_m: 0.0,
+                    fix_ok: true,
+                }])
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(batch.len(), 3);
+        assert_eq!(batch[0].points.len(), 1);
+        assert!(batch[1].points.is_empty());
+        assert_eq!(batch[2].points.len(), 1);
+        assert_eq!(batch[2].file_path, "last.mp4");
+    }
+
 }
