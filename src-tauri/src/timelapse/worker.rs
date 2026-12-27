@@ -1194,6 +1194,8 @@ mod tests {
     fn unique_dir(tag: &str) -> std::path::PathBuf {
         // Combining PID with a per-test tag plus a monotonic counter keeps
         // parallel test runs from tripping over each other in %TEMP%.
+        // Don't use camera words ("front", "rear") in a tag: lookups would
+        // then also read other tests' folders (see `camera_folders`).
         use std::sync::atomic::{AtomicU64, Ordering};
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -1414,7 +1416,7 @@ mod tests {
         // The common case: master_paths are all F files; the F job's
         // sibling lookup finds each master as its own F sibling and
         // we get Complete back with the same paths.
-        let dir = unique_dir("front-complete");
+        let dir = unique_dir("masters-all-f");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let front_a = dir.join("2026_04_22_103001_00_F.MP4");
@@ -1445,7 +1447,7 @@ mod tests {
         // slot as a coverage gap (no source) rather than concatenating
         // the wrong-channel rear file into the F output — the player
         // black-overlays the gap at playback time.
-        let dir = unique_dir("front-gaps-when-master-is-r");
+        let dir = unique_dir("first-master-is-r");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         // Segment 1: only a Rear file on disk.
