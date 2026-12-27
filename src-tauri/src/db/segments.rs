@@ -374,6 +374,56 @@ pub(crate) fn apply_merges_to_trips(
     Ok(out)
 }
 
+// Compare the actual segment inputs, not scan timestamps or trip ids (a trip
+// keeps its id when clips are appended). Paths here are already archive-relative.
+#[derive(Debug, PartialEq)]
+struct GpsMember {
+    id: String,
+    master_path: String,
+    start_time_ms: i64,
+    duration_s: f64,
+    camera_kind: String,
+    tombstone: bool,
+}
+
+type GpsMembership = Vec<GpsMember>;
+
+fn gps_memberships(conn: &Connection) -> Result<HashMap<String, GpsMembership>, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT s.trip_id, s.id, s.master_path, s.start_time_ms, s.duration_s,
+                s.camera_kind, s.is_tombstone
+         FROM segments s JOIN trip_gps g ON g.trip_id = s.trip_id
+         ORDER BY s.start_time_ms, s.id",
+    )?;
+    let mut out: HashMap<String, GpsMembership> = HashMap::new();
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            GpsMember {
+                id: r.get(1)?,
+                master_path: r.get(2)?,
+                start_time_ms: r.get(3)?,
+                duration_s: r.get(4)?,
+                camera_kind: r.get(5)?,
+                tombstone: r.get::<_, i64>(6)? != 0,
+            },
+        ))
+    })?;
+    for row in rows {
+        let (trip, member) = row?;
+        out.entry(trip).or_default().push(member);
+    }
+    Ok(out)
+}
+
+fn gps_sources_available(members: &[GpsMember], root: &Path) -> bool {
+    !members.is_empty()
+        && members.iter().all(|member| {
+            !member.master_path.is_empty()
+                && paths::from_archive_relative(&member.master_path, root).is_file()
+        })
+}
+
 /// Persist `trips` with merge directives applied, GC stale rows, and
 /// return the coalesced trip list the caller should hand to the frontend.
 ///
@@ -389,6 +439,7 @@ pub fn persist_and_gc(
     archive_root: &Path,
 ) -> Result<Vec<Trip>, AppError> {
     let tx = conn.transaction()?;
+    let previous_gps_members = gps_memberships(&tx)?;
 
     // Apply user merges before persisting. A merge directive says
     // "fold absorbed_trip_id into primary_trip_id"; we relabel and
@@ -405,9 +456,29 @@ pub fn persist_and_gc(
         }
     }
 
+    // Keep evidence of missing originals while a saved route still needs
+    // them. Otherwise GC could forget a source between invalidation and
+    // refresh, making a partial input set look complete. Scanning a restored
+    // file clears its tombstone through upsert_segment.
+    for members in previous_gps_members.values() {
+        for member in members {
+            if member.tombstone
+                || gps_sources_available(std::slice::from_ref(member), archive_root)
+            {
+                continue;
+            }
+            tx.execute(
+                "UPDATE segments SET is_tombstone = 1
+                 WHERE id = ?1 AND last_seen_ms < ?2",
+                params![member.id, scan_started_ms],
+            )?;
+        }
+    }
+
     // GC: delete tags first (no FK cascade in sqlite without explicit pragma
     // on each connection), then segments, then trips. Trips referenced by
-    // any timelapse_jobs row are kept (and their trip-level tags with them).
+    // any timelapse_jobs or trip_gps row are kept (and their trip-level
+    // tags with them).
     //
     // Tombstones (`is_tombstone = 1`) are excluded from the segments GC
     // clause: they have no master file for the scan to touch, so their
@@ -423,6 +494,7 @@ pub fn persist_and_gc(
                 SELECT id FROM trips
                 WHERE last_seen_ms < ?1
                   AND id NOT IN (SELECT trip_id FROM timelapse_jobs)
+                  AND id NOT IN (SELECT trip_id FROM trip_gps)
             )",
         params![scan_started_ms],
     )?;
@@ -440,10 +512,34 @@ pub fn persist_and_gc(
     tx.execute(
         "DELETE FROM trips
          WHERE last_seen_ms < ?1
-           AND id NOT IN (SELECT trip_id FROM timelapse_jobs)",
+           AND id NOT IN (SELECT trip_id FROM timelapse_jobs)
+           AND id NOT IN (SELECT trip_id FROM trip_gps)",
         params![scan_started_ms],
     )?;
 
+    let current_gps_members = gps_memberships(&tx)?;
+    for (trip_id, before) in &previous_gps_members {
+        let Some(after) = current_gps_members.get(trip_id) else {
+            continue;
+        };
+        if before != after
+            && before.iter().all(|member| {
+                gps_sources_available(std::slice::from_ref(member), archive_root)
+                    || (member.tombstone
+                        && after.iter().any(|restored| {
+                            restored.id == member.id && !restored.tombstone
+                        }))
+            })
+            && gps_sources_available(after, archive_root)
+        {
+            // Retain the old points until a complete refresh succeeds. Loss
+            // of originals is not an invitation to replace the saved route.
+            tx.execute(
+                "UPDATE trip_gps SET parser_version = 0 WHERE trip_id = ?1",
+                params![trip_id],
+            )?;
+        }
+    }
     tx.commit()?;
     Ok(coalesced)
 }
@@ -956,5 +1052,240 @@ mod tests {
         assert_eq!(returned.len(), 1, "two natural trips should fold into one");
         assert_eq!(returned[0].id, primary);
         assert_eq!(returned[0].segments.len(), 2);
+    }
+
+    #[test]
+    fn gps_cache_is_invalidated_by_membership_not_scan_time() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first.mp4");
+        let second = root.path().join("second.mp4");
+        std::fs::write(&first, b"fixture").unwrap();
+        std::fs::write(&second, b"fixture").unwrap();
+        let db = crate::db::open_in_memory_with_root(root.path()).unwrap();
+        let mut trip = sample_trip(vec![sample_segment(first.to_str().unwrap(), 0)]);
+        let id = trip.id.to_string();
+        let mut conn = db.lock().unwrap();
+        persist_and_gc(&mut conn, &[trip.clone()], 1000, root.path()).unwrap();
+        crate::db::trip_gps::upsert(&conn, &id, &[], crate::gps::GPS_PARSER_VERSION).unwrap();
+        persist_and_gc(&mut conn, &[trip.clone()], 2000, root.path()).unwrap();
+        assert!(
+            crate::db::trip_gps::has_current(&conn, &id, crate::gps::GPS_PARSER_VERSION).unwrap()
+        );
+        trip.segments
+            .push(sample_segment(second.to_str().unwrap(), 60));
+        persist_and_gc(&mut conn, &[trip.clone()], 3000, root.path()).unwrap();
+        assert_eq!(trip.id.to_string(), id);
+        assert!(
+            !crate::db::trip_gps::has_current(&conn, &id, crate::gps::GPS_PARSER_VERSION).unwrap()
+        );
+        assert!(crate::db::trip_gps::load(&conn, &id).unwrap().is_some());
+        assert_eq!(
+            conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))
+                .unwrap(),
+            13
+        );
+    }
+
+    #[test]
+    fn gps_cache_survives_removed_originals_on_rescan() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first.mp4");
+        let second = root.path().join("second.mp4");
+        std::fs::write(&first, b"fixture").unwrap();
+        std::fs::write(&second, b"fixture").unwrap();
+        let db = crate::db::open_in_memory_with_root(root.path()).unwrap();
+        let mut trip = sample_trip(vec![
+            sample_segment(first.to_str().unwrap(), 0),
+            sample_segment(second.to_str().unwrap(), 60),
+        ]);
+        let id = trip.id.to_string();
+        let mut conn = db.lock().unwrap();
+        persist_and_gc(&mut conn, &[trip.clone()], 1000, root.path()).unwrap();
+        crate::db::trip_gps::upsert(&conn, &id, &[], crate::gps::GPS_PARSER_VERSION).unwrap();
+        std::fs::remove_file(second).unwrap();
+        trip.segments.pop();
+        persist_and_gc(&mut conn, &[trip], 2000, root.path()).unwrap();
+        assert!(
+            crate::db::trip_gps::has_current(&conn, &id, crate::gps::GPS_PARSER_VERSION).unwrap()
+        );
+    }
+
+    #[test]
+    fn pending_gps_refresh_retains_missing_sources_across_rescan_and_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first.mp4");
+        let second = root.path().join("second.mp4");
+        std::fs::write(&first, b"fixture").unwrap();
+        std::fs::write(&second, b"fixture").unwrap();
+        let mut trip = sample_trip(vec![sample_segment(first.to_str().unwrap(), 0)]);
+        let id = trip.id.to_string();
+        {
+            let db = crate::db::open(root.path()).unwrap();
+            let mut conn = db.lock().unwrap();
+            persist_and_gc(&mut conn, &[trip.clone()], 1000, root.path()).unwrap();
+            crate::db::trip_gps::upsert(&conn, &id, &[], crate::gps::GPS_PARSER_VERSION).unwrap();
+            trip.segments
+                .push(sample_segment(second.to_str().unwrap(), 60));
+            persist_and_gc(&mut conn, &[trip.clone()], 2000, root.path()).unwrap();
+            assert!(
+                !crate::db::trip_gps::has_current(&conn, &id, crate::gps::GPS_PARSER_VERSION)
+                    .unwrap()
+            );
+            std::fs::remove_file(&second).unwrap();
+            trip.segments.pop();
+            persist_and_gc(&mut conn, &[trip.clone()], 3000, root.path()).unwrap();
+            assert_eq!(
+                conn.query_row(
+                    "SELECT COUNT(*) FROM segments WHERE trip_id = ?1 AND is_tombstone = 1",
+                    [&id],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+                1
+            );
+        }
+        let db = crate::db::open(root.path()).unwrap();
+        // If GC had forgotten the second source, the fixture's invalid MP4
+        // would be read here. A tombstone makes this return the saved route.
+        assert!(crate::timelapse::worker::load_or_extract_trip_gps(&db, &id)
+            .unwrap()
+            .is_empty());
+        std::fs::remove_file(&first).unwrap();
+        {
+            let mut conn = db.lock().unwrap();
+            persist_and_gc(&mut conn, &[], 4000, root.path()).unwrap();
+            assert!(crate::db::trip_gps::load(&conn, &id).unwrap().is_some());
+            assert_eq!(
+                conn.query_row(
+                    "SELECT COUNT(*) FROM segments WHERE trip_id = ?1",
+                    [&id],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+                2
+            );
+        }
+        // Restoring both originals rebinds the tombstones, allowing a full
+        // refresh without requiring any new schema or stored checkpoint.
+        std::fs::write(&first, b"fixture").unwrap();
+        std::fs::write(&second, b"fixture").unwrap();
+        trip.segments
+            .push(sample_segment(second.to_str().unwrap(), 60));
+        let mut conn = db.lock().unwrap();
+        persist_and_gc(&mut conn, &[trip], 5000, root.path()).unwrap();
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM segments WHERE is_tombstone = 1",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        assert!(
+            !crate::db::trip_gps::has_current(&conn, &id, crate::gps::GPS_PARSER_VERSION).unwrap()
+        );
+        assert_eq!(
+            conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))
+                .unwrap(),
+            13
+        );
+    }
+
+    #[test]
+    fn restored_original_invalidates_saved_gps_when_new_clips_are_added() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first.mp4");
+        let second = root.path().join("second.mp4");
+        std::fs::write(&first, b"fixture").unwrap();
+        let mut trip = sample_trip(vec![sample_segment(first.to_str().unwrap(), 0)]);
+        let id = trip.id.to_string();
+        let db = crate::db::open_in_memory_with_root(root.path()).unwrap();
+        let mut conn = db.lock().unwrap();
+        persist_and_gc(&mut conn, &[trip.clone()], 1000, root.path()).unwrap();
+        crate::db::trip_gps::upsert(&conn, &id, &[], crate::gps::GPS_PARSER_VERSION).unwrap();
+        std::fs::remove_file(&first).unwrap();
+        persist_and_gc(&mut conn, &[], 2000, root.path()).unwrap();
+        assert!(
+            crate::db::trip_gps::has_current(&conn, &id, crate::gps::GPS_PARSER_VERSION).unwrap()
+        );
+        std::fs::write(&first, b"fixture").unwrap();
+        std::fs::write(&second, b"fixture").unwrap();
+        trip.segments
+            .push(sample_segment(second.to_str().unwrap(), 60));
+        persist_and_gc(&mut conn, &[trip], 3000, root.path()).unwrap();
+        assert!(
+            !crate::db::trip_gps::has_current(&conn, &id, crate::gps::GPS_PARSER_VERSION).unwrap()
+        );
+    }
+
+    #[test]
+    fn gps_membership_tracks_removal_reorder_and_manual_merge() {
+        let root = tempfile::tempdir().unwrap();
+        let paths: Vec<_> = ["first.mp4", "second.mp4", "third.mp4"]
+            .iter()
+            .map(|name| root.path().join(name))
+            .collect();
+        for path in &paths {
+            std::fs::write(path, b"fixture").unwrap();
+        }
+        let mut trip = sample_trip(vec![
+            sample_segment(paths[0].to_str().unwrap(), 0),
+            sample_segment(paths[1].to_str().unwrap(), 60),
+        ]);
+        let id = trip.id.to_string();
+        let db = crate::db::open_in_memory_with_root(root.path()).unwrap();
+        let mut conn = db.lock().unwrap();
+        persist_and_gc(&mut conn, &[trip.clone()], 1000, root.path()).unwrap();
+        crate::db::trip_gps::upsert(&conn, &id, &[], crate::gps::GPS_PARSER_VERSION).unwrap();
+        trip.segments.pop();
+        persist_and_gc(&mut conn, &[trip.clone()], 2000, root.path()).unwrap();
+        assert!(
+            !crate::db::trip_gps::has_current(&conn, &id, crate::gps::GPS_PARSER_VERSION).unwrap()
+        );
+        crate::db::trip_gps::upsert(&conn, &id, &[], crate::gps::GPS_PARSER_VERSION).unwrap();
+        trip.segments[0].start_time += chrono::Duration::seconds(1);
+        persist_and_gc(&mut conn, &[trip.clone()], 3000, root.path()).unwrap();
+        assert!(
+            !crate::db::trip_gps::has_current(&conn, &id, crate::gps::GPS_PARSER_VERSION).unwrap()
+        );
+        crate::db::trip_gps::upsert(&conn, &id, &[], crate::gps::GPS_PARSER_VERSION).unwrap();
+        let other = sample_trip(vec![sample_segment(paths[2].to_str().unwrap(), 600)]);
+        crate::db::manual_trip_merges::insert_merge(&conn, trip.id, other.id, 3500).unwrap();
+        let merged = persist_and_gc(&mut conn, &[trip, other], 4000, root.path()).unwrap();
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].segments.len(), 2);
+        assert!(
+            !crate::db::trip_gps::has_current(&conn, &id, crate::gps::GPS_PARSER_VERSION).unwrap()
+        );
+        assert!(crate::db::trip_gps::load(&conn, &id).unwrap().is_some());
+    }
+
+    #[test]
+    fn reimport_after_explicit_original_deletion_invalidates_added_clips() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first.mp4");
+        let second = root.path().join("second.mp4");
+        std::fs::write(&first, b"fixture").unwrap();
+        std::fs::write(&second, b"fixture").unwrap();
+        let mut trip = sample_trip(vec![sample_segment(first.to_str().unwrap(), 0)]);
+        let id = trip.id.to_string();
+        let db = crate::db::open_in_memory_with_root(root.path()).unwrap();
+        let mut conn = db.lock().unwrap();
+        persist_and_gc(&mut conn, &[trip.clone()], 1000, root.path()).unwrap();
+        crate::db::trip_gps::upsert(&conn, &id, &[], crate::gps::GPS_PARSER_VERSION).unwrap();
+        conn.execute("UPDATE segments SET master_path = '', is_tombstone = 1", [])
+            .unwrap();
+        trip.segments
+            .push(sample_segment(second.to_str().unwrap(), 60));
+        persist_and_gc(&mut conn, &[trip], 2000, root.path()).unwrap();
+        assert!(
+            !crate::db::trip_gps::has_current(&conn, &id, crate::gps::GPS_PARSER_VERSION).unwrap()
+        );
+        assert_eq!(
+            conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))
+                .unwrap(),
+            13
+        );
     }
 }

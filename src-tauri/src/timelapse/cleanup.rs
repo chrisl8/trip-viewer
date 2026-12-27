@@ -968,15 +968,33 @@ pub fn backfill_one_trip(db: &DbHandle, trip_id: &str) -> Result<bool, AppError>
     if segments.is_empty() {
         return Ok(false);
     }
-    let stitched = worker::stitch_trip_gps(&segments);
+    if segments
+        .iter()
+        .any(|s| !std::path::Path::new(&s.master_path).is_file())
+    {
+        return Ok(false);
+    }
+    {
+        let conn = db
+            .lock()
+            .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
+        let tombstones: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM segments WHERE trip_id = ?1 AND is_tombstone = 1)",
+            params![trip_id],
+            |r| r.get(0),
+        )?;
+        if tombstones || db::trip_gps::has_current(&conn, trip_id, GPS_PARSER_VERSION)? {
+            return Ok(false);
+        }
+    }
+    if let Err(e) = worker::load_or_extract_trip_gps(db, trip_id) {
+        eprintln!("[timelapse] gps backfill: extraction({trip_id}) failed: {e}");
+        return Ok(false);
+    }
     let conn = db
         .lock()
         .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
-    if let Err(e) = db::trip_gps::upsert(&conn, trip_id, &stitched, GPS_PARSER_VERSION) {
-        eprintln!("[timelapse] gps backfill: upsert({trip_id}) failed: {e}");
-        return Ok(false);
-    }
-    Ok(true)
+    db::trip_gps::has_current(&conn, trip_id, GPS_PARSER_VERSION)
 }
 
 #[cfg(test)]

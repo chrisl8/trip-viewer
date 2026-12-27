@@ -59,10 +59,24 @@ const MAX_MOOV_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_SAMPLES: usize = 500_000;
 
 pub fn extract(path: &Path) -> Result<Vec<GpsPoint>, AppError> {
+    extract_with_policy(path, false)
+}
+
+/// Keep tolerant live decoding separate from all-or-nothing archival reads.
+pub(crate) fn extract_complete(path: &Path) -> Result<Vec<GpsPoint>, AppError> {
+    extract_with_policy(path, true)
+}
+
+fn extract_with_policy(path: &Path, complete: bool) -> Result<Vec<GpsPoint>, AppError> {
     let mut file = File::open(path)?;
     let moov = match read_moov(&mut file)? {
         Some(m) => m,
         None => {
+            if complete {
+                return Err(AppError::Parse(
+                    "70mai GPS: missing or unreadable moov box".into(),
+                ));
+            }
             eprintln!("70mai gps: no moov box in {}", path.display());
             return Ok(vec![]);
         }
@@ -87,8 +101,14 @@ pub fn extract(path: &Path) -> Result<Vec<GpsPoint>, AppError> {
         if (size as usize) < SAMPLE_HEAD_LEN {
             continue;
         }
-        if file.seek(SeekFrom::Start(offset)).is_err() || file.read_exact(&mut head).is_err() {
-            // Truncated file: keep what we have.
+        if let Err(e) = file
+            .seek(SeekFrom::Start(offset))
+            .and_then(|_| file.read_exact(&mut head))
+        {
+            if complete {
+                return Err(e.into());
+            }
+            // Tolerant live callers can still use the samples read so far.
             break;
         }
 
@@ -483,6 +503,7 @@ mod tests {
         let s = sample(b'A', 453_000_000, 103_000_000, 0, 0);
         let clip = write_clip(b"vide", &[s], 1000);
         assert!(extract(clip.path()).unwrap().is_empty());
+        assert!(extract_complete(clip.path()).unwrap().is_empty());
     }
 
     #[test]
@@ -495,6 +516,10 @@ mod tests {
         clip.as_file().set_len(len - 480).unwrap();
         let pts = extract(clip.path()).unwrap();
         assert_eq!(pts.len(), 1);
+        assert!(
+            extract_complete(clip.path()).is_err(),
+            "partial live GPS must not become a complete archive track"
+        );
     }
 
     #[test]
