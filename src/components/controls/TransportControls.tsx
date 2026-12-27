@@ -14,6 +14,8 @@ interface Props {
    *  the trip-time preservation + curve load + video-seek coordination;
    *  this component just surfaces the pick. */
   onSourceChange: (mode: SourceMode) => void;
+  /** Show every camera fullscreen. Left out when there is only one. */
+  onAllFullscreen?: () => void;
 }
 
 function formatTime(s: number): string {
@@ -65,7 +67,7 @@ function tierAvailability(
   return { mode: tier, enabled: true };
 }
 
-export function TransportControls({ engine, onSourceChange }: Props) {
+export function TransportControls({ engine, onSourceChange, onAllFullscreen }: Props) {
   const isPlaying = useStore((s) => s.isPlaying);
   const currentTime = useStore((s) => s.currentTime);
   const trips = useStore((s) => s.trips);
@@ -153,6 +155,19 @@ export function TransportControls({ engine, onSourceChange }: Props) {
       <div className="ml-auto shrink-0 font-mono text-xs tabular-nums text-neutral-400">
         {formatTime(tripTime)} / {formatTime(totalDuration)}
       </div>
+
+      {onAllFullscreen && (
+        <button
+          type="button"
+          title="Show all cameras fullscreen (F). Press F or Escape to leave."
+          // Don't take keyboard focus, or Space would press this again.
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={onAllFullscreen}
+          className="shrink-0 rounded-md border border-neutral-700 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-800"
+        >
+          Fullscreen
+        </button>
+      )}
     </div>
   );
 }

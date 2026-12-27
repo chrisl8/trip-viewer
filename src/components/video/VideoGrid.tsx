@@ -1,4 +1,5 @@
-import { CSSProperties, MutableRefObject, useEffect } from "react";
+import { CSSProperties, MutableRefObject, useEffect, useRef, useState } from "react";
+import clsx from "clsx";
 import type { Segment } from "../../types/model";
 import { ChannelPanel } from "./ChannelPanel";
 import { useStore } from "../../state/store";
@@ -38,6 +39,9 @@ interface Props {
    *  Stable identity across renders so useSyncEngine doesn't re-run. */
   channelRefs: MutableRefObject<Map<string, HTMLVideoElement | null>>;
   activeSegment: Segment | null;
+  /** Filled in here with a function that shows every camera fullscreen, or
+   *  leaves fullscreen. */
+  toggleAllFullscreenRef: MutableRefObject<(() => void) | null>;
 }
 
 /**
@@ -70,12 +74,47 @@ function gridStyle(
   return { gridColumn: 2, gridRow: secondaryIndex + 1 };
 }
 
-export function VideoGrid({ channelRefs, activeSegment }: Props) {
+export function VideoGrid({ channelRefs, activeSegment, toggleAllFullscreenRef }: Props) {
   const primaryChannel = useStore((s) => s.primaryChannel);
   const setPrimaryChannel = useStore((s) => s.setPrimaryChannel);
   const videoPort = useStore((s) => s.videoPort);
 
+  // Always use canonical (Rust-sorted) order. The store's `primaryChannel`
+  // label just tells us which of the rendered panels gets the primary
+  // slot — it doesn't change tree order.
+  const channels = activeSegment?.channels ?? [];
+  const effectivePrimary =
+    channels.find((c) => c.label === primaryChannel)?.label ??
+    channels[0]?.label;
+
   const windowFullscreen = useWindowFullscreen();
+  // Linux only: what fills the window, every camera or just the main one.
+  const [allCameras, setAllCameras] = useState(false);
+  const gridRef = useRef<HTMLDivElement | null>(null);
+
+  function toggleFullscreen(all: boolean) {
+    if (!effectivePrimary) return; // nothing to show
+    if (IS_LINUX) {
+      setAllCameras(all);
+      windowFullscreen.toggle();
+      return;
+    }
+    if (document.fullscreenElement) {
+      void document.exitFullscreen();
+      return;
+    }
+    // Fullscreen the panel, not the <video>, so the zoom controls stay
+    // available.
+    const panel = channelRefs.current.get(effectivePrimary ?? "")?.parentElement;
+    void (all ? gridRef.current : panel)?.requestFullscreen();
+  }
+
+  useEffect(() => {
+    toggleAllFullscreenRef.current = () => toggleFullscreen(true);
+    return () => {
+      toggleAllFullscreenRef.current = null;
+    };
+  });
 
   // On first render of a segment (or when primaryChannel is null from a
   // trip/segment change), initialize primary to the first channel in
@@ -107,14 +146,6 @@ export function VideoGrid({ channelRefs, activeSegment }: Props) {
     );
   }
 
-  // Always use canonical (Rust-sorted) order. The store's `primaryChannel`
-  // label just tells us which of the rendered panels gets the primary
-  // slot — it doesn't change tree order.
-  const channels = activeSegment.channels;
-  const effectivePrimary =
-    channels.find((c) => c.label === primaryChannel)?.label ??
-    channels[0]?.label;
-
   const secondaries = channels.filter((c) => c.label !== effectivePrimary);
 
   function setRef(label: string) {
@@ -127,21 +158,6 @@ export function VideoGrid({ channelRefs, activeSegment }: Props) {
     };
   }
 
-  function handleMainDoubleClick() {
-    if (IS_LINUX) {
-      windowFullscreen.toggle();
-      return;
-    }
-    if (document.fullscreenElement) {
-      document.exitFullscreen();
-      return;
-    }
-    // Fullscreen the panel, not the <video>, so the zoom controls stay
-    // available.
-    const video = channelRefs.current.get(effectivePrimary);
-    void video?.parentElement?.requestFullscreen();
-  }
-
   // Row template: if primary takes full height and there are N
   // secondaries, we need N rows. Minimum of 2 rows for aesthetic
   // symmetry when there's only 1 secondary.
@@ -150,7 +166,11 @@ export function VideoGrid({ channelRefs, activeSegment }: Props) {
 
   return (
     <div
-      className="col-span-2 grid grid-cols-[2fr_1fr] gap-2"
+      ref={gridRef}
+      className={clsx(
+        "col-span-2 grid grid-cols-[2fr_1fr] gap-2",
+        windowFullscreen.active && allCameras && "fixed inset-0 z-[1100] bg-black",
+      )}
       style={{ gridTemplateRows }}
     >
       {channels.map((channel) => {
@@ -169,9 +189,9 @@ export function VideoGrid({ channelRefs, activeSegment }: Props) {
               label={channel.label}
               src={videoSrcFor(channel.filePath, videoPort)}
               isMaster={isPrimary}
-              fillWindow={isPrimary && windowFullscreen.active}
+              fillWindow={isPrimary && windowFullscreen.active && !allCameras}
               onClick={isPrimary ? undefined : () => setPrimaryChannel(channel.label)}
-              onDoubleClick={isPrimary ? handleMainDoubleClick : undefined}
+              onDoubleClick={isPrimary ? () => toggleFullscreen(false) : undefined}
             />
           </div>
         );

@@ -6,7 +6,12 @@ import { concatToFile, fileToConcat } from "../../utils/speedCurve";
 
 const SPEEDS: PlaybackSlice["speed"][] = [0.5, 1, 2, 4];
 
-export function KeyboardShortcuts({ engine }: { engine: SyncEngine | null }) {
+interface Props {
+  engine: SyncEngine | null;
+  onAllFullscreen: () => void;
+}
+
+export function KeyboardShortcuts({ engine, onAllFullscreen }: Props) {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
@@ -19,6 +24,11 @@ export function KeyboardShortcuts({ engine }: { engine: SyncEngine | null }) {
 
       if (e.code === "KeyD") {
         store.toggleDriftHud();
+        return;
+      }
+
+      if (e.code === "KeyF" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) {
+        onAllFullscreen();
         return;
       }
 
@@ -80,7 +90,7 @@ export function KeyboardShortcuts({ engine }: { engine: SyncEngine | null }) {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [engine]);
+  }, [engine, onAllFullscreen]);
 
   return null;
 }

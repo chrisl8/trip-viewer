@@ -7,6 +7,7 @@ const shortcuts = [
   { keys: "\u2190 / \u2192", action: "Seek 5 seconds" },
   { keys: "Shift + \u2190 / \u2192", action: "Seek 30 seconds" },
   { keys: "[ / ]", action: "Decrease / Increase speed" },
+  { keys: "F", action: "Show all cameras fullscreen" },
   { keys: "D", action: "Toggle drift HUD" },
 ];
 
@@ -15,7 +16,7 @@ const interactions = [
   { gesture: "Shift-click a trip", action: "Select a range of trips" },
   { gesture: "Ctrl/Cmd-click a trip", action: "Add or remove one trip" },
   { gesture: "Click side video", action: "Make it the main view" },
-  { gesture: "Double-click main video", action: "Toggle fullscreen" },
+  { gesture: "Double-click main video", action: "Show only that video fullscreen" },
   { gesture: "Escape", action: "Exit fullscreen" },
 ];
 

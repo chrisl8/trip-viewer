@@ -49,6 +49,7 @@ export function PlayerShell() {
   // VideoGrid. Stable across renders so useSyncEngine's deps array doesn't
   // churn. Keyed by channel label so it works for any channel count.
   const channelRefs = useRef<Map<string, HTMLVideoElement | null>>(new Map());
+  const toggleAllFullscreenRef = useRef<(() => void) | null>(null);
   const shouldAutoPlay = useRef(false);
   const pendingSeekRef = useRef<number | null>(null);
   // True when we entered the current tier mode automatically because
@@ -583,6 +584,11 @@ export function PlayerShell() {
     }
   }, [trip, sourceMode, timelapseJobs, activeSegmentId, onSourceChange]);
 
+  const toggleAllFullscreen = useCallback(
+    () => toggleAllFullscreenRef.current?.(),
+    [],
+  );
+
   // No trip loaded — render the orientation panel instead of an empty
   // VideoGrid + MapPanel (which used to leave a "No GPS data" dead
   // column on the right and shift the layout once a trip arrived).
@@ -619,6 +625,7 @@ export function PlayerShell() {
         <VideoGrid
           channelRefs={channelRefs}
           activeSegment={activeSegmentForVideo}
+          toggleAllFullscreenRef={toggleAllFullscreenRef}
         />
         {showMap && <MapPanel activeSegment={activeSegmentForUi} />}
         <DriftHud />
@@ -634,8 +641,16 @@ export function PlayerShell() {
           <Timeline onSeekTripTime={seekToTripTime} />
         </div>
       </div>
-      <TransportControls engine={engine} onSourceChange={onSourceChange} />
-      <KeyboardShortcuts engine={engine} />
+      <TransportControls
+        engine={engine}
+        onSourceChange={onSourceChange}
+        onAllFullscreen={
+          (activeSegmentForVideo?.channels.length ?? 0) > 1
+            ? toggleAllFullscreen
+            : undefined
+        }
+      />
+      <KeyboardShortcuts engine={engine} onAllFullscreen={toggleAllFullscreen} />
     </div>
   );
 }
