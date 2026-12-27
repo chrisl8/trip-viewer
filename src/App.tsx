@@ -16,7 +16,7 @@ import { UnknownFilesDialog } from "./components/import/UnknownFilesDialog";
 import { ImportSummary } from "./components/import/ImportSummary";
 import { IssuesView } from "./components/issues/IssuesView";
 import { ScanView } from "./components/scan/ScanView";
-import { ReviewView } from "./components/review/ReviewView";
+import { ManageView } from "./components/manage/ManageView";
 import { PlacesView } from "./components/places/PlacesView";
 import { TimelapseView } from "./components/timelapse/TimelapseView";
 import { SettingsView } from "./components/settings/SettingsView";
@@ -384,8 +384,8 @@ function App() {
             <IssuesView />
           ) : mainView === "scan" ? (
             <ScanView />
-          ) : mainView === "review" ? (
-            <ReviewView />
+          ) : mainView === "manage" ? (
+            <ManageView />
           ) : mainView === "places" ? (
             <PlacesView />
           ) : mainView === "settings" ? (

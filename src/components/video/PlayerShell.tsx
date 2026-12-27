@@ -22,7 +22,7 @@ import { KeyboardShortcuts } from "../controls/KeyboardShortcuts";
 import { TransportControls } from "../controls/TransportControls";
 import { DriftHud } from "../hud/DriftHud";
 import { MapPanel } from "../map/MapPanel";
-import { SegmentTagBar } from "../review/SegmentTagBar";
+import { SegmentTagBar } from "../manage/SegmentTagBar";
 import { Timeline } from "../timeline/Timeline";
 import { WelcomePanel } from "../welcome/WelcomePanel";
 import { decideShowMap } from "./decideShowMap";

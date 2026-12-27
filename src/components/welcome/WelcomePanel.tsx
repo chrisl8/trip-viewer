@@ -59,8 +59,8 @@ export function WelcomePanel() {
               detect events, motion, audio silence, and known places.
             </li>
             <li>
-              <span className="font-medium text-emerald-300">Review</span>{" "}
-              tab — browse every segment with tags and bulk actions.
+              <span className="font-medium text-emerald-300">Manage</span>{" "}
+              tab — find, tag and delete trips or single segments.
             </li>
             <li>
               <span className="font-medium text-violet-300">Timelapse</span>{" "}

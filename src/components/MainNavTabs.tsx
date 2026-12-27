@@ -16,7 +16,7 @@ interface TabSpec {
 }
 
 // Main workflow tabs (left cluster). Player is the canvas; Scan,
-// Review, and Timelapse are the analyze → triage → produce phases.
+// Manage, and Timelapse are the analyze → triage → produce phases.
 const MAIN_TABS: TabSpec[] = [
   {
     view: "player",
@@ -29,8 +29,8 @@ const MAIN_TABS: TabSpec[] = [
     accent: { border: "border-sky-500", text: "text-sky-300" },
   },
   {
-    view: "review",
-    label: "Review",
+    view: "manage",
+    label: "Manage",
     accent: { border: "border-emerald-500", text: "text-emerald-300" },
   },
   {
@@ -64,7 +64,7 @@ const UTILITY_TABS: TabSpec[] = [
 
 /**
  * Horizontal tab strip rendered at the top of `<main>`. Replaces the
- * sidebar-header Scan/Review/Timelapse button row and the per-view
+ * sidebar-header Scan/Manage/Timelapse button row and the per-view
  * "X Close" buttons. The active tab is the navigation indicator —
  * clicking another tab is the way to leave a view, no Close button
  * needed.

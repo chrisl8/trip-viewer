@@ -263,7 +263,7 @@ export function ScanView() {
         <h1 className="text-lg font-semibold">Scan library</h1>
         <p className="text-xs text-neutral-500">
           Analyze segments to attach tags. Tags surface in the sidebar,
-          timeline, and Review view.
+          timeline, and Manage tab.
         </p>
       </header>
 

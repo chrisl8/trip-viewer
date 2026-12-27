@@ -2,7 +2,7 @@ import type {
   TimelapseChannel,
   TimelapseTier,
   TripCoverage,
-} from "../../ipc/timelapse";
+} from "../ipc/timelapse";
 
 const CAMERA_NAMES: Record<TimelapseChannel, string> = {
   F: "front",

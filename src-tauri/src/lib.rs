@@ -1,6 +1,7 @@
 mod app_settings;
 mod archive;
 mod db;
+mod deletion;
 mod error;
 mod export;
 mod flatpak;

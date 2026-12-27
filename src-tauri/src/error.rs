@@ -45,6 +45,11 @@ pub enum AppError {
     #[error("not deleted, timelapses are incomplete: {0}")]
     IncompleteTimelapses(String),
 
+    /// Clips tagged Keep were about to be deleted without the user having
+    /// accepted it.
+    #[error("not deleted, {0} of these segments are marked Keep")]
+    KeptClips(usize),
+
     /// A command that operates on the active archive was invoked while
     /// no archive is open. The frontend's empty state catches this and
     /// prompts the user to open an archive.

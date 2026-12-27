@@ -1,10 +1,8 @@
 import { createPortal } from "react-dom";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import clsx from "clsx";
-import { useStore } from "../../state/store";
 import type { Trip } from "../../types/model";
-import { DeleteOriginalsDialog } from "../review/DeleteOriginalsDialog";
-import { DeleteTripDialog } from "../review/DeleteTripDialog";
+import { ConfirmDeleteDialog } from "../manage/ConfirmDeleteDialog";
 import { ExportClipDialog } from "./ExportClipDialog";
 
 interface Props {
@@ -23,20 +21,14 @@ interface Props {
  */
 export function TripActionsMenu({ trip, variant = "kebab" }: Props) {
   const [open, setOpen] = useState(false);
-  const [showDeleteOriginals, setShowDeleteOriginals] = useState(false);
-  const [showDeleteTrip, setShowDeleteTrip] = useState(false);
+  const [deleting, setDeleting] = useState<"originals" | "trips" | null>(null);
   const [showExport, setShowExport] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   // When the trip row sits near the bottom of the viewport, dropping the
   // popover down would paint it below the window. Flip it above the button
   // in that case (decided on open from the button's measured position).
   const [dropUp, setDropUp] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
-
-  const deleteOriginalsForTrip = useStore((s) => s.deleteOriginalsForTrip);
-  const deleteTripCompletely = useStore((s) => s.deleteTripCompletely);
 
   // Close popover on outside click. Pointerdown so it races ahead of
   // re-renders triggered by inner clicks.
@@ -65,55 +57,6 @@ export function TripActionsMenu({ trip, variant = "kebab" }: Props) {
   }, [open]);
 
   const archive = trip.archiveOnly === true;
-
-  async function onConfirmDeleteOriginals(acceptIncomplete: boolean) {
-    setBusy(true);
-    setErrorMessage(null);
-    try {
-      const report = await deleteOriginalsForTrip(trip.id, acceptIncomplete);
-      if (report.failures.length > 0) {
-        setErrorMessage(
-          report.failures.length === 1
-            ? `Failed: ${report.failures[0].message}`
-            : `${report.failures.length} files could not be moved to trash`,
-        );
-        // Don't auto-close on partial failure — user needs to see what
-        // happened. They can dismiss with Cancel.
-        return;
-      }
-      setShowDeleteOriginals(false);
-    } catch (e) {
-      setErrorMessage(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function onConfirmDeleteTrip() {
-    setBusy(true);
-    setErrorMessage(null);
-    try {
-      const report = await deleteTripCompletely(trip.id);
-      if (report.failures.length > 0) {
-        setErrorMessage(
-          report.failures.length === 1
-            ? `Failed: ${report.failures[0].message}`
-            : `${report.failures.length} files could not be moved to trash`,
-        );
-        // Trip rows are removed even on partial file-trash failure
-        // (the store action only removes them when tripRemoved=true,
-        // which the backend sets after the DB transaction commits).
-        // So the dialog stays open to surface the failure list, but
-        // the trip is already gone from the sidebar.
-        return;
-      }
-      setShowDeleteTrip(false);
-    } catch (e) {
-      setErrorMessage(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
 
   return (
     <>
@@ -159,8 +102,7 @@ export function TripActionsMenu({ trip, variant = "kebab" }: Props) {
               <button
                 onClick={() => {
                   setOpen(false);
-                  setErrorMessage(null);
-                  setShowDeleteOriginals(true);
+                  setDeleting("originals");
                 }}
                 className="block w-full px-3 py-1.5 text-left text-sm text-neutral-200 hover:bg-neutral-800"
               >
@@ -173,8 +115,7 @@ export function TripActionsMenu({ trip, variant = "kebab" }: Props) {
             <button
               onClick={() => {
                 setOpen(false);
-                setErrorMessage(null);
-                setShowDeleteTrip(true);
+                setDeleting("trips");
               }}
               className="block w-full px-3 py-1.5 text-left text-sm text-red-300 hover:bg-neutral-800"
             >
@@ -189,35 +130,17 @@ export function TripActionsMenu({ trip, variant = "kebab" }: Props) {
 
       {/* Rendered on <body>: the trip list fades this menu out when the
           mouse isn't over the row, which would hide an open dialog too. */}
-      {createPortal(
-        <>
-          {showExport && (
-            <ExportClipDialog trip={trip} onClose={() => setShowExport(false)} />
-          )}
-          {showDeleteOriginals && (
-            <DeleteOriginalsDialog
-              trip={trip}
-              busy={busy}
-              errorMessage={errorMessage}
-              onCancel={() => {
-                if (!busy) setShowDeleteOriginals(false);
-              }}
-              onConfirm={(accept) => void onConfirmDeleteOriginals(accept)}
-            />
-          )}
-          {showDeleteTrip && (
-            <DeleteTripDialog
-              trip={trip}
-              busy={busy}
-              errorMessage={errorMessage}
-              onCancel={() => {
-                if (!busy) setShowDeleteTrip(false);
-              }}
-              onConfirm={() => void onConfirmDeleteTrip()}
-            />
-          )}
-        </>,
-        document.body,
+      {showExport &&
+        createPortal(
+          <ExportClipDialog trip={trip} onClose={() => setShowExport(false)} />,
+          document.body,
+        )}
+      {deleting && (
+        <ConfirmDeleteDialog
+          kind={deleting}
+          items={[{ trip, segments: trip.segments }]}
+          onClose={() => setDeleting(null)}
+        />
       )}
     </>
   );
