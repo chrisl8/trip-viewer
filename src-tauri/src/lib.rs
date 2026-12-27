@@ -22,6 +22,7 @@ mod storage;
 mod tags;
 mod timelapse;
 mod trips;
+mod speed_unit;
 mod video_display;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod video_server;
@@ -317,6 +318,8 @@ pub fn run() {
             storage::get_library_storage_summary,
             startup::get_startup_status,
             get_video_port,
+            speed_unit::get_speed_unit,
+            speed_unit::set_speed_unit,
             video_display::get_video_display,
             video_display::set_video_display,
             video_display::confirm_video_display,

@@ -7,7 +7,13 @@ import {
   type VideoDisplay,
   type VideoDisplayInfo,
 } from "../../ipc/videoDisplay";
+import {
+  getSpeedUnit,
+  setSpeedUnit,
+  type SpeedUnitInfo,
+} from "../../ipc/speedUnit";
 import { useStore } from "../../state/store";
+import type { SpeedUnit } from "../../utils/speedUnit";
 
 interface Option<T extends string> {
   value: T;
@@ -87,8 +93,9 @@ export function SettingsView() {
             {error}
           </div>
         )}
+        <SpeedUnitSettings onError={setError} />
         {info && (
-          <section className="max-w-2xl">
+          <section className="mt-8 max-w-2xl">
             <h2 className="text-base font-semibold">Video display</h2>
             <p className="mt-1 text-sm text-neutral-400">
               Graphics drivers on Linux differ in what they handle well. Leave
@@ -163,6 +170,50 @@ export function SettingsView() {
         )}
       </div>
     </div>
+  );
+}
+
+const SPEED_OPTIONS: Option<SpeedUnit>[] = [
+  { value: "kmh", label: "km/h", help: "Kilometers per hour." },
+  { value: "mph", label: "mph", help: "Miles per hour." },
+];
+
+function SpeedUnitSettings({
+  onError,
+}: {
+  onError: (message: string | null) => void;
+}) {
+  const [info, setInfo] = useState<SpeedUnitInfo | null>(null);
+
+  useEffect(() => {
+    getSpeedUnit()
+      .then(setInfo)
+      .catch((e) => onError(String(e)));
+  }, [onError]);
+
+  if (!info) return null;
+  const { auto } = info;
+
+  function choose(saved: SpeedUnitInfo["saved"]) {
+    onError(null);
+    setInfo({ saved, auto });
+    useStore.setState({ speedUnit: saved === "auto" ? auto : saved });
+    setSpeedUnit(saved).catch((e) => onError(String(e)));
+  }
+
+  return (
+    <section className="max-w-2xl">
+      <h2 className="text-base font-semibold">Map</h2>
+      <Choice
+        title="Speed unit"
+        options={SPEED_OPTIONS}
+        saved={info.saved}
+        auto={auto}
+        autoReason="based on its region"
+        override={null}
+        onChange={choose}
+      />
+    </section>
   );
 }
 

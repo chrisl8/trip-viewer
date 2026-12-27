@@ -43,6 +43,7 @@ import {
   onStartupProgress,
   type StartupSnapshot,
 } from "./ipc/startup";
+import { getSpeedUnit } from "./ipc/speedUnit";
 import { StartupSplash } from "./components/StartupSplash";
 
 function App() {
@@ -97,6 +98,11 @@ function App() {
         useStore.setState({ libraryFirstLoadDone: true });
       });
     void useStore.getState().loadUserApplicableTags();
+    getSpeedUnit()
+      .then(({ saved, auto }) =>
+        useStore.setState({ speedUnit: saved === "auto" ? auto : saved }),
+      )
+      .catch((e) => console.error("speed unit not loaded", e));
     void useStore.getState().refreshPlaces();
     // Load ffmpeg path + capabilities eagerly so that by the time the
     // user navigates into TimelapseView the store already reflects the

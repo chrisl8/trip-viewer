@@ -59,6 +59,8 @@ pub struct AppSettings {
     /// Set while a change to `video_display` is waiting to be confirmed.
     #[serde(default)]
     pub video_display_trial: Option<crate::video_display::Trial>,
+    #[serde(default)]
+    pub speed_unit: crate::speed_unit::SpeedUnit,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
