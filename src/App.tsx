@@ -23,6 +23,7 @@ import { SettingsView } from "./components/settings/SettingsView";
 import { VideoDisplayTrial } from "./components/settings/VideoDisplayTrial";
 import { useStore } from "./state/store";
 import { formatBytes } from "./utils/format";
+import { loadGps } from "./utils/loadGps";
 import { KIND_META, kindCounts } from "./utils/issueKinds";
 import {
   onScanStart,
@@ -62,6 +63,15 @@ function App() {
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [version, setVersion] = useState("");
   const [startup, setStartup] = useState<StartupSnapshot | null>(null);
+
+  // However the open trip changed: picked, merged, rescanned, or next in line
+  // after a delete.
+  const loadedTrip = useStore((s) =>
+    s.trips.find((t) => t.id === s.loadedTripId),
+  );
+  useEffect(() => {
+    if (loadedTrip) void loadGps(loadedTrip);
+  }, [loadedTrip]);
 
   useEffect(() => {
     getVersion().then(setVersion);

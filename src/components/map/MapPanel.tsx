@@ -8,6 +8,7 @@ import { VehicleMarker } from "./VehicleMarker";
 import { TrackPolyline } from "./TrackPolyline";
 import { SpeedReadout } from "../hud/SpeedReadout";
 import { HeadingReadout } from "../hud/HeadingReadout";
+import { allGpsRead } from "../../utils/loadGps";
 import { computeTripTime } from "../../utils/tripTime";
 import "leaflet/dist/leaflet.css";
 
@@ -86,22 +87,23 @@ interface Props {
   activeSegment: Segment | null;
 }
 
-type GpsProgress = { done: number; total: number } | null;
-
-function progressText({ done, total }: NonNullable<GpsProgress>) {
-  return `Reading GPS: ${done} of ${total} clips`;
+function loadingText(progress: { done: number; total: number } | null) {
+  return progress
+    ? `Reading GPS: ${progress.done} of ${progress.total} clips`
+    : "Loading GPS…";
 }
 
 function GpsMissingRibbon({
   gpsPoints,
   interpolationTime,
   activeSegment,
-  progress,
+  loading,
 }: {
   gpsPoints: GpsPoint[];
   interpolationTime: number;
   activeSegment: Segment | null;
-  progress: GpsProgress;
+  /** What to say while GPS is still being read, or null when it all was. */
+  loading: string | null;
 }) {
   const interp = useMemo(
     () =>
@@ -109,10 +111,10 @@ function GpsMissingRibbon({
     [gpsPoints, interpolationTime, activeSegment],
   );
 
-  if (progress) {
+  if (loading) {
     return (
       <div className="pointer-events-none absolute left-0 right-0 top-0 z-[1000] bg-neutral-900/80 px-3 py-1 text-center text-xs text-neutral-200">
-        {progressText(progress)}
+        {loading}
       </div>
     );
   }
@@ -215,6 +217,11 @@ export function MapPanel({ activeSegment }: Props) {
   // silently fail to paint until you click away and back). The
   // "No GPS data" caption renders on top instead of replacing it.
   const hasTripGps = tripGpsPoints.length > 0;
+  // "No GPS data" is only true once every clip was read.
+  const loading =
+    gpsProgress || (trip && !allGpsRead(trip, gpsByFile))
+      ? loadingText(gpsProgress)
+      : null;
 
   return (
     <div className="relative h-full w-full overflow-hidden rounded-md">
@@ -239,23 +246,26 @@ export function MapPanel({ activeSegment }: Props) {
             tripGpsPoints={tripGpsPoints}
             interpolationTime={consumerInterpTime}
             activeSegment={activeSegment}
-            reading={gpsProgress !== null}
+            reading={loading !== null}
           />
         )}
       </MapContainer>
 
+      {/* Covers the map, which has no place to show yet. */}
       {!hasTripGps && (
-        <div className="pointer-events-none absolute inset-0 z-[1000] flex items-center justify-center bg-neutral-900/70 text-xs text-neutral-400">
-          {gpsProgress ? progressText(gpsProgress) : "No GPS data"}
+        <div className="pointer-events-none absolute inset-0 z-[1000] flex items-center justify-center bg-neutral-900 p-3 text-center text-sm text-neutral-200">
+          {loading ?? "No GPS data for this trip"}
         </div>
       )}
 
-      <GpsMissingRibbon
-        gpsPoints={consumerGpsPoints}
-        interpolationTime={consumerInterpTime}
-        activeSegment={activeSegment}
-        progress={hasTripGps ? gpsProgress : null}
-      />
+      {hasTripGps && (
+        <GpsMissingRibbon
+          gpsPoints={consumerGpsPoints}
+          interpolationTime={consumerInterpTime}
+          activeSegment={activeSegment}
+          loading={loading}
+        />
+      )}
 
       {activeSegment && <MiltonaDebugButton segment={activeSegment} />}
 

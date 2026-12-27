@@ -1,18 +1,27 @@
 import { type GpsRequest, loadTripGps, readTripGps } from "../ipc/gps";
 import { useStore } from "../state/store";
-import type { GpsBatchItem } from "../types/model";
+import type { GpsBatchItem, GpsPoint, Segment, Trip } from "../types/model";
 
-/** Counts opened trips, so that an older one stops showing its GPS. */
-let opened = 0;
+/** The trip's clips that can have GPS and still have their original. */
+function gpsClips(trip: Trip): Segment[] {
+  return trip.segments.filter((s) => s.gpsSupported && s.channels[0]?.filePath);
+}
 
-/** Open a trip in the player and load its GPS. */
-export async function openTrip(tripId: string) {
-  const id = ++opened;
-  const isCurrent = () => id === opened;
-  useStore.getState().selectTrip(tripId);
+/** Has every clip that can have GPS been read? Until then, a missing route
+ *  doesn't mean there is none. */
+export function allGpsRead(trip: Trip, gpsByFile: Record<string, GpsPoint[]>) {
+  return gpsClips(trip).every((s) => gpsByFile[s.channels[0].filePath]);
+}
+
+/** Counts loads, so that an older one stops showing its GPS. */
+let loads = 0;
+
+/** Load the GPS of the trip in the player. */
+export async function loadGps(trip: Trip) {
+  const id = ++loads;
+  const isCurrent = () => id === loads;
+  const tripId = trip.id;
   useStore.setState({ gpsProgress: null });
-  const trip = useStore.getState().trips.find((t) => t.id === tripId);
-  if (!trip) return;
 
   // Trip-stitched GPS from the timelapse encoder (migration 0012's
   // trip_gps table). Used by tiered playback (8x/16x/60x) and by
@@ -44,9 +53,7 @@ export async function openTrip(tripId: string) {
   // returned here when archived was available, which made every
   // trip with an archived GPS row show "No GPS data for this
   // segment" during Original playback.
-  const clips = trip.segments.filter(
-    (s) => s.gpsSupported && s.channels[0]?.filePath,
-  );
+  const clips = gpsClips(trip);
   const requests = clips.map((s) => ({
     path: s.channels[0].filePath,
     cameraKind: s.cameraKind,
@@ -98,6 +105,14 @@ async function readClips(
     });
   } catch (e) {
     console.error("GPS extraction failed:", e);
+    // Don't leave the map waiting for clips that won't come.
+    const { gpsByFile } = useStore.getState();
+    waiting.push(
+      ...requests
+        .filter((r) => !gpsByFile[r.path])
+        .map((r) => ({ filePath: r.path, points: [] })),
+      ...waiting.splice(0),
+    );
   }
   finished = true;
   clearTimeout(timer);

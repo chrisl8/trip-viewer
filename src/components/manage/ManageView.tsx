@@ -20,7 +20,6 @@ import {
   type ManageSortKey,
   NO_FILTER,
 } from "../../utils/manageRows";
-import { openTrip } from "../../utils/openTrip";
 import {
   CATEGORY_COLORS,
   categoryForTag,
@@ -55,6 +54,7 @@ function toggled(set: Set<string>, id: string): Set<string> {
  * ticked while the filter hides some of its clips.
  */
 export function ManageView() {
+  const selectTrip = useStore((s) => s.selectTrip);
   const trips = useStore((s) => s.trips);
   const jobs = useStore((s) => s.timelapseJobs);
   const scans = useStore((s) => s.scanCoverage);
@@ -251,7 +251,7 @@ export function ManageView() {
   }
 
   function watchClip(trip: Trip, clip: Segment) {
-    void openTrip(trip.id);
+    selectTrip(trip.id);
     // Let the trip change settle before picking the clip.
     setTimeout(() => useStore.getState().setActiveSegmentId(clip.id), 0);
   }
@@ -443,7 +443,7 @@ export function ManageView() {
                   }
                   setClipIds(next);
                 }}
-                onWatchTrip={() => void openTrip(row.trip.id)}
+                onWatchTrip={() => selectTrip(row.trip.id)}
                 onWatchClip={(clip) => watchClip(row.trip, clip)}
               />
             ))}

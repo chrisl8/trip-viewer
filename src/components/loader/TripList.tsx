@@ -7,7 +7,6 @@ import { TripBadges } from "../sidebar/TripBadges";
 import { TripActionsMenu } from "../trip/TripActionsMenu";
 import { MergeTripsDialog } from "../trip/MergeTripsDialog";
 import { ConfirmDeleteDialog } from "../manage/ConfirmDeleteDialog";
-import { openTrip } from "../../utils/openTrip";
 import { formatBytes, formatTripStart } from "../../utils/format";
 import { keepVisible } from "../../utils/tripSelection";
 
@@ -67,6 +66,7 @@ function tripTimelapseCoverage(
 }
 
 export function TripList() {
+  const selectTrip = useStore((s) => s.selectTrip);
   const trips = useStore((s) => s.trips);
   const selectedTripId = useStore((s) => s.selectedTripId);
   const selectedTripIds = useStore((s) => s.selectedTripIds);
@@ -131,7 +131,7 @@ export function TripList() {
     // Plain click: open the trip and make it the anchor, so a follow-up
     // Shift-click ranges from here. Ticked trips stay ticked.
     useStore.setState({ tripSelectionAnchorId: tripId });
-    void openTrip(tripId);
+    selectTrip(tripId);
   }
 
   if (!libraryFirstLoadDone) {
