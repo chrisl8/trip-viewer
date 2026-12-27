@@ -1,7 +1,8 @@
 name: Verify updater (dry run)
 
-# Exercises scripts/verify-updater.sh end-to-end on every push/PR without cutting a
-# release tag. Catches shell-portability bugs (e.g. the Windows CRLF base64 bug
+# Exercises scripts/verify-updater.sh end-to-end without cutting a release tag.
+# Runs only when the updater scripts, tauri.conf.json or this file change; it
+# never builds the app, so other changes can't affect it. Catches shell-portability bugs (e.g. the Windows CRLF base64 bug
 # from v0.1.18) and tool-install bugs (e.g. apt-install-minisign on ubuntu-22.04)
 # in the cheap feedback loop instead of on an expensive tag push.
 #
@@ -13,9 +14,23 @@ name: Verify updater (dry run)
 on:
   push:
     branches: [main]
+    paths:
+      - 'scripts/verify-updater.sh'
+      - 'scripts/check-signing-key.sh'
+      - 'src-tauri/tauri.conf.json'
+      - '.github/workflows/verify-dry-run.yml'
   pull_request:
     branches: [main]
+    paths:
+      - 'scripts/verify-updater.sh'
+      - 'scripts/check-signing-key.sh'
+      - 'src-tauri/tauri.conf.json'
+      - '.github/workflows/verify-dry-run.yml'
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   dry-run:
