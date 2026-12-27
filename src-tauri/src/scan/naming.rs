@@ -344,7 +344,8 @@ impl FilenameParser for MiltonaParser {
 //             confirmed against a real sample; any other prefix is treated
 //             as Normal, like unknown Thinkware prefixes.
 //   NNNNNN  = 6-digit counter shared by every channel of the same minute
-//   C       = channel letter (F = Front, R = Rear, C = Cabin → Interior)
+//   C       = channel letter (F = Front, R or B = Rear, C = Cabin → Interior).
+//             The T800 uses `R` for the rear camera, the A410 uses `B` (back).
 //
 // The T800 writes each channel to its own folder (`Front/`, `Rear/`,
 // `Cabin/`), so one segment's files live in different directories. That is
@@ -388,7 +389,7 @@ impl FilenameParser for Mai70Parser {
 
         let channel_label = match chan {
             "F" => LABEL_FRONT.to_string(),
-            "R" => LABEL_REAR.to_string(),
+            "R" | "B" => LABEL_REAR.to_string(),
             "C" => LABEL_INTERIOR.to_string(),
             _ => return None,
         };
@@ -884,6 +885,15 @@ mod tests {
         let c = parse("NO20261018-221543-000352C.MP4").unwrap();
         assert_eq!(f.group_key, r.group_key);
         assert_eq!(r.group_key, c.group_key);
+    }
+
+    #[test]
+    fn parses_70mai_a410_rear_and_pairs_it_with_front() {
+        let f = parse("NO20261224-111040-000012F.MP4").unwrap();
+        let b = parse("NO20261224-111040-000012B.MP4").unwrap();
+        assert_eq!(b.channel_label, LABEL_REAR);
+        assert_eq!(b.camera_kind, CameraKind::Mai70);
+        assert_eq!(f.group_key, b.group_key);
     }
 
     #[test]
