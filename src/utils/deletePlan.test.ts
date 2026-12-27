@@ -1,0 +1,69 @@
+import { describe, expect, it } from "vitest";
+import type { Segment, Trip } from "../types/model";
+import { type DeleteFacts, type DeleteItem, planDelete } from "./deletePlan";
+
+const item = (id: string, extra: Partial<Trip> = {}): DeleteItem => {
+  const segments = [
+    { id: `${id}-1`, sizeBytes: 5, isEvent: false, channels: [{}, {}] },
+  ] as unknown as Segment[];
+  return { trip: { id, segments, ...extra } as Trip, segments };
+};
+const complete = (tripId: string) => ({ tripId, expected: 3, missing: [] });
+const incomplete = (tripId: string) => ({
+  tripId,
+  expected: 3,
+  missing: [{ tier: "8x" as const, channel: "F" as const, outdated: false }],
+});
+const facts = (extra: Partial<DeleteFacts> = {}): DeleteFacts => ({
+  timelapses: [complete("ok"), incomplete("bad")],
+  scans: [],
+  keptIds: new Set(),
+  eventIds: new Set(),
+  ...extra,
+});
+
+describe("planDelete", () => {
+  it("needs no tick when nothing is at risk", () => {
+    const plan = planDelete("trips", [item("ok")], facts(), false);
+    expect(plan).toMatchObject({ risks: [], blocked: false, segmentCount: 1, fileCount: 2, bytes: 5 });
+  });
+
+  it.each(["trips", "clips"] as const)("blocks %s with Keep clips until accepted", (kind) => {
+    const kept = facts({ keptIds: new Set(["ok-1"]) });
+    expect(planDelete(kind, [item("ok")], kept, false).blocked).toBe(true);
+    expect(planDelete(kind, [item("ok")], kept, true).blocked).toBe(false);
+  });
+
+  it("blocks a trip without complete timelapses until accepted", () => {
+    expect(planDelete("trips", [item("bad")], facts(), false).blocked).toBe(true);
+    expect(planDelete("trips", [item("bad")], facts(), true).blocked).toBe(false);
+  });
+
+  it("skips risky trips when deleting originals, unless accepted", () => {
+    const items = [item("ok"), item("bad")];
+    const plan = planDelete("originals", items, facts(), false);
+    expect(plan.items.map((i) => i.trip.id)).toEqual(["ok"]);
+    expect(plan).toMatchObject({ skipped: 1, blocked: false });
+    expect(planDelete("originals", items, facts(), true).items).toHaveLength(2);
+    expect(planDelete("originals", [item("bad")], facts(), false).blocked).toBe(true);
+  });
+
+  it("only warns about unscanned footage, events and last copies", () => {
+    const scans = [
+      {
+        tripId: "ok",
+        perScan: [
+          { scanId: "x", totalSegments: 1, doneCount: 0, staleCount: 0, failedCount: 0, notRunCount: 1, sampleFailures: [] },
+        ],
+      },
+    ];
+    const plan = planDelete(
+      "trips",
+      [item("ok", { archiveOnly: true })],
+      facts({ scans, eventIds: new Set(["ok-1"]) }),
+      false,
+    );
+    expect(plan.warnings).toHaveLength(3);
+    expect(plan.blocked).toBe(false);
+  });
+});

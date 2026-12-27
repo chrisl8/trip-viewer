@@ -16,7 +16,7 @@ import {
   getTagsForTrip,
   getTagCountsByTrip,
   listUserApplicableTags,
-  type DeleteReport,
+  type DeleteFailure,
 } from "../ipc/tags";
 import { listPlaces } from "../ipc/places";
 import { forgetDeletedSegments } from "../ipc/issues";
@@ -26,7 +26,6 @@ import {
   deleteTrip as ipcDeleteTrip,
   listArchiveOnlyTrips,
   mergeTrips as ipcMergeTrips,
-  type DeleteTripReport,
   type MergeReport,
   type TimelapseMergeAssessment,
   type TimelapseMergeStrategy,
@@ -49,14 +48,33 @@ import {
 } from "../ipc/library";
 import { loadTripGps as ipcLoadTripGps } from "../ipc/gps";
 import type { CurveSegment } from "../utils/speedCurve";
+import { selectionRange } from "../utils/tripSelection";
+import {
+  type ManageFilter,
+  type ManageSortKey,
+  NO_FILTER,
+} from "../utils/manageRows";
 
 export type AppStatus = "idle" | "loading" | "ready" | "error";
+
+export interface DeleteOutcome {
+  failures: DeleteFailure[];
+}
+
+export interface ManageState {
+  filter: ManageFilter;
+  sort: { key: ManageSortKey; descending: boolean };
+  /** Trips whose clips are listed. */
+  expanded: Set<string>;
+  /** Ticked clips. Ticked trips are the shared `selectedTripIds`. */
+  clipIds: Set<string>;
+}
 
 export type MainView =
   | "player"
   | "issues"
   | "scan"
-  | "review"
+  | "manage"
   | "places"
   | "settings"
   | "timelapse";
@@ -189,15 +207,10 @@ export interface AppState
    *  scan_folder: clears their scan errors, takes them out of their
    *  trips, and removes clips that have no files left. */
   applyDeletedFiles: (paths: string[]) => Promise<void>;
-  /** Splice a segment out of the in-memory trips after the backend has
-   *  removed it (delete-to-trash path). Drops the trip entirely if it
-   *  becomes empty *and* has no timelapse archive; otherwise the trip
-   *  is left in place with `archiveOnly: true` so it stays discoverable. */
-  removeSegmentFromTrip: (tripId: string, segmentId: string) => void;
-  /** Batch version for multi-segment delete. Accepts the IDs the
-   *  backend operated on plus the subset that were converted to
-   *  tombstones (kept in the trip with `isTombstone: true` so the
-   *  timeline renders a hatched gap). The rest are hard-spliced. */
+  /** Update the in-memory trips after the backend removed these clips.
+   *  Those also in `tombstonedIds` stay with `isTombstone: true`, so the
+   *  timeline renders a hatched gap. A trip left without clips is dropped,
+   *  or becomes `archiveOnly` if it has timelapses. */
   removeSegmentsFromTrip: (
     tripId: string,
     segmentIds: string[],
@@ -207,20 +220,15 @@ export interface AppState
    *  sorted by startTime. Idempotent — re-running just refreshes the
    *  archive set without disturbing scanned trips. */
   mergeArchiveOnlyTrips: () => Promise<void>;
-  /** Trash every source MP4 for a trip while keeping the timelapse
-   *  archive intact. Convenience for the trip-level "Delete originals…"
-   *  action — calls the existing per-segment IPC under the hood with
-   *  every segment ID for the trip, then updates the in-memory trips
-   *  to leave it as archive-only. */
-  deleteOriginalsForTrip: (
-    tripId: string,
-    acceptIncomplete: boolean,
-  ) => Promise<DeleteReport>;
-  /** Wholesale "delete this trip" — sources, timelapse pre-renders,
-   *  and DB rows. Removes the trip from the in-memory list on success
-   *  and advances the selection to the next adjacent trip. The only
-   *  store action that ever causes a timelapse archive to be removed. */
-  deleteTripCompletely: (tripId: string) => Promise<DeleteTripReport>;
+  /** Trash the original files of these clips, from any number of trips.
+   *  Timelapses are never touched. `accepted` = the user agreed to lose
+   *  Keep clips and footage without a complete timelapse; without it the
+   *  backend refuses such a delete. Clips with a file that couldn't be
+   *  trashed stay. */
+  deleteClips: (
+    segmentIds: string[],
+    accepted: boolean,
+  ) => Promise<DeleteOutcome>;
   /** Re-fetch the library storage summary (totals + reclaimable trip
    *  ids). Called after any action that changes segment or timelapse
    *  bytes on disk. Errors are swallowed — a stale total is better
@@ -238,7 +246,8 @@ export interface AppState
    *  Ctrl/Cmd-click (toggle one) or Shift-click (range). Session-scoped —
    *  not persisted to disk. Drives the selection toolbar's group actions
    *  (merge, bulk delete). Cleared after a successful group action, on
-   *  explicit "Clear", or when a plain click opens a single trip. */
+   *  explicit "Clear". Opening a trip keeps it, so ticked trips can be
+   *  watched before acting on them. */
   selectedTripIds: Set<string>;
   /** Anchor row for Shift-click range selection in the trip list. */
   tripSelectionAnchorId: string | null;
@@ -251,18 +260,25 @@ export interface AppState
     options?: { range?: boolean; order?: string[] },
   ) => void;
   clearTripSelection: () => void;
-  /** Bulk "Delete originals…" across the selected trips. Trashes source
-   *  files but keeps timelapse archives. Clears the selection on completion
-   *  and returns the per-trip failures so the dialog can surface them. */
+  /** Trash the original files of these trips, keeping their timelapses.
+   *  Trips that worked are dropped from the selection; the rest stay
+   *  ticked so the user can retry. */
   deleteOriginalsForTrips: (
     tripIds: string[],
-    acceptIncomplete: boolean,
-  ) => Promise<{ failures: { tripId: string; message: string }[] }>;
-  /** Bulk "Delete trip…" across the selected trips. Trashes originals AND
-   *  timelapse archives, removing the trips from the library. */
+    accepted: boolean,
+  ) => Promise<DeleteOutcome>;
+  /** Trash these trips' originals AND timelapses and remove them from the
+   *  library. The only action that ever deletes a timelapse. */
   deleteTripsCompletely: (
     tripIds: string[],
-  ) => Promise<{ failures: { tripId: string; message: string }[] }>;
+    accepted: boolean,
+  ) => Promise<DeleteOutcome>;
+  /** Trips with files the last delete couldn't move to the trash, and why. */
+  undeleted: Record<string, string>;
+  /** Manage tab state. Lives here so that watching a clip and coming back
+   *  doesn't lose the filters or ticks. */
+  manage: ManageState;
+  setManage: (patch: Partial<ManageState>) => void;
   /** Read-only assessment of what's possible for the selected trips'
    *  existing timelapse outputs. Returns null when nothing is selected
    *  or only one is selected (need 2+ for a merge). */
@@ -311,6 +327,95 @@ export interface AppState
   setChannelGapped: (label: string, gapped: boolean) => void;
 }
 
+/** Every camera's file for each clip; the backend only knows the main one.
+ *  `only` limits it to those clips. */
+function pathsBySegment(
+  trips: Trip[],
+  only: Set<string> | null,
+): Record<string, string[]> {
+  const paths: Record<string, string[]> = {};
+  for (const seg of trips.flatMap((t) => t.segments)) {
+    if (only && !only.has(seg.id)) continue;
+    paths[seg.id] = seg.channels.map((c) => c.filePath).filter(Boolean);
+  }
+  return paths;
+}
+
+/** A clip that lost only some of its cameras stays, without the ones that
+ *  are gone. */
+function forgetTrashedFiles(
+  paths: Record<string, string[]>,
+  failures: DeleteFailure[],
+) {
+  if (failures.length === 0) return;
+  const failed = new Set(failures.map((f) => f.path));
+  const gone = Object.values(paths)
+    .flat()
+    .filter((p) => !failed.has(p));
+  useStore.setState((s) => ({ trips: dropDeletedFiles(s.trips, gone).trips }));
+}
+
+function noteUndeleted(tripId: string, failures: DeleteFailure[]) {
+  useStore.setState((s) => {
+    const { [tripId]: _, ...undeleted } = s.undeleted;
+    if (failures.length > 0) {
+      undeleted[tripId] =
+        `${failures.length} file${failures.length === 1 ? "" : "s"} couldn't be moved to the trash: ${failures[0].message}`;
+    }
+    return { undeleted };
+  });
+}
+
+/** Take a fully deleted trip off the screen and open its neighbour. */
+function dropTrip(tripId: string) {
+  useStore.setState((s) => {
+    const idx = s.trips.findIndex((t) => t.id === tripId);
+    if (idx < 0) return {};
+    const trips = s.trips.filter((t) => t.id !== tripId);
+    const selectedTripId =
+      s.selectedTripId === tripId
+        ? (trips[idx]?.id ?? trips[idx - 1]?.id ?? null)
+        : s.selectedTripId;
+    return {
+      trips,
+      selectedTripId,
+      loadedTripId: s.loadedTripId === tripId ? selectedTripId : s.loadedTripId,
+      timelapseJobs: s.timelapseJobs.filter((j) => j.tripId !== tripId),
+    };
+  });
+}
+
+/** Delete trips one after the other, since each delete rewrites the trip
+ *  list. A trip that fails doesn't stop the others. */
+async function deleteEach(
+  tripIds: string[],
+  run: (trip: Trip) => Promise<DeleteFailure[]>,
+): Promise<DeleteOutcome> {
+  const failures: DeleteFailure[] = [];
+  for (const tripId of tripIds) {
+    const trip = useStore.getState().trips.find((t) => t.id === tripId);
+    if (!trip) continue;
+    let failed: DeleteFailure[];
+    try {
+      failed = await run(trip);
+      noteUndeleted(tripId, failed);
+    } catch (e) {
+      // Refused before anything was touched.
+      const message = e instanceof Error ? e.message : String(e);
+      failed = [{ path: "", message }];
+    }
+    failures.push(...failed);
+    if (failed.length === 0) {
+      useStore.setState((s) => ({
+        selectedTripIds: new Set(
+          [...s.selectedTripIds].filter((id) => id !== tripId),
+        ),
+      }));
+    }
+  }
+  return { failures };
+}
+
 export const useStore = create<AppState>((set) => ({
   trips: [],
   selectedTripId: null,
@@ -322,6 +427,13 @@ export const useStore = create<AppState>((set) => ({
   libraryFirstLoadDone: false,
   selectedTripIds: new Set<string>(),
   tripSelectionAnchorId: null,
+  undeleted: {},
+  manage: {
+    filter: NO_FILTER,
+    sort: { key: "start", descending: true },
+    expanded: new Set<string>(),
+    clipIds: new Set<string>(),
+  },
 
   loadedTripId: null,
   activeSegmentId: null,
@@ -478,8 +590,6 @@ export const useStore = create<AppState>((set) => ({
     }
     void useStore.getState().refreshTripTagCounts();
   },
-  removeSegmentFromTrip: (tripId, segmentId) =>
-    useStore.getState().removeSegmentsFromTrip(tripId, [segmentId]),
   removeSegmentsFromTrip: (tripId, segmentIds, tombstonedIds) => {
     // Schedule a backend reconcile right after the synchronous local
     // update. The local rule (keep trip if `timelapseJobs` has any row
@@ -554,90 +664,33 @@ export const useStore = create<AppState>((set) => ({
       return { trips: nextTrips };
     });
   },
-  deleteOriginalsForTrip: async (tripId, acceptIncomplete) => {
-    const trip = useStore.getState().trips.find((t) => t.id === tripId);
-    if (!trip) {
-      return {
-        segmentsRemoved: 0,
-        filesTrashed: 0,
-        failures: [],
-        tombstonedSegmentIds: [],
-      };
-    }
-    const segmentIds = trip.segments.map((s) => s.id);
-    const inMemoryPaths: Record<string, string[]> = {};
-    for (const seg of trip.segments) {
-      inMemoryPaths[seg.id] = seg.channels
-        .map((c) => c.filePath)
-        .filter((p): p is string => Boolean(p));
-    }
-    const report = await ipcDeleteSegmentsToTrash(
-      segmentIds,
-      inMemoryPaths,
-      acceptIncomplete,
-    );
-    // Splice out everything that didn't fail. Mirrors the per-segment
-    // path's optimistic update; survivors stay in the list and the
-    // failure list surfaces in the dialog so the user can retry.
-    const failedPaths = new Set(report.failures.map((f) => f.path));
-    const survivors = new Set<string>();
-    for (const segId of segmentIds) {
-      const paths = inMemoryPaths[segId] ?? [];
-      if (paths.length > 0 && paths.every((p) => failedPaths.has(p))) {
-        survivors.add(segId);
+  deleteClips: async (segmentIds, accepted) => {
+    const wanted = new Set(segmentIds);
+    const trips = useStore
+      .getState()
+      .trips.filter((t) => t.segments.some((seg) => wanted.has(seg.id)));
+    const paths = pathsBySegment(trips, wanted);
+    const report = await ipcDeleteSegmentsToTrash(segmentIds, paths, accepted);
+    forgetTrashedFiles(paths, report.failures);
+    const removed = new Set(report.removedSegmentIds);
+    const failedPaths = new Map(report.failures.map((f) => [f.path, f]));
+    for (const trip of trips) {
+      const ids = trip.segments.filter((x) => wanted.has(x.id)).map((x) => x.id);
+      const gone = ids.filter((id) => removed.has(id));
+      if (gone.length > 0) {
+        useStore
+          .getState()
+          .removeSegmentsFromTrip(trip.id, gone, report.tombstonedSegmentIds);
       }
+      noteUndeleted(
+        trip.id,
+        ids.flatMap((id) =>
+          (paths[id] ?? []).flatMap((p) => failedPaths.get(p) ?? []),
+        ),
+      );
     }
-    const removed = segmentIds.filter((id) => !survivors.has(id));
-    if (removed.length > 0) {
-      useStore
-        .getState()
-        .removeSegmentsFromTrip(tripId, removed, report.tombstonedSegmentIds);
-    }
-    return report;
-  },
-  deleteTripCompletely: async (tripId) => {
-    const trip = useStore.getState().trips.find((t) => t.id === tripId);
-    const inMemoryPaths: Record<string, string[]> = {};
-    if (trip) {
-      for (const seg of trip.segments) {
-        inMemoryPaths[seg.id] = seg.channels
-          .map((c) => c.filePath)
-          .filter((p): p is string => Boolean(p));
-      }
-    }
-    const report = await ipcDeleteTrip(tripId, inMemoryPaths);
-    if (report.tripRemoved) {
-      // Both originals and timelapses got trashed — refresh totals.
-      void useStore.getState().refreshLibrarySummary();
-      // Remove the trip from the local list and advance selection.
-      // This is the only path that ever fully removes a trip with a
-      // timelapse archive; the archive-only fallback in
-      // `removeSegmentsFromTrip` doesn't apply here because we just
-      // deleted the timelapse_jobs rows on the backend.
-      useStore.setState((s) => {
-        const idx = s.trips.findIndex((t) => t.id === tripId);
-        if (idx < 0) return {};
-        const nextTrips = [...s.trips];
-        nextTrips.splice(idx, 1);
-        let nextSelected: string | null = s.selectedTripId;
-        if (s.selectedTripId === tripId) {
-          nextSelected =
-            nextTrips[idx]?.id ?? nextTrips[idx - 1]?.id ?? null;
-        }
-        // Also drop the timelapse_jobs cache entries for this trip so
-        // the player and TimelapseView don't briefly show stale rows
-        // before the next refresh.
-        const nextJobs = s.timelapseJobs.filter((j) => j.tripId !== tripId);
-        return {
-          trips: nextTrips,
-          selectedTripId: nextSelected,
-          loadedTripId:
-            s.loadedTripId === tripId ? nextSelected : s.loadedTripId,
-          timelapseJobs: nextJobs,
-        };
-      });
-    }
-    return report;
+    void useStore.getState().refreshTripTagCounts();
+    return { failures: report.failures };
   },
   mergeArchiveOnlyTrips: async () => {
     try {
@@ -673,22 +726,20 @@ export const useStore = create<AppState>((set) => ({
   toggleTripSelection: (tripId, options) =>
     useStore.setState((s) => {
       const next = new Set(s.selectedTripIds);
-      if (options?.range && s.tripSelectionAnchorId && options.order) {
-        // Shift-click range: select every trip between the anchor and the
-        // clicked one (inclusive) in the *visible* order passed by the
-        // list. Always adds — never deselects — so a stray shift-click
-        // can't wipe an existing selection.
-        const order = options.order;
-        const anchorIdx = order.indexOf(s.tripSelectionAnchorId);
-        const clickedIdx = order.indexOf(tripId);
-        if (anchorIdx >= 0 && clickedIdx >= 0) {
-          const lo = Math.min(anchorIdx, clickedIdx);
-          const hi = Math.max(anchorIdx, clickedIdx);
-          for (let i = lo; i <= hi; i++) next.add(order[i]);
-          return { selectedTripIds: next, tripSelectionAnchorId: tripId };
-        }
+      if (options?.range && options.order) {
+        // Shift-click range, in the *visible* order passed by the list.
+        // Always adds, never deselects, so a stray shift-click can't wipe
+        // an existing selection. The open trip stands in for the anchor
+        // until a row has been clicked (e.g. right after launch).
+        const range = selectionRange(
+          options.order,
+          [s.tripSelectionAnchorId, s.selectedTripId],
+          tripId,
+        );
+        for (const id of range) next.add(id);
+        return { selectedTripIds: next, tripSelectionAnchorId: tripId };
       }
-      // Plain toggle (Ctrl/Cmd-click): flip this one, set it as the new
+      // Plain toggle (checkbox or Ctrl/Cmd-click): flip this one, set it as the new
       // anchor for any subsequent shift-click range.
       if (next.has(tripId)) next.delete(tripId);
       else next.add(tripId);
@@ -701,59 +752,36 @@ export const useStore = create<AppState>((set) => ({
       tripSelectionAnchorId: null,
     }),
 
-  deleteOriginalsForTrips: async (tripIds, acceptIncomplete) => {
-    const failures: { tripId: string; message: string }[] = [];
-    // Sequential — each trip's delete optimistically rewrites the trip
-    // list, and running them serially keeps those updates from racing.
-    for (const tripId of tripIds) {
-      try {
-        const report =
-          await useStore
-            .getState()
-            .deleteOriginalsForTrip(tripId, acceptIncomplete);
-        if (report.failures.length > 0) {
-          failures.push({
-            tripId,
-            message:
-              report.failures.length === 1
-                ? report.failures[0].message
-                : `${report.failures.length} files could not be moved to trash`,
-          });
-        }
-      } catch (e) {
-        failures.push({
-          tripId,
-          message: e instanceof Error ? e.message : String(e),
-        });
-      }
-    }
-    useStore.getState().clearTripSelection();
-    return { failures };
-  },
+  deleteOriginalsForTrips: (tripIds, accepted) =>
+    deleteEach(tripIds, async (trip): Promise<DeleteFailure[]> => {
+      const { failures } = await useStore.getState().deleteClips(
+        trip.segments.map((seg) => seg.id),
+        accepted,
+      );
+      return failures;
+    }),
 
-  deleteTripsCompletely: async (tripIds) => {
-    const failures: { tripId: string; message: string }[] = [];
-    for (const tripId of tripIds) {
-      try {
-        const report = await useStore.getState().deleteTripCompletely(tripId);
-        if (report.failures.length > 0) {
-          failures.push({
-            tripId,
-            message:
-              report.failures.length === 1
-                ? report.failures[0].message
-                : `${report.failures.length} files could not be moved to trash`,
-          });
-        }
-      } catch (e) {
-        failures.push({
-          tripId,
-          message: e instanceof Error ? e.message : String(e),
-        });
+  deleteTripsCompletely: async (tripIds, accepted) => {
+    const outcome = await deleteEach(tripIds, async (trip) => {
+      const paths = pathsBySegment([trip], null);
+      const report = await ipcDeleteTrip(trip.id, paths, accepted);
+      if (report.tripRemoved) {
+        dropTrip(trip.id);
+      } else {
+        // Some files are still on disk, so what they belong to stays.
+        // Jobs first: removeSegmentsFromTrip uses them to decide whether
+        // the trip lives on as timelapse-only.
+        forgetTrashedFiles(paths, report.failures);
+        await useStore.getState().refreshTimelapseJobs();
+        useStore
+          .getState()
+          .removeSegmentsFromTrip(trip.id, report.removedSegmentIds);
       }
-    }
-    useStore.getState().clearTripSelection();
-    return { failures };
+      return report.failures;
+    });
+    void useStore.getState().refreshLibrarySummary();
+    void useStore.getState().refreshTripTagCounts();
+    return outcome;
   },
 
   assessMergeMarked: async () => {
@@ -1095,6 +1123,7 @@ export const useStore = create<AppState>((set) => ({
     }
   },
   setReclaimableFilter: (reclaimableFilter) => set({ reclaimableFilter }),
+  setManage: (patch) => set((s) => ({ manage: { ...s.manage, ...patch } })),
   startTimelapseRun: async (args) => {
     // Optimistically flip both flags so the Progress card renders the
     // "Scanning library…" indicator instantly. The backend's

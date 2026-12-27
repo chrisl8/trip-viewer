@@ -157,7 +157,7 @@ File detection uses Wolf Box naming: `YYYY_MM_DD_HHMMSS_EE_C.MP4` where `EE` is 
 
 - **Auto-tagging scan pipeline** — background scan tags segments as `event` (dashcam flag), `stationary` (GPS-derived), `silent`/`no_audio` (Symphonia-driven audio analysis), and place matches. Per-trip × per-scan coverage matrix in the Scan view shows what each scan run touched.
 - **Places** — saved named locations (lat/lon + radius), set manually or with one click from the player. Auto-tag matching segments on the next scan.
-- **Review view** — full-library table with tag-based filtering and bulk actions (Keep, bulk delete). Bulk actions are scoped to the intersection of selection and filter so the action button always reflects what will run.
+- **Manage tab** — one table of trips, expandable to clips, with filters and bulk tag/delete. Either trips or clips are ticked, never both; anything a filter hides is unticked; a trip can't be ticked while a filter hides some of its clips.
 - **In-player selection mode** — timeline-driven multi-select with shift-click ranges and a single bulk-delete that trashes every channel file
 - **Issues view** — classified triage list for files the scanner couldn't ingest (invalid filename, unreadable, missing `moov`, corrupt boxes, no video track, other) with reveal-in-folder, copy-path, move-to-trash, and filter-gated bulk delete. Tab only appears when there's something to triage.
 - **Recoverable deletes** — everything goes through the `trash` crate to the OS recycle bin

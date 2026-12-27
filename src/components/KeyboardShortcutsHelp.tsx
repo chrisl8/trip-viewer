@@ -11,6 +11,9 @@ const shortcuts = [
 ];
 
 const interactions = [
+  { gesture: "Tick trips in the sidebar", action: "Merge or delete several" },
+  { gesture: "Shift-click a trip", action: "Select a range of trips" },
+  { gesture: "Ctrl/Cmd-click a trip", action: "Add or remove one trip" },
   { gesture: "Click side video", action: "Make it the main view" },
   { gesture: "Double-click main video", action: "Toggle fullscreen" },
   { gesture: "Escape", action: "Exit fullscreen" },

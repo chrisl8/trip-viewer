@@ -6,8 +6,8 @@ use super::TagCategory;
 /// `src/utils/tagColors.ts` on the frontend.
 ///
 /// `keep` is a reserved review-state tag: users apply it bulk from the
-/// Review view to mark segments they've decided to preserve, and the
-/// Review view's default filter hides anything with this tag.
+/// Manage tab to mark segments they've decided to preserve, and the
+/// backend refuses to delete them until the user accepts it.
 pub const BUILTIN_TAGS: &[(&str, TagCategory)] = &[
     ("event", TagCategory::Event),
     ("stationary", TagCategory::Motion),
@@ -17,7 +17,7 @@ pub const BUILTIN_TAGS: &[(&str, TagCategory)] = &[
 ];
 
 /// A developer-curated tag that the user can apply to a segment
-/// manually (from the player tag bar or the Review view's bulk
+/// manually (from the player tag bar or the Manage tab's bulk
 /// dropdown). Distinct from scan-emitted tags like `stationary` or
 /// `silent` — those are produced by the analysis pipeline and
 /// applying them by hand would be misleading.
@@ -32,13 +32,13 @@ pub struct UserApplicableTag {
 
 /// The full set of tags the UI exposes as user-applicable. Order here
 /// determines left-to-right order of pills on the player tag bar and
-/// menu-item order in the Review view's dropdowns.
+/// menu-item order in the Manage tab's dropdowns.
 pub const USER_APPLICABLE_TAGS: &[UserApplicableTag] = &[
     UserApplicableTag {
         name: "keep",
         category: TagCategory::User,
         display_name: "Keep",
-        description: "Reviewed and worth keeping. Hidden from the Review view's default filter so repeated review sessions surface only unreviewed content.",
+        description: "Worth keeping. Deleting a segment with this tag needs an extra confirmation, and the Manage tab can hide them.",
     },
 ];
 

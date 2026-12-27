@@ -17,7 +17,9 @@ export interface DeleteTripReport {
   segmentFilesTrashed: number;
   timelapseFilesTrashed: number;
   timelapseJobsRemoved: number;
+  /** False if any of the trip's files are still on disk. */
   tripRemoved: boolean;
+  removedSegmentIds: string[];
   failures: DeleteFailure[];
 }
 
@@ -28,15 +30,18 @@ export interface DeleteTripReport {
  * deletion never touches it.
  *
  * `inMemoryPaths` maps segmentId → channel paths so the backend can
- * trash every channel file (DB only stores the master path).
+ * trash every channel file (DB only stores the master path). Rejects if a
+ * clip is tagged Keep, unless `acceptKept` is set.
  */
 export function deleteTrip(
   tripId: string,
   inMemoryPaths: Record<string, string[]>,
+  acceptKept: boolean,
 ): Promise<DeleteTripReport> {
   return invoke<DeleteTripReport>("delete_trip", {
     tripId,
     inMemoryPaths,
+    acceptKept,
   });
 }
 

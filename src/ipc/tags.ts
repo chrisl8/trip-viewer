@@ -49,25 +49,29 @@ export interface DeleteReport {
   segmentsRemoved: number;
   filesTrashed: number;
   failures: DeleteFailure[];
+  /** Segments whose files are all gone. Any other requested segment still
+   *  has a file on disk and stays in the library. */
+  removedSegmentIds: string[];
   /**
    * Segment IDs that were converted to tombstones (timeline gap kept
    * in place because the trip has a completed timelapse). The rest of
-   * `segmentsRemoved` were hard-deleted; the frontend splices those
+   * `removedSegmentIds` were hard-deleted; the frontend splices those
    * out and converts these to `isTombstone: true` in place.
    */
   tombstonedSegmentIds: string[];
 }
 
 /** Rejects without deleting anything if a trip's timelapses are
- *  incomplete, unless `acceptIncomplete` is set. */
+ *  incomplete or a segment is tagged Keep, unless `accepted` is set. */
 export function deleteSegmentsToTrash(
   segmentIds: string[],
   inMemoryPaths: Record<string, string[]>,
-  acceptIncomplete: boolean,
+  accepted: boolean,
 ): Promise<DeleteReport> {
   return invoke<DeleteReport>("delete_segments_to_trash", {
     segmentIds,
     inMemoryPaths,
-    acceptIncomplete,
+    acceptIncomplete: accepted,
+    acceptKept: accepted,
   });
 }

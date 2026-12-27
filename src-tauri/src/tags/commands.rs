@@ -1,14 +1,18 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
+
+use rusqlite::OptionalExtension;
 use tauri::State;
 
 use crate::archive::{require_db, ArchiveSlot};
-use crate::db;
+use crate::db::{self, DbHandle};
+use crate::deletion::{self, DeleteFailure, TrashFn};
 use crate::error::AppError;
 use crate::tags::vocabulary::{UserApplicableTag, USER_APPLICABLE_TAGS};
 use crate::tags::Tag;
 
 /// Return the developer-curated list of tags the user can apply from
-/// the player tag bar and the Review view dropdowns. Fetched once at
+/// the player tag bar and the Manage tab dropdowns. Fetched once at
 /// app startup and cached in the frontend store.
 #[tauri::command]
 pub async fn list_user_applicable_tags() -> Vec<UserApplicableTag> {
@@ -39,7 +43,7 @@ pub async fn get_tag_counts_by_trip(
     db::tags::all_trip_tag_counts(&conn)
 }
 
-/// Every tag in the DB. Used by the Review view for full-library
+/// Every tag in the DB. Used by the Manage tab for full-library
 /// faceted browsing. Cheap compared to per-trip reloads at the scale
 /// we expect (tens of thousands of tags, not millions).
 #[tauri::command]
@@ -85,18 +89,14 @@ pub struct DeleteReport {
     pub segments_removed: usize,
     pub files_trashed: usize,
     pub failures: Vec<DeleteFailure>,
+    /// Segments whose files are all gone. Any other requested segment still
+    /// has a file on disk and keeps its row.
+    pub removed_segment_ids: Vec<String>,
     /// Segment IDs that were converted to tombstones (kept on the
     /// timeline as hatched gaps because the trip has a completed
-    /// timelapse archive). Disjoint from any IDs implicit in
-    /// `segments_removed` minus this list — those were hard-deleted.
+    /// timelapse archive). A subset of `removed_segment_ids`; the rest
+    /// were hard-deleted.
     pub tombstoned_segment_ids: Vec<String>,
-}
-
-#[derive(Debug, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeleteFailure {
-    pub path: String,
-    pub message: String,
 }
 
 /// Move every channel file for the given segments to the OS trash,
@@ -105,78 +105,76 @@ pub struct DeleteFailure {
 /// couldn't be trashed (drive disconnected, permission denied, etc.).
 ///
 /// Refuses, before touching any file, if a trip's timelapses are
-/// incomplete and `accept_incomplete` is false.
+/// incomplete and `accept_incomplete` is false, or if a segment is tagged
+/// Keep and `accept_kept` is false.
 #[tauri::command]
 pub async fn delete_segments_to_trash(
     segment_ids: Vec<String>,
     in_memory_paths: HashMap<String, Vec<String>>,
     accept_incomplete: bool,
+    accept_kept: bool,
     slot: State<'_, ArchiveSlot>,
 ) -> Result<DeleteReport, AppError> {
     let db = require_db(&slot)?;
+    delete_segments(
+        &db,
+        &segment_ids,
+        &in_memory_paths,
+        accept_incomplete,
+        accept_kept,
+        &crate::flatpak::move_to_trash,
+    )
+}
+
+fn delete_segments(
+    db: &DbHandle,
+    segment_ids: &[String],
+    in_memory_paths: &HashMap<String, Vec<String>>,
+    accept_incomplete: bool,
+    accept_kept: bool,
+    trash: TrashFn,
+) -> Result<DeleteReport, AppError> {
+    let archive_root = db.archive_root();
+    deletion::ensure_archive_reachable(archive_root)?;
     let mut report = DeleteReport::default();
 
-    // Resolve each segment's set of file paths. We accept an
-    // `in_memory_paths` map from the frontend (it knows the full
-    // channel list from the in-memory trips) and fall back to the
-    // DB's stored master_path when a segment isn't in that map.
-    let mut resolved: Vec<(String, Vec<String>)> = Vec::new();
+    let mut resolved: Vec<(String, Vec<PathBuf>)> = Vec::new();
     {
         let conn = db
             .lock()
             .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
+        deletion::ensure_no_kept_clips(&conn, segment_ids, accept_kept)?;
         crate::timelapse::coverage::ensure_originals_deletable(
             &conn,
-            db.archive_root(),
-            &segment_ids,
-            &in_memory_paths,
+            archive_root,
+            segment_ids,
+            in_memory_paths,
             accept_incomplete,
         )?;
-        for seg_id in &segment_ids {
-            if let Some(paths) = in_memory_paths.get(seg_id) {
-                resolved.push((seg_id.clone(), paths.clone()));
-                continue;
-            }
+        for seg_id in segment_ids {
             let master: Option<String> = conn
                 .query_row(
                     "SELECT master_path FROM segments WHERE id = ?1",
                     rusqlite::params![seg_id],
                     |r| r.get(0),
                 )
-                .ok();
-            if let Some(p) = master {
-                resolved.push((seg_id.clone(), vec![p]));
-            }
+                .optional()?;
+            let files = deletion::segment_files(
+                in_memory_paths,
+                seg_id,
+                master.as_deref().unwrap_or_default(),
+                archive_root,
+            );
+            resolved.push((seg_id.clone(), files));
         }
     }
 
-    // Phase 1: trash the files. Collect per-file outcomes so we can
-    // skip DB cleanup for segments where nothing could be removed.
-    let mut any_success_per_segment: HashMap<String, bool> = HashMap::new();
-    for (seg_id, paths) in &resolved {
-        let mut any_ok = false;
-        for path_str in paths {
-            let path = std::path::Path::new(path_str);
-            if !path.exists() {
-                // Treat a missing file as already-gone; let DB cleanup
-                // remove the stale segment row.
-                any_ok = true;
-                continue;
-            }
-            match crate::flatpak::move_to_trash(path) {
-                Ok(_) => {
-                    report.files_trashed += 1;
-                    any_ok = true;
-                }
-                Err(message) => {
-                    report.failures.push(DeleteFailure {
-                        path: path_str.clone(),
-                        message,
-                    });
-                }
-            }
+    // Phase 1: trash the files. A segment with any file left on disk keeps
+    // its DB row.
+    for (seg_id, files) in resolved {
+        if deletion::trash_files(&files, trash, &mut report.files_trashed, &mut report.failures) {
+            report.removed_segment_ids.push(seg_id);
         }
-        any_success_per_segment.insert(seg_id.clone(), any_ok);
     }
 
     // Phase 2: update the DB. For each segment whose files were
@@ -205,11 +203,7 @@ pub async fn delete_segments_to_trash(
         let mut touched_trips: std::collections::HashSet<String> =
             std::collections::HashSet::new();
 
-        for (seg_id, any_ok) in &any_success_per_segment {
-            if !any_ok {
-                continue;
-            }
-
+        for seg_id in &report.removed_segment_ids {
             // Look up the trip and decide tombstone vs. hard-delete.
             // A row may already be missing if the user issued a delete
             // for a stale segment id; treat that as "nothing to do".
@@ -307,4 +301,75 @@ pub async fn delete_segments_to_trash(
     }
 
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::open_in_memory_with_root;
+
+    #[test]
+    fn segment_with_a_file_left_on_disk_stays_in_the_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open_in_memory_with_root(dir.path()).unwrap();
+        let mut paths = HashMap::new();
+        db.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO trips (id, start_time_ms, end_time_ms, last_seen_ms)
+                 VALUES ('t', 0, 1, 0)",
+                [],
+            )
+            .unwrap();
+        for id in ["ok", "stuck"] {
+            let files = ["F", "R"].map(|c| dir.path().join(format!("{id}_{c}.MP4")));
+            for f in &files {
+                std::fs::write(f, b"x").unwrap();
+            }
+            db.lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO segments
+                        (id, trip_id, start_time_ms, duration_s, master_path, last_seen_ms)
+                     VALUES (?1, 't', 0, 1, ?2, 0)",
+                    rusqlite::params![id, format!("{id}_F.MP4")],
+                )
+                .unwrap();
+            paths.insert(
+                id.to_string(),
+                files.map(|f| f.to_string_lossy().into_owned()).to_vec(),
+            );
+        }
+        let ids = ["ok", "stuck"].map(String::from);
+        db.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO tags (segment_id, name, category, source, created_ms)
+                 VALUES ('ok', 'keep', 'user', 'user', 0)",
+                [],
+            )
+            .unwrap();
+
+        // Keep clips are refused before anything is touched.
+        let never = |_: &std::path::Path| -> Result<(), String> { panic!("must not delete") };
+        let refused = delete_segments(&db, &ids, &paths, true, false, &never);
+        assert!(matches!(refused, Err(AppError::KeptClips(1))));
+
+        let trash = |p: &std::path::Path| {
+            if p.ends_with("stuck_R.MP4") {
+                return Err("locked".to_string());
+            }
+            std::fs::remove_file(p).map_err(|e| e.to_string())
+        };
+        let report = delete_segments(&db, &ids, &paths, true, true, &trash).unwrap();
+        assert_eq!(report.removed_segment_ids, ["ok"]);
+        assert_eq!(report.failures.len(), 1);
+        assert_eq!(report.files_trashed, 3);
+        let left: String = db
+            .lock()
+            .unwrap()
+            .query_row("SELECT group_concat(id) FROM segments", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, "stuck");
+    }
 }
