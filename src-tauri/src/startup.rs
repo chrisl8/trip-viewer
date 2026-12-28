@@ -222,6 +222,11 @@ pub fn run(app: AppHandle, db: DbHandle) {
         eprintln!("[startup] relink_present_outputs failed: {e}");
     }
 
+    // After relinking, so only rows without any output are left to judge.
+    if let Err(e) = cleanup::drop_unretryable_failures(&db) {
+        eprintln!("[startup] drop_unretryable_failures failed: {e}");
+    }
+
     if tasks.is_empty() {
         mark_no_work(&state, &app);
         return;

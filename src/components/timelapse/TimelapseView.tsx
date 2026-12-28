@@ -96,6 +96,13 @@ const SCOPE_OPTIONS: {
   },
 ];
 
+/** Shown when a run found nothing to encode. */
+const NOTHING_TO_ENCODE: Record<TimelapseJobScope, string> = {
+  newOnly: "Nothing new or unfinished to encode in this selection.",
+  failedOnly: "No failed timelapses to retry in this selection.",
+  rebuildAll: "Nothing to rebuild: no original clips in this selection.",
+};
+
 function formatDurationShort(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return "—";
   const totalSec = Math.round(ms / 1000);
@@ -120,6 +127,7 @@ export function TimelapseView() {
   const gpuFellBack = useStore((s) => s.timelapseGpuFellBack);
   const progress = useStore((s) => s.timelapseProgress);
   const lastResult = useStore((s) => s.timelapseLastResult);
+  const runScope = useStore((s) => s.timelapseRunScope);
   const startMs = useStore((s) => s.timelapseStartMs);
   const jobs = useStore((s) => s.timelapseJobs);
   const refreshSettings = useStore((s) => s.refreshTimelapseSettings);
@@ -563,7 +571,13 @@ export function TimelapseView() {
           </div>
         )}
 
-        {lastResult && !running && (
+        {lastResult && !running && !lastResult.cancelled && lastResult.total === 0 && (
+          <section className="mb-6 rounded-md border border-neutral-800 bg-neutral-900 p-3 text-sm">
+            {NOTHING_TO_ENCODE[runScope ?? "newOnly"]}
+          </section>
+        )}
+
+        {lastResult && !running && (lastResult.cancelled || lastResult.total > 0) && (
           <section className="mb-6 rounded-md border border-neutral-800 bg-neutral-900 p-3 text-sm">
             <div className="font-medium">
               {lastResult.cancelled

@@ -253,6 +253,10 @@ pub async fn start_timelapse(
                 eprintln!("[timelapse] pre-scan failed (continuing with existing DB rows): {e}");
             }
         }
+        // The scan may have just noticed that originals are gone.
+        if let Err(e) = super::cleanup::drop_unretryable_failures(&db_clone) {
+            eprintln!("[timelapse] drop_unretryable_failures failed: {e}");
+        }
         let _ = app_clone.emit("timelapse:scanning", false);
 
         run_timelapse_loop(

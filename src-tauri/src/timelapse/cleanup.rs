@@ -70,6 +70,7 @@ pub fn cleanup_stale_jobs(db: &DbHandle) -> Result<u64, AppError> {
     wipe_scratch_tree(db);
     flag_missing_outputs(db)?;
     relink_present_outputs(db)?;
+    drop_unretryable_failures(db)?;
     backfill_output_sizes(db)?;
     Ok(count)
 }
@@ -355,6 +356,67 @@ pub fn relink_present_outputs(db: &DbHandle) -> Result<(), AppError> {
         );
     }
     Ok(())
+}
+
+/// Delete failed rows that can never be retried: the trip has no original
+/// clips left and the attempt produced nothing. Such a row only says that an
+/// encode was once tried, yet it shows as a failure nobody can clear.
+///
+/// Rows are kept when they may still matter:
+///   - a row with an `output_path` or speed curve was finished once and its
+///     file went missing; the file may come back, the curve can't be rebuilt.
+///   - a row whose output file exists belongs to `relink_present_outputs`.
+///   - without a finished timelapse, the failed rows may be all that keeps
+///     the trip (and its tags) in the library, see `persist_and_gc`.
+///
+/// If the originals ever return, "New & unfinished" encodes the missing rows.
+pub fn drop_unretryable_failures(db: &DbHandle) -> Result<usize, AppError> {
+    let timelapses_dir = db.archive_root().join("Timelapses");
+    // Unreachable folder: we can't tell which outputs exist, so do nothing.
+    if !timelapses_dir.is_dir() {
+        return Ok(0);
+    }
+    let conn = db
+        .lock()
+        .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
+    let candidates: Vec<(String, String, String)> = conn
+        .prepare(
+            "SELECT trip_id, tier, channel FROM timelapse_jobs j
+             WHERE status = ?1
+               AND output_path IS NULL
+               AND speed_curve_json IS NULL
+               AND NOT EXISTS (SELECT 1 FROM segments s
+                               WHERE s.trip_id = j.trip_id AND s.is_tombstone = 0)
+               AND EXISTS (SELECT 1 FROM timelapse_jobs d
+                           WHERE d.trip_id = j.trip_id AND d.status = ?2)",
+        )?
+        .query_map(
+            params![
+                db::timelapse_jobs::STATUS_FAILED,
+                db::timelapse_jobs::STATUS_DONE
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?
+        .collect::<Result<_, _>>()?;
+
+    let mut dropped = 0;
+    for (trip_id, tier, channel) in candidates {
+        let output = timelapses_dir.join(format!("{trip_id}_{tier}_{channel}.mp4"));
+        // An error counts as "may exist".
+        if output.try_exists().unwrap_or(true) {
+            continue;
+        }
+        dropped += conn.execute(
+            "DELETE FROM timelapse_jobs WHERE trip_id = ?1 AND tier = ?2 AND channel = ?3",
+            params![trip_id, tier, channel],
+        )?;
+    }
+    if dropped > 0 {
+        eprintln!(
+            "[timelapse] cleanup: removed {dropped} failed row(s) whose originals are gone"
+        );
+    }
+    Ok(dropped)
 }
 
 /// Best-effort recovery for orphan timelapse files left behind by the
@@ -1702,4 +1764,84 @@ mod tests {
             .contains(&"trip-01".to_string()));
     }
 
+
+    /// Failures of a trip without originals go away; anything that can be
+    /// retried, recovered, or keeps its trip in the library stays.
+    #[test]
+    fn drops_only_failures_that_cannot_be_retried() {
+        let archive_root =
+            temp_dir().join(format!("tripviewer-unretryable-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&archive_root);
+        fs::create_dir_all(&archive_root).unwrap();
+        let db = crate::db::open_in_memory_with_root(&archive_root).unwrap();
+        let fail = |trip: &str, tier: &str| {
+            let conn = db.lock().unwrap();
+            db::timelapse_jobs::upsert_pending(&conn, trip, tier, "F").unwrap();
+            db::timelapse_jobs::mark_failed(&conn, trip, tier, "F", "disk full").unwrap();
+        };
+        let finish = |trip: &str, tier: &str| {
+            let conn = db.lock().unwrap();
+            db::timelapse_jobs::upsert_pending(&conn, trip, tier, "F").unwrap();
+            db::timelapse_jobs::mark_done(
+                &conn, trip, tier, "F", "Timelapses/x.mp4", "7.0", "hevc_nvenc", 0, "[]", None,
+            )
+            .unwrap();
+        };
+        let add_segment = |trip: &str, tombstone: bool| {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO trips (id, start_time_ms, end_time_ms, last_seen_ms)
+                 VALUES (?1, 0, 0, 0)",
+                params![trip],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO segments (id, trip_id, start_time_ms, duration_s, master_path,
+                                       last_seen_ms, is_tombstone)
+                 VALUES (?1, ?1, 0, 60, '', 0, ?2)",
+                params![trip, tombstone],
+            )
+            .unwrap();
+        };
+        let status = |trip: &str, tier: &str| {
+            let conn = db.lock().unwrap();
+            db::timelapse_jobs::get(&conn, trip, tier, "F")
+                .unwrap()
+                .map(|r| r.status)
+        };
+        let failed = Some(db::timelapse_jobs::STATUS_FAILED.to_string());
+        let done = Some(db::timelapse_jobs::STATUS_DONE.to_string());
+
+        for trip in ["gone", "deleted", "has-clips", "file-exists", "lost-output"] {
+            finish(trip, "8x");
+            fail(trip, "16x");
+        }
+        add_segment("deleted", true);
+        add_segment("has-clips", false);
+        fail("only-failures", "16x");
+        // Finished once, then its file went missing: keeps path and curve.
+        finish("lost-output", "60x");
+        {
+            let conn = db.lock().unwrap();
+            db::timelapse_jobs::mark_failed(&conn, "lost-output", "60x", "F", "missing").unwrap();
+        }
+
+        // No Timelapses folder: the drive may not be fully mounted.
+        assert_eq!(drop_unretryable_failures(&db).unwrap(), 0);
+
+        let dir = archive_root.join("Timelapses");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("file-exists_16x_F.mp4"), b"video").unwrap();
+        assert_eq!(drop_unretryable_failures(&db).unwrap(), 3);
+
+        assert_eq!(status("gone", "16x"), None);
+        assert_eq!(status("deleted", "16x"), None);
+        assert_eq!(status("lost-output", "16x"), None);
+        assert_eq!(status("gone", "8x"), done);
+        assert_eq!(status("has-clips", "16x"), failed);
+        assert_eq!(status("file-exists", "16x"), failed);
+        assert_eq!(status("lost-output", "60x"), failed);
+        assert_eq!(status("only-failures", "16x"), failed);
+        let _ = fs::remove_dir_all(&archive_root);
+    }
 }
