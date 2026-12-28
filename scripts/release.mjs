@@ -7,6 +7,10 @@
 //   npm run release minor      # 0.1.4 → 0.2.0
 //   npm run release major      # 0.1.4 → 1.0.0
 //   npm run release 0.2.0-rc1  # explicit version
+//
+// Runs the macOS tests first, on your own Mac (see scripts/mac-test.sh). To
+// release without them:
+//   npm run release patch -- --skip-mac-tests
 
 import { execSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -80,9 +84,11 @@ function isValidSemver(v) {
 
 // ── Prechecks ───────────────────────────────────────────────────────────────
 
-const arg = process.argv[2];
-if (!arg) {
-  bail("usage: npm run release <patch|minor|major|X.Y.Z>");
+const args = process.argv.slice(2);
+const skipMacTests = args.includes("--skip-mac-tests");
+const [arg, ...extra] = args.filter((a) => a !== "--skip-mac-tests");
+if (!arg || arg.startsWith("-") || extra.length > 0) {
+  bail("usage: npm run release <patch|minor|major|X.Y.Z> [-- --skip-mac-tests]");
 }
 
 info("Checking working tree is clean...");
@@ -124,6 +130,30 @@ if (arg === "patch" || arg === "minor" || arg === "major") {
 }
 
 info(`New version:     ${newVersion}`);
+
+// ── macOS tests ─────────────────────────────────────────────────────────────
+
+// CI has no Mac, so this is the last chance to catch a break there.
+if (skipMacTests) {
+  console.log("\x1b[33m!\x1b[0m Skipping the macOS tests.");
+} else {
+  // The Mac gets the code from GitHub, so it can only test what's pushed.
+  run("git fetch --quiet origin main");
+  const head = run("git rev-parse HEAD");
+  if (head !== run("git rev-parse FETCH_HEAD")) {
+    bail("'main' differs from origin/main. Pull or push first, so the macOS tests check what you're releasing.");
+  }
+  info("Running the macOS tests (about two minutes)...");
+  try {
+    runInherit(`bash scripts/mac-test.sh ${head}`);
+  } catch {
+    bail(
+      "The macOS tests didn't pass (see above). Nothing was changed.\n" +
+        "To release without them: npm run release <version> -- --skip-mac-tests",
+    );
+  }
+  ok("macOS tests passed");
+}
 
 // ── Update files ────────────────────────────────────────────────────────────
 

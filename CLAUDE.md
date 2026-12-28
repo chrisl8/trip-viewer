@@ -31,7 +31,7 @@ cargo test --manifest-path src-tauri/Cargo.toml test_copy_and_hash_matches_hash_
 cargo clippy --manifest-path src-tauri/Cargo.toml -- -W clippy::all
 ```
 
-`.github/workflows/ci.yml` runs these checks on Windows and Linux for every push to `main` and every PR, with clippy warnings as errors. macOS isn't in CI: run `scripts/mac-test.sh` on our own Mac before merging a PR and before tagging (see RELEASING.md).
+`.github/workflows/ci.yml` runs these checks on Windows and Linux for every push to `main` and every PR, with clippy warnings as errors. macOS isn't in CI. `npm run release` runs `scripts/mac-test.sh` on the maintainer's own Mac. Maintainers should also run it before merging a PR, if `git config tripviewer.mac` is set or this is a Mac. Contributors don't need a Mac: skip it and say macOS wasn't tested.
 
 ## Architecture
 
