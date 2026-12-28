@@ -33,6 +33,22 @@ cargo clippy --manifest-path src-tauri/Cargo.toml -- -W clippy::all
 
 `.github/workflows/ci.yml` runs these checks on Windows and Linux for every push to `main` and every PR, with clippy warnings as errors. macOS isn't in CI. `npm run release` runs `scripts/mac-test.sh` on the maintainer's own Mac. Maintainers should also run it before merging a PR, if `git config tripviewer.mac` is set or this is a Mac. Contributors don't need a Mac: skip it and say macOS wasn't tested.
 
+## Testing with real footage
+
+The maintainer's machine has a private set of real footage. Before asking the maintainer to test something by hand, test it yourself with `scripts/test-data.sh` (Linux only; contributors won't have the footage). It builds fake SD cards and archives, and runs the app on them in a sandbox that hides real archives and settings:
+
+```bash
+bash scripts/test-data.sh help                                  # all options
+bash scripts/test-data.sh list                                  # what footage there is
+bash scripts/test-data.sh card wolf short-merge photos          # a card to import
+bash scripts/test-data.sh archive fresh                         # an empty archive
+bash scripts/test-data.sh app fresh --card wolf                 # "Import from SD" finds the card
+bash scripts/test-data.sh archive done event-day --processed    # scans and timelapses finished
+bash scripts/test-data.sh clean wolf                            # remove what you built
+```
+
+Start with `short-merge`; use `long-drive` (4 hours) only for long jobs. The `README.md` next to the footage says what each set covers. Never test on the real archive or the master footage, and never commit, publish or upload any of it. Still ask the maintainer to check a real camera's behavior after an import, and how smooth playback looks.
+
 ## Architecture
 
 Trip Viewer is a **Tauri v2** desktop app: Rust backend (`src-tauri/src/`) communicates with a React/TypeScript frontend (`src/`) via Tauri commands and events. Targets Windows (NSIS installer) and Linux (Flatpak and AppImage). Windows is the primary development platform; the Linux port relies on WebKitGTK 4.1 and GStreamer for video rendering.
