@@ -22,11 +22,11 @@
 //!
 //! - The time is whole hours off, and the clip names' clock also drifts about
 //!   a second a day, so only times within a clip can be compared directly.
-//! - A clip's first row is written as the clip starts, unless the camera is
-//!   still finding satellites. Such a clip starts its rows late compared with
-//!   its neighbours, which gives the delay.
-//! - The picture runs [`VIDEO_LAG_S`] behind the log: both the burned-in
-//!   overlay and the car's visible movement were 4 to 5 s late.
+//! - A clip's first row is written as the clip starts, unless rows are missing
+//!   or the camera is still finding satellites. The end of the clip before it,
+//!   or else the clips around it, gives the delay.
+//! - The log matches the picture: a sharp turn lined up to within half a
+//!   second. The burned-in overlay is 2 to 3 s late, so don't time against it.
 //! - Until the clock is set, rows carry a time in 1999.
 
 use crate::error::AppError;
@@ -40,7 +40,6 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
 use walkdir::WalkDir;
 
-const VIDEO_LAG_S: f64 = 4.5;
 /// How far above a clip the log can be: `<card>/Normal/Front/clip.MP4`.
 const MAX_PARENTS: usize = 4;
 const DAY_S: i64 = 86_400;
@@ -132,6 +131,9 @@ impl Log {
 
     /// Seconds from the start of the clip to its first row.
     fn first_row_delay(&self, clip: &Clip) -> i64 {
+        if let Some(delay) = self.delay_after_previous(clip) {
+            return delay;
+        }
         let offset = |c: &Clip| c.rows.first().map(|r| r.time - c.named);
         let Some(own) = offset(clip) else { return 0 };
         let mut nearby: Vec<i64> = self
@@ -149,6 +151,22 @@ impl Log {
         if delay < MIN_DELAY_S { 0 } else { delay }
     }
 
+    /// The same, when the clip before it ran right up to this one. Its first
+    /// and last rows must span the time between the two names, which rules out
+    /// a pause in recording and rows missing from either end.
+    fn delay_after_previous(&self, clip: &Clip) -> Option<i64> {
+        let previous = self
+            .clips
+            .values()
+            .filter(|c| c.named < clip.named && !c.rows.is_empty())
+            .max_by_key(|c| c.named)?;
+        let start = previous.rows.last()?.time + 1;
+        let length = start - previous.rows.first()?.time;
+        let delay = clip.rows.first()?.time - start;
+        ((clip.named - previous.named - length).abs() <= 1 && (0..=MAX_DELAY_S).contains(&delay))
+            .then_some(delay)
+    }
+
     fn points(&self, key: &str) -> Vec<GpsPoint> {
         let Some(clip) = self.clips.get(key) else {
             return vec![];
@@ -156,7 +174,7 @@ impl Log {
         let Some(first) = clip.rows.first() else {
             return vec![];
         };
-        let start = first.time as f64 - self.first_row_delay(clip) as f64 - VIDEO_LAG_S;
+        let start = first.time as f64 - self.first_row_delay(clip) as f64;
         clip.rows
             .iter()
             .map(|row| GpsPoint {
@@ -363,8 +381,8 @@ mod tests {
         let name = clip(0);
         let points = Log::parse(&rows(&name, 0, 3)).points(key(&name));
         assert_eq!(points.len(), 3);
-        assert_eq!(points[0].t_offset_s, VIDEO_LAG_S);
-        assert_eq!(points[2].t_offset_s, VIDEO_LAG_S + 2.0);
+        assert_eq!(points[0].t_offset_s, 0.0);
+        assert_eq!(points[2].t_offset_s, 2.0);
         assert_eq!((points[0].lat, points[0].lon), (45.5, 10.5));
         assert_eq!((points[0].speed_mps, points[0].heading_deg), (10.0, 120.0));
     }
@@ -374,9 +392,20 @@ mod tests {
         let mut text: String = (1..6).map(|m| rows(&clip(m), 12, 50)).collect();
         text += &rows(&clip(0), 12 + 40, 10);
         let log = Log::parse(&text);
-        assert_eq!(log.points(key(&clip(0)))[0].t_offset_s, 40.0 + VIDEO_LAG_S);
+        assert_eq!(log.points(key(&clip(0)))[0].t_offset_s, 40.0);
         // The 12 s that all of them share is only clock drift.
-        assert_eq!(log.points(key(&clip(3)))[0].t_offset_s, VIDEO_LAG_S);
+        assert_eq!(log.points(key(&clip(3)))[0].t_offset_s, 0.0);
+    }
+
+    #[test]
+    fn a_few_missing_rows_are_measured_from_the_end_of_the_previous_clip() {
+        let first_offset = |previous_rows: i64| {
+            let text = rows(&clip(0), 0, previous_rows) + &rows(&clip(1), 2, 58);
+            Log::parse(&text).points(key(&clip(1)))[0].t_offset_s
+        };
+        assert_eq!(first_offset(60), 2.0);
+        // The previous clip stops early, so it doesn't show where this began.
+        assert_eq!(first_offset(50), 0.0);
     }
 
     #[test]
