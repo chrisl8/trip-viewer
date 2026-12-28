@@ -1,6 +1,6 @@
 # Releasing Trip Viewer
 
-Pushing a version tag (e.g. `v0.2.0`) to the GitHub mirror triggers a GitHub Actions workflow that builds a Windows NSIS installer and a Linux AppImage, signs both for the auto-updater, and creates a draft release with the installers and update manifest attached. You review the draft, edit the release notes if desired, and publish it.
+Pushing a version tag (e.g. `v0.2.0`) to the GitHub mirror triggers a GitHub Actions workflow that builds a Windows NSIS installer and a Linux AppImage, signs both for the auto-updater, and creates a draft release with the installers and update manifest attached. The macOS versions are built on your own Mac and added to that draft with `scripts/mac-release.sh`. You review the draft, edit the release notes if desired, and publish it.
 
 > **Flatpak:** the same workflow builds a `.flatpak` with `flatpak/build.sh` and attaches it to the draft. It isn't on Flathub and isn't in `latest.json`; users download new versions from the Releases page.
 
@@ -36,13 +36,25 @@ Go to [github.com/chrisl8/trip-viewer](https://github.com/chrisl8/trip-viewer) >
 
 `GITHUB_TOKEN` is provided automatically by GitHub Actions.
 
-### 3. Rotating the updater signing key
+### 3. Signing secrets on the Mac that builds releases
+
+`scripts/mac-release.sh` needs Xcode, Rust with both Apple targets (`rustup target add x86_64-apple-darwin aarch64-apple-darwin`), Node, Homebrew and a logged-in `gh`. Then run this once, in Terminal on the Mac's own screen, because exporting the certificate shows a dialog:
+
+```bash
+bash scripts/mac-release.sh setup
+```
+
+If you have the certificate as a `.p12` file, add its path to the end, and it works over ssh too. It asks for the Apple ID, an app-specific password, and the updater key with its password.
+
+The secrets are stored in `~/.trip-viewer-release`, not in the login keychain, which ssh can't use. Anything running under your account on that Mac can use them. Run setup again after changing any of them. To remove them, delete that folder.
+
+### 4. Rotating the updater signing key
 
 **Rotation invalidates auto-update for every existing install.** A shipped binary embeds one pubkey forever; the new key's signatures cannot be verified by anything built with the old pubkey. So only rotate when you must (lost key, compromised key, or cleaning up a broken deployment like v0.1.14 — see commit `4e97198`), and plan the rollout:
 
 1. Generate the new keypair with `npx tauri signer generate -w ~/.tauri/trip-viewer.key -f`.
 2. Replace the `pubkey` in `src-tauri/tauri.conf.json` with the contents of the new `.key.pub`.
-3. Update both GitHub secrets (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) **before** pushing the config change.
+3. Update both GitHub secrets (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) **before** pushing the config change, and run `mac-release.sh setup` again.
 4. Before tagging the first release with the new key, run `bash scripts/check-signing-key.sh` locally (or rely on the release-workflow preflight) to confirm key and config agree. The preflight fails the release job in seconds if they don't.
 5. The first release after rotation must include a manual-reinstall callout in its GitHub Release notes — existing installs cannot auto-update across the rotation. Suggested wording:
    > **One-time manual update required if you are on an older build.** The auto-updater signing key was rotated; your current install can't verify new signatures. Download the installer below and run it once; auto-updates will work normally from that point on.
@@ -97,6 +109,18 @@ If the working tree is dirty or you're on the wrong branch, the script bails bef
 
 The Action takes ~7-8 minutes. Monitor it at [github.com/chrisl8/trip-viewer/actions](https://github.com/chrisl8/trip-viewer/actions).
 
+### Build the macOS versions
+
+Run this on the Mac as soon as the tag is on GitHub. It doesn't need to wait for the Action:
+
+```bash
+bash scripts/mac-release.sh build vX.Y.Z --upload
+```
+
+It builds, signs, notarizes and checks the Apple Silicon and Intel versions. Then it waits for GitHub's Windows and Linux builds, adds the Mac files to the draft, and adds the Mac entries to `latest.json`. **Don't publish before it says "Added to the draft"**, or Mac users won't be offered the update. Without `--upload`, it changes nothing on GitHub and leaves the files in `~/.trip-viewer-release/vX.Y.Z`.
+
+If you re-run the release Action afterwards, run this again too.
+
 ### Review and publish
 
 The Action creates a **draft release**. Go to [github.com/chrisl8/trip-viewer/releases](https://github.com/chrisl8/trip-viewer/releases), edit the release notes if desired, and click **Publish release**.
@@ -114,9 +138,14 @@ The draft will have these assets attached:
 - `Trip.Viewer_X.Y.Z_amd64.AppImage.sig` — updater signature
 - `trip-viewer_X.Y.Z_x86_64.flatpak` — the Flatpak, added last, once the other builds have finished
 
+**macOS** (from `mac-release.sh`):
+
+- `Trip.Viewer_X.Y.Z_aarch64.dmg` and `Trip.Viewer_X.Y.Z_x64.dmg` — Apple Silicon and Intel
+- `Trip.Viewer_aarch64.app.tar.gz` and `Trip.Viewer_x64.app.tar.gz`, each with a `.sig` — used by the auto-updater
+
 **Shared:**
 
-- `latest.json` — auto-update manifest (contains signed URLs for both platforms)
+- `latest.json` — auto-update manifest (8 entries: two each for Windows, Linux, Apple Silicon and Intel)
 
 ## How the auto-updater works
 

@@ -8,6 +8,8 @@ jobs:
   build:
     permissions:
       contents: write
+    # macOS is built by scripts/mac-release.sh, because GitHub can take hours to
+    # find a free Mac.
     strategy:
       fail-fast: false
       matrix:
@@ -15,10 +17,6 @@ jobs:
           - platform: windows-latest
             args: ''
           - platform: ubuntu-22.04
-            args: ''
-          - platform: macos-15-intel    # Intel (x86_64) — macos-13 was retired 2025-12-08
-            args: ''
-          - platform: macos-latest      # Apple Silicon (aarch64)
             args: ''
     runs-on: ${{ matrix.platform }}
 
