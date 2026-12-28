@@ -189,6 +189,7 @@ File detection uses Wolf Box naming: `YYYY_MM_DD_HHMMSS_EE_C.MP4` where `EE` is 
 
 - **Audio source selection** — see which channel provides audio, switch it to a different channel
 - **Flip camera view** — mirror a video horizontally, persist the preference
+- **Picture-in-picture in full screen** — one camera inset over the other, instead of side by side. Asked for in issue #11; Marcus-P's fork has a version with movable, resizable insets (issue #30). Not decided yet.
 
 ### Medium-term (polish and generalize)
 
