@@ -21,6 +21,7 @@
 //! marked set).
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use crate::timelapse::ffmpeg::ffmpeg_command;
 
 use rusqlite::{params, Connection};
@@ -1075,8 +1076,8 @@ struct UpsertJob {
 
 /// Run ffmpeg's concat demuxer to splice the given input MP4s into
 /// `output`. Lossless (no re-encode). The caller is responsible for
-/// matching codec/resolution/fps across inputs — concat will fail
-/// loudly if they differ.
+/// matching codec/resolution across inputs — concat will fail loudly if
+/// they differ. Frame rates may differ (see `with_same_clock`).
 fn concat_outputs(
     ffmpeg_path: &str,
     inputs: &[&JobRow],
@@ -1107,61 +1108,51 @@ fn concat_outputs(
     };
     let _ = std::fs::remove_file(&temp_output);
 
-    // Build the concat list file in the parent directory so relative
-    // paths resolve correctly. Use absolute paths to be safe.
-    let list_path = output.with_extension("concat.txt");
-    {
-        use std::io::Write;
-        let mut f = std::fs::File::create(&list_path)?;
-        for row in inputs {
-            // Each input must exist or concat fails fast — surface
-            // missing-file errors early with a clear message.
-            let p = row.output_path.as_deref().ok_or_else(|| {
-                AppError::Internal(format!(
-                    "input {tier}/{channel} from trip {trip} has no output_path",
-                    tier = row.tier,
-                    channel = row.channel,
-                    trip = row.trip_id,
-                ))
-            })?;
-            if !std::path::Path::new(p).exists() {
-                return Err(AppError::Internal(format!(
-                    "concat input does not exist on disk: {p}"
-                )));
-            }
-            // The concat demuxer's mini-format wants single-quoted
-            // paths. Single quotes inside paths must be escaped — but
-            // Windows paths shouldn't contain them, so we keep this
-            // simple.
-            writeln!(f, "file '{}'", p.replace('\'', "'\\''"))?;
+    // Each input must exist or concat fails fast — surface missing-file
+    // errors early with a clear message.
+    let mut paths = Vec::with_capacity(inputs.len());
+    for row in inputs {
+        let p = row.output_path.as_deref().ok_or_else(|| {
+            AppError::Internal(format!(
+                "input {tier}/{channel} from trip {trip} has no output_path",
+                tier = row.tier,
+                channel = row.channel,
+                trip = row.trip_id,
+            ))
+        })?;
+        if !std::path::Path::new(p).exists() {
+            return Err(AppError::Internal(format!(
+                "concat input does not exist on disk: {p}"
+            )));
         }
+        paths.push(PathBuf::from(p));
     }
 
-    let result = ffmpeg_command(ffmpeg_path)
-        .arg("-y")
-        .arg("-hide_banner")
-        .arg("-loglevel")
-        .arg("error")
-        .arg("-f")
-        .arg("concat")
-        .arg("-safe")
-        .arg("0")
-        .arg("-i")
-        .arg(&list_path)
-        .arg("-c")
-        .arg("copy")
-        .arg(&temp_output)
-        .output()
-        .map_err(|e| AppError::Internal(format!("failed to spawn ffmpeg: {e}")))?;
-
+    let mut converted = Vec::new();
+    let list_path = output.with_extension("concat.txt");
+    let result = with_same_clock(ffmpeg_path, paths, &temp_output, &mut converted).and_then(
+        |paths| {
+            // Absolute paths, single-quoted as the concat demuxer wants.
+            let list: String = paths
+                .iter()
+                .map(|p| format!("file '{}'\n", p.to_string_lossy().replace('\'', "'\\''")))
+                .collect();
+            std::fs::write(&list_path, list)?;
+            let mut cmd = quiet_ffmpeg(ffmpeg_path);
+            cmd.args(["-f", "concat", "-safe", "0", "-i"])
+                .arg(&list_path)
+                .args(["-c", "copy"])
+                .arg(&temp_output);
+            run_quiet(cmd, "concat")
+        },
+    );
     let _ = std::fs::remove_file(&list_path);
-
-    if !result.status.success() {
-        let stderr = String::from_utf8_lossy(&result.stderr).to_string();
+    for path in &converted {
+        let _ = std::fs::remove_file(path);
+    }
+    if let Err(e) = result {
         let _ = std::fs::remove_file(&temp_output);
-        return Err(AppError::Internal(format!(
-            "ffmpeg concat failed: {stderr}"
-        )));
+        return Err(e);
     }
 
     // Promote temp → final. Remove the existing primary file first so
@@ -1175,6 +1166,68 @@ fn concat_outputs(
         ))
     })?;
     Ok(())
+}
+
+/// Give every input the same clock, copying the ones that need it next to
+/// `temp_output` without re-encoding. Copies are listed in `converted` for
+/// the caller to delete.
+///
+/// ffmpeg writes 25 fps files with 12800 ticks per second and 30 fps files
+/// with 15360. Its concat demuxer reads every file with the first one's
+/// clock, so everything after a switch played 1.2 times too slow, or was
+/// squeezed together when switching back. Some dashcams change the interior
+/// camera's frame rate from one recording to the next.
+fn with_same_clock(
+    ffmpeg_path: &str,
+    paths: Vec<PathBuf>,
+    temp_output: &std::path::Path,
+    converted: &mut Vec<PathBuf>,
+) -> Result<Vec<PathBuf>, AppError> {
+    /// Divides evenly by all the usual frame rates, 29.97 included.
+    const TICKS_PER_S: u32 = 90_000;
+
+    let clocks: Vec<Option<u32>> = paths
+        .iter()
+        .map(|p| crate::metadata::mp4_probe::video_timescale(p))
+        .collect();
+    if clocks.iter().all(|c| *c == clocks[0]) {
+        return Ok(paths);
+    }
+    let mut out = Vec::with_capacity(paths.len());
+    for (i, (path, clock)) in paths.into_iter().zip(clocks).enumerate() {
+        if clock == Some(TICKS_PER_S) {
+            out.push(path);
+            continue;
+        }
+        let copy = temp_output.with_extension(format!("{i}.mp4"));
+        converted.push(copy.clone());
+        let mut cmd = quiet_ffmpeg(ffmpeg_path);
+        cmd.arg("-i")
+            .arg(&path)
+            .args(["-c", "copy", "-video_track_timescale"])
+            .arg(TICKS_PER_S.to_string())
+            .arg(&copy);
+        run_quiet(cmd, "clock conversion")?;
+        out.push(copy);
+    }
+    Ok(out)
+}
+
+fn quiet_ffmpeg(ffmpeg_path: &str) -> std::process::Command {
+    let mut cmd = ffmpeg_command(ffmpeg_path);
+    cmd.args(["-y", "-nostdin", "-hide_banner", "-loglevel", "error"]);
+    cmd
+}
+
+fn run_quiet(mut cmd: std::process::Command, what: &str) -> Result<(), AppError> {
+    let result = cmd
+        .output()
+        .map_err(|e| AppError::Internal(format!("failed to spawn ffmpeg: {e}")))?;
+    if result.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    Err(AppError::Internal(format!("ffmpeg {what} failed: {stderr}")))
 }
 
 /// Concatenate the per-trip speed curves into a single curve covering
@@ -1413,6 +1466,54 @@ mod tests {
     /// is plan-only and phase 2's transaction covers every DB
     /// mutation — so the same forced-error scenario must leave
     /// every original row intact.
+    /// Joins 25, 30 and 25 fps videos, 4 s each.
+    #[test]
+    #[ignore = "requires TRIPVIEWER_TEST_FFMPEG"]
+    fn real_ffmpeg_merges_videos_with_different_frame_rates() {
+        let binary = std::env::var("TRIPVIEWER_TEST_FFMPEG").expect("set TRIPVIEWER_TEST_FFMPEG");
+        let dir = tempfile::tempdir().unwrap();
+        let rows: Vec<JobRow> = [25, 30, 25]
+            .iter()
+            .enumerate()
+            .map(|(i, fps)| {
+                let path = dir.path().join(format!("in{i}.mp4"));
+                let mut cmd = quiet_ffmpeg(&binary);
+                cmd.args(["-f", "lavfi", "-i"])
+                    .arg(format!("testsrc2=size=320x180:rate={fps}:duration=4"))
+                    .args(["-c:v", "libx265", "-preset", "ultrafast", "-bf", "0"])
+                    .args(["-x265-params", "log-level=error"])
+                    .arg(&path);
+                run_quiet(cmd, "test clip").unwrap();
+                JobRow {
+                    trip_id: format!("t{i}"),
+                    tier: "8x".into(),
+                    channel: "I".into(),
+                    status: "done".into(),
+                    output_path: Some(path.to_string_lossy().into_owned()),
+                    speed_curve_json: None,
+                    padded_count: 0,
+                    encoder_used: None,
+                    ffmpeg_version: None,
+                }
+            })
+            .collect();
+        let output = dir.path().join("merged.mp4");
+        concat_outputs(&binary, &rows.iter().collect::<Vec<_>>(), &output).unwrap();
+
+        // Every frame must be there and none may last longer than the rest.
+        let mut mp4 = mp4::read_mp4(std::fs::File::open(&output).unwrap()).unwrap();
+        let (id, track) = mp4.tracks().iter().next().unwrap();
+        let (id, clock, count) = (*id, f64::from(track.timescale()), track.sample_count());
+        assert_eq!(count, 100 + 120 + 100);
+        for n in 1..=count {
+            let sample = mp4.read_sample(id, n).unwrap().unwrap();
+            let length = f64::from(sample.duration) / clock;
+            assert!((0.032..0.042).contains(&length), "frame {n} lasts {length} s");
+        }
+        // Only the inputs and the result are left.
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 4);
+    }
+
     #[test]
     fn merge_failure_leaves_timelapse_rows_intact() {
         let db = open_in_memory().unwrap();

@@ -64,6 +64,16 @@ fn rational_fps(fps: f64) -> (u32, u32) {
     ((fps * 1000.0).round() as u32, 1000)
 }
 
+/// Ticks per second of the video track's clock. `None` if unreadable.
+pub fn video_timescale(path: &Path) -> Option<u32> {
+    let mp4 = read_mp4(File::open(path).ok()?).ok()?;
+    let track = mp4
+        .tracks()
+        .values()
+        .find(|t| matches!(t.track_type(), Ok(TrackType::Video)))?;
+    Some(track.timescale())
+}
+
 /// How often a video can be decoded from scratch, for callers that want to
 /// skip the frames in between.
 #[derive(Debug, Clone, Copy, PartialEq)]
