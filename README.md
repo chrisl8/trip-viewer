@@ -135,7 +135,7 @@ If you want to build Trip Viewer from source or contribute:
 - Node.js 20+
 - Rust 1.70+ (via [rustup](https://rustup.rs/))
 - **Windows:** HEVC Video Extension (see [Windows install](#windows) above)
-- **macOS:** Xcode Command Line Tools (`xcode-select --install`). HEVC playback works natively via AVFoundation — no extra codecs needed. Local `npm run tauri build` produces a DMG for the host architecture only; CI uses a matrix build for both Intel and Apple Silicon.
+- **macOS:** Xcode Command Line Tools (`xcode-select --install`). HEVC playback works natively via AVFoundation — no extra codecs needed. Local `npm run tauri build` produces a DMG for the host architecture only; `scripts/mac-release.sh` builds the released Intel and Apple Silicon versions.
 - **Linux:** `webkit2gtk-4.1`, `gstreamer1.0-libav`, `gstreamer1.0-plugins-bad`, plus Tauri's standard build deps (see [Tauri prerequisites](https://tauri.app/start/prerequisites/)). For full distro-specific setup — including the distrobox path for atomic distros like Bazzite/Silverblue — see [LINUX_DEV_SETUP.md](LINUX_DEV_SETUP.md).
 - **Optional — ffmpeg** for the timelapse feature. Included in the Flatpak, but not in the other downloads, and not required for playback or import; install from your platform's usual source (Windows: [gyan.dev builds](https://www.gyan.dev/ffmpeg/builds/) or `winget install ffmpeg`; macOS: `brew install ffmpeg`; Linux: distro package). The app prompts for the binary path the first time you open the Timelapse tab and validates it before use.
 
@@ -165,7 +165,7 @@ First build compiles the Rust backend (~2 minutes). Subsequent builds use increm
 | File deletion      | `trash` crate — OS recycle bin (recoverable)                                               |
 | Timelapse encoding | ffmpeg (user-supplied, not bundled), with NVENC + NVDEC when available                     |
 | Parallelism        | `rayon` (metadata probing, scan workers, parallel timelapse rebuild)                       |
-| CI/CD              | GitHub Actions + NSIS (Windows) + DMG (macOS, dual-arch) + Flatpak and AppImage (Linux) + auto-updater |
+| CI/CD              | GitHub Actions for NSIS (Windows), Flatpak and AppImage (Linux) + DMG built on a Mac (Intel and Apple Silicon) + auto-updater |
 
 See [DESIGN.md](DESIGN.md) for architecture decisions and [RELEASING.md](RELEASING.md) for release instructions.
 

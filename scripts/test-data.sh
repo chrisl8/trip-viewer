@@ -253,7 +253,7 @@ run_app() {
   while IFS= read -r real; do
     [[ ! -d $real ]] || box+=(--tmpfs "$real")
   done < <(python3 -I - "$SETTINGS" "$profile/data/com.tripviewer.app/settings.json" "$a" <<'PY'
-import json, shutil, sys
+import json, sys
 def load(path):
     try:
         with open(path) as f:
@@ -262,7 +262,10 @@ def load(path):
         return {}
 real, test = load(sys.argv[1]), load(sys.argv[2])
 test.setdefault("schema_version", 1)
-test.setdefault("ffmpeg_path", shutil.which("ffmpeg"))
+# Timelapses stay off until the app has checked an ffmpeg, so reuse that result.
+for key in ("ffmpeg_path", "ffmpeg_version", "nvenc_hevc"):
+    if test.get(key) is None:
+        test[key] = real.get(key)
 test["last_archive"] = sys.argv[3]
 with open(sys.argv[2], "w") as f:
     json.dump(test, f, indent=2)
