@@ -489,6 +489,7 @@ export const useStore = create<AppState>((set) => ({
   timelapseGpuWaiting: false,
   timelapseProgress: null,
   timelapseLastResult: null,
+  timelapseRunScope: null,
   timelapseStartMs: null,
   timelapseJobs: [],
   orphanTimelapseCount: 0,
@@ -1144,6 +1145,7 @@ export const useStore = create<AppState>((set) => ({
       timelapseGpuFellBack: false,
       timelapseProgress: null,
       timelapseLastResult: null,
+      timelapseRunScope: args.scope,
     });
     try {
       const { gpuFellBack } = await ipcStartTimelapse(args);
