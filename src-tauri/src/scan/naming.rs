@@ -651,6 +651,15 @@ mod tests {
         assert_eq!(p.event_mode, EventMode::Other(5));
     }
 
+    #[test]
+    fn accepts_three_digit_event_code() {
+        let p = parse("2026_03_23_094634_001_F.MP4").unwrap();
+        assert_eq!(p.event_mode, EventMode::Other(1));
+
+        let p = parse("2026_03_23_094634_002_F.MP4").unwrap();
+        assert_eq!(p.event_mode, EventMode::Other(2));
+    }
+
     // ── Thinkware ──────────────────────────────────────────────────────────
 
     #[test]
