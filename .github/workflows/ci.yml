@@ -1,8 +1,10 @@
 name: Build and test
 
-# Compiles and tests the app on every platform we ship, so a break shows up on
-# the push that caused it instead of on release day. Builds no installers and
-# uses no secrets; release.yml covers packaging and signing.
+# Compiles and tests the app on Windows and Linux, so a break shows up on the
+# push that caused it instead of on release day. macOS is tested on our own Mac
+# by scripts/mac-test.sh, because GitHub often has no Mac free. Keep its steps
+# in step with the Rust job here. Builds no installers and uses no secrets;
+# release.yml covers packaging and signing.
 
 on:
   push:
@@ -42,9 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # No Intel Mac runner: its release build takes over 40 minutes. The
-        # Apple Silicon job checks that the Intel target still compiles.
-        platform: [windows-latest, ubuntu-22.04, macos-latest]
+        platform: [windows-latest, ubuntu-22.04]
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 45
 
@@ -58,7 +58,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-          targets: ${{ matrix.platform == 'macos-latest' && 'x86_64-apple-darwin' || '' }}
 
       # Keep in step with the list in release.yml.
       - name: Install Linux system dependencies
@@ -100,7 +99,3 @@ jobs:
       - name: Test a library on a mapped network drive
         if: ${{ !cancelled() && matrix.platform == 'windows-latest' }}
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml mapped_network_drive -- --ignored --nocapture
-
-      - name: Check the Intel Mac target compiles
-        if: ${{ !cancelled() && matrix.platform == 'macos-latest' }}
-        run: cargo check --locked --manifest-path src-tauri/Cargo.toml --target x86_64-apple-darwin

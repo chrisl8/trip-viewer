@@ -61,9 +61,19 @@ The secrets are stored in `~/.trip-viewer-release`, not in the login keychain, w
 
 ## Before tagging: pre-flight check
 
-Two workflows run automatically on pushes to `main` and on PRs. Before tagging, `Build and test` must be green on `main`, and so must the latest `Verify updater (dry run)`, which only runs when the updater files change. A new push cancels older runs of the same workflow on that branch.
+Two workflows run automatically on pushes to `main` and on PRs. Before tagging, `Build and test` must be green on `main`, the Mac checks below must pass, and so must the latest `Verify updater (dry run)`, which only runs when the updater files change. A new push cancels older runs of the same workflow on that branch.
 
-**`Build and test`** compiles the app and runs clippy and all tests on Windows, Linux and Apple Silicon macOS, and checks that the Intel Mac target compiles. It skips changes that only touch Markdown files, and it doesn't build installers. GitHub sometimes has no Mac runner free: a *cancelled* Mac job means re-run it, not that the code is broken. See [github.com/chrisl8/trip-viewer/actions/workflows/ci.yml](https://github.com/chrisl8/trip-viewer/actions/workflows/ci.yml).
+**`Build and test`** compiles the app and runs clippy and all tests on Windows and Linux. It skips changes that only touch Markdown files, and it doesn't build installers. See [github.com/chrisl8/trip-viewer/actions/workflows/ci.yml](https://github.com/chrisl8/trip-viewer/actions/workflows/ci.yml).
+
+**Mac checks** run on your own Mac, because GitHub often has none free. From another computer, in a clone of this repo:
+
+```bash
+ssh <mac> bash -s -- main < scripts/mac-test.sh
+```
+
+On the Mac itself, use `bash scripts/mac-test.sh main`. It downloads that branch from GitHub into a temporary folder, runs clippy and all tests, checks that the Intel target compiles, and ends with `ALL MAC CHECKS PASSED`. It takes about two minutes. It needs Rust with both Apple targets and Node, but no signing secrets.
+
+Nothing starts it automatically, so also run it before merging a pull request, with `refs/pull/<number>/merge` in place of `main`. It runs that code under your account on the Mac that holds the signing secrets, so read a stranger's pull request first.
 
 **`Verify updater (dry run)`** runs when `scripts/verify-updater.sh`, `scripts/check-signing-key.sh`, `src-tauri/tauri.conf.json` or the workflow itself changes. You can also start it by hand from the Actions tab. It makes two checks:
 
