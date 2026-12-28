@@ -1074,23 +1074,35 @@ pub(crate) fn tail_lines(s: &str, n: usize) -> String {
 mod tests {
     use super::*;
 
+    /// Write a fake ffmpeg into `dir`. A separate `cp` makes the file we run:
+    /// if we had it open for writing, a program started by another test at
+    /// that moment would hold it open too, and Linux would refuse to run it
+    /// ("Text file busy").
+    #[cfg(unix)]
+    fn fake_ffmpeg(dir: &Path, script: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let source = dir.join("script");
+        let binary = dir.join("synthetic-ffmpeg");
+        fs::write(&source, script).unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).unwrap();
+        let copied = Command::new("cp").arg(&source).arg(&binary).status().unwrap();
+        assert!(copied.success());
+        binary.to_str().unwrap().to_string()
+    }
+
     #[test]
     #[cfg(unix)]
     fn compiled_nvenc_without_a_usable_device_falls_back_to_cpu() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let binary = dir.path().join("synthetic-ffmpeg");
-        fs::write(
-            &binary,
+        let binary = fake_ffmpeg(
+            dir.path(),
             r#"#!/bin/sh
 if [ "$1" = -version ]; then echo 'ffmpeg version synthetic'; exit 0; fi
 if [ "$2" = -encoders ]; then echo 'hevc_nvenc libx265'; exit 0; fi
 exit 1
 "#,
-        )
-        .unwrap();
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
-        let caps = probe_ffmpeg(binary.to_str().unwrap()).unwrap();
+        );
+        let caps = probe_ffmpeg(&binary).unwrap();
         assert!(!caps.nvenc_hevc);
         assert!(matches!(Encoder::pick(&caps), Encoder::LibX265));
     }
@@ -1099,9 +1111,7 @@ exit 1
     /// `$DIR` is its own folder.
     #[cfg(unix)]
     fn nvenc_result_when(encode: &str) -> bool {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let binary = dir.path().join("synthetic-ffmpeg");
         let script = format!(
             r#"#!/bin/sh
 DIR=$(dirname "$0")
@@ -1111,9 +1121,8 @@ if [ "$2" = -filters ]; then exit 0; fi
 {encode}
 "#
         );
-        fs::write(&binary, script).unwrap();
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
-        probe_ffmpeg(binary.to_str().unwrap()).unwrap().nvenc_hevc
+        let binary = fake_ffmpeg(dir.path(), &script);
+        probe_ffmpeg(&binary).unwrap().nvenc_hevc
     }
 
     #[test]
