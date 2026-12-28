@@ -519,7 +519,7 @@ fn save_gps_logs(
             let conn = db
                 .lock()
                 .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
-            crate::db::trip_gps::mark_empty_mai70_stale(&conn)?;
+            crate::db::trip_gps::mark_mai70_stale(&conn)?;
         }
     }
     Ok(())
