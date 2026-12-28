@@ -3,9 +3,9 @@
 
 use crate::error::AppError;
 use crate::import::types::ImportSource;
-use crate::scan::naming::CameraKind;
+use crate::scan::naming::{self, CameraKind};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 /// Wolf Box dashcam folder names. A drive is a Wolf Box SD card if its
@@ -29,6 +29,10 @@ const WOLFBOX_MIN_MATCH: usize = 3;
 const THINKWARE_FOLDERS: &[&str] = &["cont_rec", "evt_rec", "manual_rec", "parking_rec"];
 const THINKWARE_MIN_MATCH: usize = 2;
 
+/// Folders a 70mai card keeps each camera's clips in, inside `Normal` and
+/// others whose names we haven't all seen.
+const MAI70_CAMERA_FOLDERS: &[&str] = &["front", "rear", "back", "cabin"];
+
 /// System directories to skip during file counting.
 const SKIPPED_DIRS: &[&str] = &["system volume information", "$recycle.bin"];
 
@@ -38,7 +42,7 @@ pub(crate) fn is_skipped_dir(name: &str) -> bool {
 }
 
 /// Discover removable drives that look like dashcam SD cards. Recognizes
-/// Wolf Box and Thinkware layouts; Miltona's folder structure is unknown
+/// Wolf Box, Thinkware and 70mai layouts; Miltona's folder structure is unknown
 /// so those cards must be opened manually.
 #[cfg(windows)]
 pub fn find_sd_cards() -> Result<Vec<ImportSource>, AppError> {
@@ -207,7 +211,43 @@ pub fn detect_dashcam_kind(path: &Path) -> Option<CameraKind> {
         return Some(CameraKind::Thinkware);
     }
 
-    None
+    is_mai70_card(path).then_some(CameraKind::Mai70)
+}
+
+/// Does this hold `<mode>/<camera>/<70mai clip>`? The names are common words,
+/// so a clip has to be there too. A library kept in a copy of the card has the
+/// same layout, and an import would delete its clips, so that is ruled out.
+fn is_mai70_card(root: &Path) -> bool {
+    let subdirs = |dir: &Path| -> Vec<PathBuf> {
+        fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| e.path())
+            .collect()
+    };
+    let is_library = |dir: &Path| dir.join(".tripviewer").exists();
+    let is_camera = |dir: &PathBuf| {
+        dir.file_name().is_some_and(|n| {
+            MAI70_CAMERA_FOLDERS.contains(&n.to_string_lossy().to_lowercase().as_str())
+        })
+    };
+    let has_clip = |dir: PathBuf| {
+        fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+            naming::parse(&e.file_name().to_string_lossy())
+                .is_ok_and(|p| p.camera_kind == CameraKind::Mai70)
+        })
+    };
+
+    let modes = subdirs(root);
+    !is_library(root)
+        && !modes.iter().any(|m| is_library(m))
+        && modes
+            .iter()
+            .flat_map(|m| subdirs(m))
+            .filter(is_camera)
+            .any(has_clip)
 }
 
 /// Test if a path is writable by creating and deleting a temp file.
@@ -336,6 +376,40 @@ mod tests {
         fs::create_dir(dir.path().join("cont_rec")).unwrap();
         fs::create_dir(dir.path().join("evt_rec")).unwrap();
         assert_eq!(detect_dashcam_kind(dir.path()), Some(CameraKind::WolfBox));
+    }
+
+    #[test]
+    fn test_70mai_card_needs_clips_in_camera_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let rear = dir.path().join("Normal/Rear");
+        fs::create_dir_all(dir.path().join("Normal/Front")).unwrap();
+        fs::create_dir_all(&rear).unwrap();
+        fs::write(rear.join("holiday.mp4"), "").unwrap();
+        assert_eq!(detect_dashcam_kind(dir.path()), None);
+
+        fs::write(rear.join("NO20261218-092259-008512B.MP4"), "").unwrap();
+        assert_eq!(detect_dashcam_kind(dir.path()), Some(CameraKind::Mai70));
+    }
+
+    #[test]
+    fn test_70mai_library_is_not_a_card() {
+        let clip = "NO20261218-092259-008512F.MP4";
+        // Trip Viewer's own layout.
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("Videos")).unwrap();
+        fs::write(dir.path().join("Videos").join(clip), "").unwrap();
+        assert_eq!(detect_dashcam_kind(dir.path()), None);
+
+        // A copy of the card opened as a library, at either level.
+        for library in ["", "Normal"] {
+            let dir = tempfile::tempdir().unwrap();
+            let front = dir.path().join("Normal/Front");
+            fs::create_dir_all(&front).unwrap();
+            fs::write(front.join(clip), "").unwrap();
+            assert_eq!(detect_dashcam_kind(dir.path()), Some(CameraKind::Mai70));
+            fs::create_dir(dir.path().join(library).join(".tripviewer")).unwrap();
+            assert_eq!(detect_dashcam_kind(dir.path()), None, "{library:?}");
+        }
     }
 
     #[test]
