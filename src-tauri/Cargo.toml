@@ -1,5 +1,5 @@
 [package]
-authors = ["chrisl8"]
+authors = ["chrisl8", "Trip Viewer contributors"]
 description = "Multi-channel dashcam viewer with GPS tracking"
 edition = "2021"
 license = "MIT"

@@ -4,6 +4,8 @@ An open-source, multi-channel, GPS-aware dashcam viewer with hardware-accelerate
 
 **Repository:** [github.com/chrisl8/trip-viewer](https://github.com/chrisl8/trip-viewer)
 
+**Contributors:** see [the README](README.md#contributors)
+
 ---
 
 ## Problem Statement

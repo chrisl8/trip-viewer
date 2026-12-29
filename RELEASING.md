@@ -143,6 +143,14 @@ If you re-run the release Action afterwards, run this again too.
 
 The Action creates a **draft release**. Go to [github.com/chrisl8/trip-viewer/releases](https://github.com/chrisl8/trip-viewer/releases), edit the release notes if desired, and click **Publish release**.
 
+**Credit everyone whose code is in the release.** Thank them by GitHub name next to their change, and list them under a **Contributors** heading near the top of the notes. Add new people to Contributors in the README, and to the line above its screenshot, before tagging. To see who they are:
+
+```bash
+git shortlog -sn vPREVIOUS..main
+```
+
+Commits don't always show the GitHub name, so check the pull request. Include people whose pull request was reworked instead of merged.
+
 The draft will have these assets attached:
 
 **Windows:**

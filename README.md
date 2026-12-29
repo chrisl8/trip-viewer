@@ -12,6 +12,8 @@ Trip Viewer plays back footage from dashcams with one to four camera channels, k
 
 Hardware video decoding keeps playback smooth even at high resolution, and Trip Viewer runs as a lightweight native app on Windows, macOS, and Linux (~3 MB installer on Windows, signed DMG on macOS, Flatpak or AppImage on Linux).
 
+**Built by [@chrisl8](https://github.com/chrisl8) and [contributors](#contributors):** [@Marcus-P](https://github.com/Marcus-P), [@Gbilato](https://github.com/Gbilato), [@gubiq](https://github.com/gubiq) and [@alinnastac](https://github.com/alinnastac).
+
 ![Trip Viewer screenshot showing 3-channel synchronized playback with GPS map](screenshot.png)
 
 https://github.com/user-attachments/assets/435002ee-15ad-41d4-a7eb-979f688c5d7b
@@ -108,9 +110,22 @@ Currently recognized formats:
 
 If your dashcam uses a different naming convention, [open an issue](https://github.com/chrisl8/trip-viewer/issues) with a few example filenames (and ideally a sample file) and I'll add support. The parser architecture is modular and new format support is a small, low-risk addition.
 
+## Contributors
+
+Trip Viewer is better because of the people who have given their time and code to it. Thank you!
+
+- **[@Marcus-P](https://github.com/Marcus-P)** — VIOFO camera support, clicking the route to jump there, zooming in on paused video, more reliable playback, safer saved GPS routes, clearer event clips, and checking that an NVIDIA card can really encode before using it
+- **[@Gbilato](https://github.com/Gbilato)** — exporting a clip as one video with all its cameras, and 70mai T800 support, including GPS
+- **[@gubiq](https://github.com/gubiq)** — smoother video in the Linux AppImage, by using the computer's own video drivers
+- **[@alinnastac](https://github.com/alinnastac)** — the first version of VIOFO support, and testing it with an A129 Duo
+
+Many others have reported bugs, suggested features, tested fixes and shared clips from their cameras. Much of the camera support wouldn't exist without them.
+
+GitHub has [the full list of code contributions](https://github.com/chrisl8/trip-viewer/graphs/contributors). If you'd like to join in, see [Development](#development).
+
 ## Built with AI
 
-This project was built with significant help from [Claude Code](https://claude.ai/claude-code) (Anthropic's AI coding assistant). I'm a full-time software developer, and Claude Code was an excellent collaborator — it helped with architecture decisions, wrote the Rust backend and React frontend, reverse-engineered the dashcam GPS format, and built the entire SD card import pipeline. The result is a codebase I understand fully and maintain myself, with AI as a force multiplier.
+This project was built with significant help from [Claude Code](https://claude.ai/claude-code) (Anthropic's AI coding assistant). I'm a full-time software developer, and Claude Code was an excellent collaborator — it helped with architecture decisions, wrote the Rust backend and React frontend, reverse-engineered the dashcam GPS format, and built the entire SD card import pipeline. The result is a codebase I understand fully and maintain myself, with AI as a force multiplier. Other people have written important parts of it too: see [Contributors](#contributors).
 
 If you're curious about how it was built, the [DESIGN.md](DESIGN.md) document covers the architecture decisions and tech stack in detail.
 
@@ -119,7 +134,7 @@ If you're curious about how it was built, the [DESIGN.md](DESIGN.md) document co
 I actively maintain this project and I'm interested in making it better. If you:
 
 - **Found a bug** — [open an issue](https://github.com/chrisl8/trip-viewer/issues) with what happened and what you expected
-- **Want a feature** — [open an issue](https://github.com/chrisl8/trip-viewer/issues) describing what you'd like. Some ideas I'm already thinking about: audio source selection, clip export, GPX track export, camera view flipping, and AI-powered footage search
+- **Want a feature** — [open an issue](https://github.com/chrisl8/trip-viewer/issues) describing what you'd like. Some ideas I'm already thinking about: audio source selection, GPX track export, camera view flipping, and AI-powered footage search
 - **Have a different dashcam** — I'd love to add support for it. Open an issue with your dashcam model and, if possible, a sample file
 
 ### If an update breaks things
