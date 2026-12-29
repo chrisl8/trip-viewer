@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { CircleMarker, useMap, useMapEvents } from "react-leaflet";
 import { useStore } from "../../state/store";
 import { interpolateGps } from "../../engine/interpolate";
-import type { GpsPoint, Segment } from "../../types/model";
+import type { GpsPoint } from "../../types/model";
 
 /** Full size on a map 480 px wide or more. Smaller windows and higher display
  *  scaling make the map narrower, where the full-size dot hides the streets. */
@@ -22,7 +22,6 @@ interface Props {
    *  segment) in Original mode, or concat-time seconds (matching
    *  the trip-stitched `gpsPoints`) in tiered mode. */
   interpolationTime: number;
-  activeSegment: Segment | null;
   /** More of the trip's GPS is still arriving. */
   reading: boolean;
 }
@@ -31,7 +30,6 @@ export function VehicleMarker({
   gpsPoints,
   tripGpsPoints,
   interpolationTime,
-  activeSegment,
   reading,
 }: Props) {
   const map = useMap();
@@ -46,9 +44,8 @@ export function VehicleMarker({
   const userMovedMapRef = useRef(false);
 
   const interp = useMemo(
-    () =>
-      activeSegment ? interpolateGps(gpsPoints, interpolationTime) : null,
-    [gpsPoints, interpolationTime, activeSegment],
+    () => interpolateGps(gpsPoints, interpolationTime),
+    [gpsPoints, interpolationTime],
   );
 
   // Reset one-shots when the trip changes so the new trip gets its
@@ -122,7 +119,9 @@ export function VehicleMarker({
         [Math.min(...lats), Math.min(...lons)],
         [Math.max(...lats), Math.max(...lons)],
       ],
-      { padding: [30, 30], maxZoom: 15 },
+      // Animated, the map would still report its old bounds to pan-follow
+      // below, which would then pan away from the route.
+      { padding: [30, 30], maxZoom: 15, animate: false },
     );
   }, [loadedTripId, tripGpsPoints, map, reading]);
 

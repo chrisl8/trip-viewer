@@ -107,9 +107,8 @@ function GpsMissingRibbon({
   loading: string | null;
 }) {
   const interp = useMemo(
-    () =>
-      activeSegment ? interpolateGps(gpsPoints, interpolationTime) : null,
-    [gpsPoints, interpolationTime, activeSegment],
+    () => interpolateGps(gpsPoints, interpolationTime),
+    [gpsPoints, interpolationTime],
   );
 
   if (loading) {
@@ -119,9 +118,10 @@ function GpsMissingRibbon({
       </div>
     );
   }
-  if (!activeSegment) return null;
 
   const noGps = gpsPoints.length === 0;
+  // Trips without originals have no segment, but can still have GPS.
+  if (!activeSegment && noGps) return null;
   const stale = interp?.stale === true;
 
   if (!noGps && !stale) return null;
@@ -246,7 +246,6 @@ export function MapPanel({ activeSegment, onSeekTripTime }: Props) {
             gpsPoints={consumerGpsPoints}
             tripGpsPoints={tripGpsPoints}
             interpolationTime={consumerInterpTime}
-            activeSegment={activeSegment}
             reading={loading !== null}
           />
         )}
@@ -274,12 +273,10 @@ export function MapPanel({ activeSegment, onSeekTripTime }: Props) {
         <SpeedReadout
           gpsPoints={consumerGpsPoints}
           interpolationTime={consumerInterpTime}
-          activeSegment={activeSegment}
         />
         <HeadingReadout
           gpsPoints={consumerGpsPoints}
           interpolationTime={consumerInterpTime}
-          activeSegment={activeSegment}
         />
       </div>
     </div>
