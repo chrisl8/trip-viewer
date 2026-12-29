@@ -41,6 +41,15 @@ pub(crate) fn is_skipped_dir(name: &str) -> bool {
     SKIPPED_DIRS.iter().any(|&s| s == lower)
 }
 
+/// Should an import leave this folder on the source? A 70mai A410 keeps a small
+/// preview of every front clip in the hidden `Normal/.s_Front`, under the real
+/// clip's name. Not the folder the user picked, which they asked for.
+pub(crate) fn is_left_on_source(entry: &walkdir::DirEntry) -> bool {
+    let name = entry.file_name().to_string_lossy();
+    entry.file_type().is_dir()
+        && (is_skipped_dir(&name) || (entry.depth() > 0 && name.starts_with(".s_")))
+}
+
 /// Discover removable drives that look like dashcam SD cards. Recognizes
 /// Wolf Box, Thinkware and 70mai layouts; Miltona's folder structure is unknown
 /// so those cards must be opened manually.
@@ -282,13 +291,8 @@ fn count_files_and_size(root: &Path) -> (u32, u64) {
     let mut count = 0u32;
     let mut total = 0u64;
 
-    for entry in WalkDir::new(root).follow_links(false).into_iter().filter_entry(|e| {
-        if e.file_type().is_dir() {
-            !is_skipped_dir(&e.file_name().to_string_lossy())
-        } else {
-            true
-        }
-    }) {
+    let entries = WalkDir::new(root).follow_links(false).into_iter();
+    for entry in entries.filter_entry(|e| !is_left_on_source(e)) {
         let Ok(entry) = entry else { continue };
         if entry.file_type().is_file() && is_footage(&entry.file_name().to_string_lossy()) {
             count += 1;

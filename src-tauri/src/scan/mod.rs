@@ -41,6 +41,16 @@ fn make_scan_error(path: &Path, err: &AppError) -> ScanError {
     }
 }
 
+/// Is this the small copy a 70mai A410 makes of each front clip? Versions up to
+/// 0.8.0 imported them, usually as `…F_1.MP4`. They are 640x360 H.264, and the
+/// real clips are HEVC. Goes by the video, because `_1` can be a real clip too.
+fn is_camera_preview(path: &Path) -> bool {
+    // About 11 MB a minute. Skips opening most real clips a second time.
+    const MAX_BYTES: u64 = 100_000_000;
+    std::fs::metadata(path).is_ok_and(|m| m.len() <= MAX_BYTES)
+        && mp4_probe::probe(path).is_ok_and(|m| m.codec == "h264" && m.height < 720)
+}
+
 #[tauri::command]
 pub async fn scan_folder(
     path: String,
@@ -126,15 +136,25 @@ pub fn scan_folder_sync(root: &Path, archive_root: &Path) -> Result<ScanResult, 
     // Stage 1: parse filenames. Files we can't parse go to scan errors.
     let mut parsed_inputs: Vec<GroupingInput> = Vec::with_capacity(files.len());
     let mut errors: Vec<ScanError> = Vec::new();
+    let mut previews = 0;
     for file in files {
         let _name = match file.file_name().and_then(|n| n.to_str()) {
             Some(n) => n,
             None => continue,
         };
         match naming::parse_path(&file) {
+            Ok(parsed)
+                if parsed.camera_kind == naming::CameraKind::Mai70 && is_camera_preview(&file) =>
+            {
+                previews += 1;
+            }
             Ok(parsed) => parsed_inputs.push(GroupingInput { path: file, parsed }),
             Err(e) => errors.push(make_scan_error(&file, &e)),
         }
+    }
+
+    if previews > 0 {
+        eprintln!("scan_folder: ignored {previews} small previews made by the camera");
     }
 
     // Stage 2: group parsed files into segments and trips. Any channel
@@ -369,5 +389,58 @@ mod tests {
         assert!(probe.size_bytes.is_none());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn write_clip(path: &Path, media_conf: mp4::MediaConfig) {
+        let config = mp4::Mp4Config {
+            major_brand: "isom".parse().unwrap(),
+            minor_version: 0,
+            compatible_brands: vec![],
+            timescale: 1000,
+        };
+        let file = fs::File::create(path).unwrap();
+        let mut writer = mp4::Mp4Writer::write_start(file, &config).unwrap();
+        let track = mp4::TrackConfig {
+            track_type: mp4::TrackType::Video,
+            timescale: 1000,
+            language: "und".into(),
+            media_conf,
+        };
+        writer.add_track(&track).unwrap();
+        writer.write_end().unwrap();
+    }
+
+    #[test]
+    fn camera_previews_are_not_clips() {
+        let dir = tempfile::tempdir().unwrap();
+        let h264 = |width, height| {
+            mp4::MediaConfig::AvcConfig(mp4::AvcConfig {
+                width,
+                height,
+                seq_param_set: vec![0x67, 0x64, 0, 0x1f],
+                pic_param_set: vec![0x68],
+            })
+        };
+        let hevc = mp4::MediaConfig::HevcConfig(mp4::HevcConfig { width: 640, height: 360 });
+        let clip = |name: &str| dir.path().join(name);
+        write_clip(&clip("NO20260103-120010-000001F_1.MP4"), h264(640, 360));
+        write_clip(&clip("NO20260103-120010-000001F.MP4"), h264(1920, 1080));
+        write_clip(&clip("NO20260103-120010-000001R_1.MP4"), hevc);
+        // Another brand's clips can be this small.
+        write_clip(&clip("2026_01_03_130010_00_F.MP4"), h264(640, 360));
+
+        let scan = scan_folder_sync(dir.path(), dir.path()).unwrap();
+        let segments = scan.trips.iter().flat_map(|t| &t.segments);
+        let mut found: Vec<PathBuf> = segments
+            .flat_map(|s| &s.channels)
+            .map(|c| PathBuf::from(&c.file_path))
+            .collect();
+        found.sort();
+        let kept = [
+            "2026_01_03_130010_00_F.MP4",
+            "NO20260103-120010-000001F.MP4",
+            "NO20260103-120010-000001R_1.MP4",
+        ];
+        assert_eq!(found, kept.map(clip));
     }
 }

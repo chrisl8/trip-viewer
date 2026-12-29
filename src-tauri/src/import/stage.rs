@@ -1,5 +1,5 @@
 use crate::error::AppError;
-use crate::import::discovery::{is_footage, is_placeholder, is_skipped_dir};
+use crate::import::discovery::{is_footage, is_left_on_source, is_placeholder};
 use crate::import::diskspace;
 use crate::import::hasher;
 use crate::import::logger::ImportLogger;
@@ -31,13 +31,7 @@ fn build_manifest(
     for entry in WalkDir::new(source_path)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|e| {
-            if e.file_type().is_dir() {
-                !is_skipped_dir(&e.file_name().to_string_lossy())
-            } else {
-                true
-            }
-        })
+        .filter_entry(|e| !is_left_on_source(e))
     {
         if cancel_flag.load(Ordering::Relaxed) {
             return Err(AppError::Internal("interrupted by user".into()));
@@ -263,5 +257,22 @@ mod tests {
         fs::write(card.path().join("GPSData000001.txt"), b"$V02\n").unwrap();
         let all = ["SETTING/user.cfg", "cont_rec/a.MP4", "device.uid", "photo/b.jpg"];
         assert_eq!(listed(card.path(), false), (all.map(String::from).to_vec(), 1));
+    }
+
+    #[test]
+    fn camera_previews_stay_on_the_card() {
+        let card = tempfile::tempdir().unwrap();
+        for dir in [".s_Front", "Front", "Rear"] {
+            let dir = card.path().join("Normal").join(dir);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("a.MP4"), b"x").unwrap();
+        }
+        let clips = ["Normal/Front/a.MP4", "Normal/Rear/a.MP4"].map(String::from).to_vec();
+        for footage_only in [true, false] {
+            assert_eq!(listed(card.path(), footage_only), (clips.clone(), 0));
+        }
+        // Unless that is the folder the user picked.
+        let previews = card.path().join("Normal/.s_Front");
+        assert_eq!(listed(&previews, false).0, ["a.MP4"]);
     }
 }
