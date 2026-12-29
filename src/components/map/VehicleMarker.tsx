@@ -1,8 +1,14 @@
-import { useEffect, useMemo, useRef } from "react";
-import { CircleMarker, useMap } from "react-leaflet";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { CircleMarker, useMap, useMapEvents } from "react-leaflet";
 import { useStore } from "../../state/store";
 import { interpolateGps } from "../../engine/interpolate";
 import type { GpsPoint, Segment } from "../../types/model";
+
+/** Full size on a map 480 px wide or more. Smaller windows and higher display
+ *  scaling make the map narrower, where the full-size dot hides the streets. */
+function markerRadius(mapWidth: number): number {
+  return Math.max(5, Math.min(8, mapWidth / 60));
+}
 
 interface Props {
   gpsPoints: GpsPoint[];
@@ -29,6 +35,8 @@ export function VehicleMarker({
   reading,
 }: Props) {
   const map = useMap();
+  const [radius, setRadius] = useState(() => markerRadius(map.getSize().x));
+  useMapEvents({ resize: () => setRadius(markerRadius(map.getSize().x)) });
   const loadedTripId = useStore((s) => s.loadedTripId);
   const isPlaying = useStore((s) => s.isPlaying);
   const firstFitTripRef = useRef<string | null>(null);
@@ -152,7 +160,7 @@ export function VehicleMarker({
   return (
     <CircleMarker
       center={[interp.lat, interp.lon]}
-      radius={8}
+      radius={radius}
       pathOptions={{
         color: interp.stale ? "#6b7280" : "#ef4444",
         fillColor: interp.stale ? "#6b7280" : "#ef4444",
