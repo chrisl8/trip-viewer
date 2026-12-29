@@ -85,6 +85,7 @@ function MiltonaDebugButton({ segment }: { segment: Segment }) {
 
 interface Props {
   activeSegment: Segment | null;
+  onSeekTripTime: (time: number) => void;
 }
 
 function loadingText(progress: { done: number; total: number } | null) {
@@ -132,7 +133,7 @@ function GpsMissingRibbon({
   );
 }
 
-export function MapPanel({ activeSegment }: Props) {
+export function MapPanel({ activeSegment, onSeekTripTime }: Props) {
   const gpsByFile = useStore((s) => s.gpsByFile);
   const tripGpsByTrip = useStore((s) => s.tripGpsByTrip);
   const gpsProgress = useStore((s) => s.gpsProgress);
@@ -169,8 +170,7 @@ export function MapPanel({ activeSegment }: Props) {
     for (const seg of trip.segments) {
       // Master channel (first in canonical order) carries GPS.
       const front = seg.channels[0];
-      if (!front) continue;
-      const pts = gpsByFile[front.filePath];
+      const pts = front ? gpsByFile[front.filePath] : undefined;
       if (pts) {
         for (const p of pts) {
           all.push({ ...p, tOffsetS: cumulativeOffset + p.tOffsetS });
@@ -237,7 +237,8 @@ export function MapPanel({ activeSegment }: Props) {
         {hasTripGps && (
           <TrackPolyline
             points={tripGpsPoints}
-            cameraKind={activeSegment?.cameraKind ?? "generic"}
+            cameraKind={activeSegment?.cameraKind ?? trip?.segments[0]?.cameraKind ?? trip?.cameraKind ?? "generic"}
+            onSeekTripTime={onSeekTripTime}
           />
         )}
         {hasTripGps && (

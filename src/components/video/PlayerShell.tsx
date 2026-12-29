@@ -627,7 +627,7 @@ export function PlayerShell() {
           activeSegment={activeSegmentForVideo}
           toggleAllFullscreenRef={toggleAllFullscreenRef}
         />
-        {showMap && <MapPanel activeSegment={activeSegmentForUi} />}
+        {showMap && <MapPanel activeSegment={activeSegmentForUi} onSeekTripTime={seekToTripTime} />}
         <DriftHud />
       </div>
       {!gpsSupported && activeSegmentForUi && (
