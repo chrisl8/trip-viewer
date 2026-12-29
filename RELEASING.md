@@ -151,6 +151,8 @@ git shortlog -sn vPREVIOUS..main
 
 Commits don't always show the GitHub name, so check the pull request. Include people whose pull request was reworked instead of merged.
 
+Credit people who shared samples, tested or suggested a change too. Look through the issues for them, because the commits don't name them.
+
 The draft will have these assets attached:
 
 **Windows:**

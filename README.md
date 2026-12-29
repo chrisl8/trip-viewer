@@ -12,7 +12,7 @@ Trip Viewer plays back footage from dashcams with one to four camera channels, k
 
 Hardware video decoding keeps playback smooth even at high resolution, and Trip Viewer runs as a lightweight native app on Windows, macOS, and Linux (~3 MB installer on Windows, signed DMG on macOS, Flatpak or AppImage on Linux).
 
-**Built by [@chrisl8](https://github.com/chrisl8) and [contributors](#contributors):** [@Marcus-P](https://github.com/Marcus-P), [@Gbilato](https://github.com/Gbilato), [@gubiq](https://github.com/gubiq) and [@alinnastac](https://github.com/alinnastac).
+**Built by [@chrisl8](https://github.com/chrisl8) and [contributors](#contributors):** [@Marcus-P](https://github.com/Marcus-P), [@Gbilato](https://github.com/Gbilato), [@gubiq](https://github.com/gubiq) and [@alinnastac](https://github.com/alinnastac), with [samples, testing and ideas](#samples-testing-and-ideas) from many others.
 
 ![Trip Viewer screenshot showing 3-channel synchronized playback with GPS map](screenshot.png)
 
@@ -119,9 +119,20 @@ Trip Viewer is better because of the people who have given their time and code t
 - **[@gubiq](https://github.com/gubiq)** — smoother video in the Linux AppImage, by using the computer's own video drivers
 - **[@alinnastac](https://github.com/alinnastac)** — the first version of VIOFO support, and testing it with an A129 Duo
 
-Many others have reported bugs, suggested features, tested fixes and shared clips from their cameras. Much of the camera support wouldn't exist without them.
-
 GitHub has [the full list of code contributions](https://github.com/chrisl8/trip-viewer/graphs/contributors). If you'd like to join in, see [Development](#development).
+
+### Samples, testing and ideas
+
+Camera support depends on people sharing their clips, testing and explaining what went wrong:
+
+- **[@handras1](https://github.com/handras1)** — clips, GPS logs and repeated testing for the 70mai A410, plus ideas like full screen for all cameras and clicking the map
+- **[@kredden](https://github.com/kredden)** — asked for two-camera and Thinkware F200 Pro support, explained how that camera stores files, and tested the early Windows and Mac versions
+- **[@Adam368aol](https://github.com/Adam368aol)** — clips and testing for the Thinkware U3000 Pro and its GPS
+- **[@Volkor3-16](https://github.com/Volkor3-16)** — the first 70mai T800 sample and file details
+- **[@megrog2](https://github.com/megrog2)** — file details for the Wolfcam X5
+- **[@snipeTR](https://github.com/snipeTR)** — research into the 70mai A810's files and GPS log
+- **[@alex-noname](https://github.com/alex-noname)** — file details and early testing for the VIOFO A229 Pro
+- **[@supett](https://github.com/supett)**, **[@KillerOfPie](https://github.com/KillerOfPie)** and **[@yotiko](https://github.com/yotiko)** — details, and some samples, for cameras we hope to support: the GM Surround Vision Recorder, Rexing R4 and Garmin Tandem
 
 ## Built with AI
 
