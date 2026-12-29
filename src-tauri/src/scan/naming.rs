@@ -727,6 +727,28 @@ mod tests {
     }
 
     #[test]
+    fn parses_wolfbox_g930() {
+        // Test with a valid G930 filename (actual format from user)
+        let result = parse("CH1-20261226-194319.mp4");
+        assert!(
+            result.is_ok(),
+            "Should successfully parse CH1-20261226-194319.mp4"
+        );
+
+        let p = result.unwrap();
+        assert_eq!(p.camera_kind, CameraKind::WolfBox);
+        assert_eq!(p.channel_label, LABEL_FRONT);
+        assert_eq!(p.event_mode, EventMode::Normal);
+        assert_eq!(
+            p.start_time,
+            NaiveDate::from_ymd_opt(2026, 12, 26)
+                .unwrap()
+                .and_hms_opt(19, 43, 19)
+                .unwrap()
+        );
+    }
+
+    #[test]
     fn parses_rear_lowercase_extension() {
         let p = parse("2026_04_10_162529_00_R.mp4").unwrap();
         assert_eq!(p.channel_label, LABEL_REAR);
