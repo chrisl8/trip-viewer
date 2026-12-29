@@ -113,7 +113,9 @@ pub(crate) fn is_read_only_path(path: &std::path::Path) -> bool {
 pub(crate) fn is_parking_path(path: &std::path::Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
-        .and_then(parse)
+        .and_then(|name| {
+            parse(name).or_else(|| parse(&super::naming::split_copy_number(name)?.0))
+        })
         .is_some_and(|parsed| parsed.event_mode == EventMode::Parking)
 }
 

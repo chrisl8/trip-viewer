@@ -135,4 +135,6 @@ pub(crate) struct DistributeResult {
     pub dups_skipped: u32,
     pub earliest_date: Option<String>,
     pub latest_date: Option<String>,
+    /// Shown in the import summary.
+    pub warnings: Vec<String>,
 }

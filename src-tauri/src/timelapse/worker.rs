@@ -907,7 +907,7 @@ pub(crate) fn trip_segment_info_from_conn(
         "SELECT master_path, duration_s, camera_kind, id, start_time_ms
          FROM segments
          WHERE trip_id = ?1 AND is_tombstone = 0
-         ORDER BY start_time_ms ASC, id ASC",
+         ORDER BY start_time_ms ASC, master_path ASC, id ASC",
     )?;
     let rows = stmt.query_map(params![trip_id], |r| {
         Ok((

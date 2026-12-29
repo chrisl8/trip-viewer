@@ -107,7 +107,7 @@ export function ImportSummary() {
               )}
 
               {src.warnings.length > 0 && (
-                <div className="mt-2 space-y-1">
+                <div className="mt-2 max-h-40 space-y-1 overflow-y-auto">
                   {src.warnings.map((w, i) => (
                     <div key={i} className="text-xs text-yellow-400">
                       {w}

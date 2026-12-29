@@ -214,11 +214,10 @@ fn in_time_order(rows: Vec<Row>, named: i64) -> Vec<Row> {
 
 /// The GPS points of `clip`, from a log near it. Empty when there is none.
 pub(super) fn points_for_clip(clip: &Path) -> Result<Vec<GpsPoint>, AppError> {
-    let Some((key, named)) = clip
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .and_then(clip_key)
-    else {
+    // The log has the camera's name for the clip, without an import's number.
+    let stem = clip.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    let stem = stem.split_once('_').map_or(stem, |(name, _)| name);
+    let Some((key, named)) = clip_key(stem) else {
         return Ok(vec![]);
     };
     let mut best = Vec::new();
@@ -446,6 +445,11 @@ mod tests {
         let rear = card.path().join("Normal/Back").join(format!("{}B.MP4", key(&name)));
         assert_eq!(points_for_clip(&front).unwrap().len(), 5);
         assert_eq!(points_for_clip(&rear).unwrap().len(), 5);
+        let copy = front.with_file_name(format!(
+            "{}_1.MP4",
+            front.file_stem().unwrap().to_str().unwrap()
+        ));
+        assert_eq!(points_for_clip(&copy).unwrap().len(), 5);
         let other = card.path().join(format!("{}.MP4", clip(1)));
         assert!(points_for_clip(&other).unwrap().is_empty());
     }

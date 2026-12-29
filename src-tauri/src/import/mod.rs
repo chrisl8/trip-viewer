@@ -475,6 +475,7 @@ fn process_source(
                 result.dups_skipped = dr.dups_skipped;
                 result.earliest_date = dr.earliest_date;
                 result.latest_date = dr.latest_date;
+                result.warnings.extend(dr.warnings);
 
                 if !unknowns.is_empty() {
                     result.unknown_files =

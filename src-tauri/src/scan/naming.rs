@@ -82,6 +82,39 @@ trait FilenameParser: Send + Sync {
 /// Try each parser in order. The first one to match wins.
 /// Returns `Err(InvalidFilename)` if no parser matches.
 pub fn parse(filename: &str) -> Result<ParsedName, AppError> {
+    // First, because `…_F_1.MP4` also looks like a generic camera's channel 1.
+    if let Some((original, copy)) = split_copy_number(filename) {
+        if let Ok(mut parsed) = parse_original(&original) {
+            // A different recording from the original, so its own segment.
+            parsed.group_key.push_str(&format!(":copy{copy}"));
+            return Ok(parsed);
+        }
+    }
+    parse_original(filename)
+}
+
+/// Split the number an import adds when a different file already has the name:
+/// `NO…F_1.MP4` → (`NO…F.MP4`, 1). Only goes by the shape, so a generic
+/// camera's `…_1.MP4` splits too; check that the original name parses.
+pub(crate) fn split_copy_number(filename: &str) -> Option<(String, u32)> {
+    let (stem, ext) = filename.rsplit_once('.')?;
+    let (original, number) = stem.rsplit_once('_')?;
+    if number.starts_with('0') || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((format!("{original}.{ext}"), number.parse().ok()?))
+}
+
+/// Which import copy a clip is, or 0 for a clip with its own name.
+pub(crate) fn copy_number(path: &std::path::Path) -> u32 {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .and_then(split_copy_number)
+        .filter(|(original, _)| parse_original(original).is_ok())
+        .map_or(0, |(_, copy)| copy)
+}
+
+fn parse_original(filename: &str) -> Result<ParsedName, AppError> {
     for parser in parsers() {
         if let Some(p) = parser.parse(filename) {
             return Ok(p);
@@ -849,6 +882,34 @@ mod tests {
         assert!(MiltonaParser
             .parse("REC_2026_03_06_07_25_52_F.MP4")
             .is_none());
+    }
+
+    #[test]
+    fn import_copies_keep_their_camera_but_not_their_group() {
+        for name in [
+            "2026_03_15_173951_02_F",
+            "REC_2020_01_01_12_00_00_F",
+            "FILE200101-120000-000001F",
+            "NO20200101-120000-000001F",
+            "2025_0706_201953_F",
+            "20260830154425_000001F",
+            "2026_03_06_072552_A",
+        ] {
+            let original = parse(&format!("{name}.MP4")).unwrap();
+            let copy = parse(&format!("{name}_1.MP4")).unwrap();
+            assert_eq!(copy.camera_kind, original.camera_kind, "{name}");
+            assert_eq!(copy.channel_label, original.channel_label, "{name}");
+            assert_eq!(copy.start_time, original.start_time, "{name}");
+            assert_ne!(copy.group_key, original.group_key, "{name}");
+            assert_eq!(copy_number(std::path::Path::new(&format!("{name}_12.MP4"))), 12);
+        }
+    }
+
+    #[test]
+    fn a_generic_channel_number_is_not_a_copy_number() {
+        let name = "2026_03_06_072552_1.MP4";
+        assert_eq!(parse(name).unwrap().channel_label, "Channel 1");
+        assert_eq!(copy_number(std::path::Path::new(name)), 0);
     }
 
     // ── 70mai ──────────────────────────────────────────────────────────────

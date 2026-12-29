@@ -7,7 +7,7 @@ use crate::import::types::{
     UnknownFileAction, UnknownFileDecision,
 };
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Emitter;
 
@@ -28,6 +28,7 @@ pub(crate) fn distribute_files(
                 dups_skipped: 0,
                 earliest_date: None,
                 latest_date: None,
+                warnings: Vec::new(),
             },
             Vec::new(),
         ));
@@ -54,6 +55,7 @@ pub(crate) fn distribute_files(
         dups_skipped: 0,
         earliest_date: None,
         latest_date: None,
+        warnings: Vec::new(),
     };
     let mut unknowns: Vec<UnknownFile> = Vec::new();
     let total = manifest.len() as u32;
@@ -111,10 +113,10 @@ pub(crate) fn distribute_files(
 
         if let Some(dest_dir) = dest_dir {
             fs::create_dir_all(dest_dir)?;
-            let (moved, is_dup) = move_to_destination(entry, dest_dir, app, logger)?;
-            if is_dup {
+            let moved = move_to_destination(entry, dest_dir, app, logger, &mut result.warnings)?;
+            if !moved {
                 result.dups_skipped += 1;
-            } else if moved {
+            } else {
                 match ext.as_str() {
                     ".mp4" => {
                         result.videos_moved += 1;
@@ -158,7 +160,7 @@ pub(crate) fn distribute_files(
 /// Keep VIOFO's protected-recording evidence when otherwise flattening imports.
 /// This also prevents a normal and protected same-name file overwriting or
 /// deduplicating each other solely because their source directories differed.
-fn video_destination(videos: &Path, source_relative: &Path) -> std::path::PathBuf {
+fn video_destination(videos: &Path, source_relative: &Path) -> PathBuf {
     let viofo = source_relative
         .file_name()
         .and_then(|name| name.to_str())
@@ -170,81 +172,75 @@ fn video_destination(videos: &Path, source_relative: &Path) -> std::path::PathBu
     }
 }
 
-/// Move a file to the destination directory, handling collisions and duplicates.
-/// Returns (moved, is_duplicate).
+/// Where a file can go in `dest_dir`, or `None` if it is already there. A
+/// different file with the same name is kept, so the new one gets a number,
+/// which `scan::naming::split_copy_number` reads back.
+fn free_destination(
+    dest_dir: &Path,
+    filename: &str,
+    hash: &[u8; 32],
+) -> Result<Option<PathBuf>, AppError> {
+    let (stem, ext) = match filename.rsplit_once('.') {
+        Some((stem, ext)) => (stem, format!(".{ext}")),
+        None => (filename, String::new()),
+    };
+    let mut path = dest_dir.join(filename);
+    let mut n = 0u32;
+    while path.exists() {
+        // Earlier copies count too, or every import would add another one.
+        if hasher::hash_file(&path)? == *hash {
+            return Ok(None);
+        }
+        n += 1;
+        path = dest_dir.join(format!("{stem}_{n}{ext}"));
+    }
+    Ok(Some(path))
+}
+
+/// Move a file to the destination directory. Returns false if the same file
+/// was already there.
 fn move_to_destination(
     entry: &FileEntry,
     dest_dir: &Path,
     app: &tauri::AppHandle,
     logger: &mut ImportLogger,
-) -> Result<(bool, bool), AppError> {
+    warnings: &mut Vec<String>,
+) -> Result<bool, AppError> {
     let filename = Path::new(&entry.rel_path)
         .file_name()
         .unwrap_or_default()
         .to_string_lossy()
         .to_string();
-    let dest_path = dest_dir.join(&filename);
 
-    // No collision — move directly
-    if !dest_path.exists() {
-        move_file(&entry.staged_path, &dest_path)?;
-        logger.info(&format!(
-            "Moved {} -> {}",
-            entry.rel_path,
-            dest_path.display()
-        ));
-        return Ok((true, false));
-    }
-
-    // Collision — check if duplicate
-    let existing_hash = hasher::hash_file(&dest_path)?;
-    if entry.source_hash == existing_hash {
-        // True duplicate
+    let Some(dest_path) = free_destination(dest_dir, &filename, &entry.source_hash)? else {
         let _ = fs::remove_file(&entry.staged_path);
         logger.info(&format!("Skipped duplicate: {filename}"));
-        return Ok((false, true));
+        return Ok(false);
+    };
+    move_file(&entry.staged_path, &dest_path)?;
+    logger.info(&format!(
+        "Moved {} -> {}",
+        entry.rel_path,
+        dest_path.display()
+    ));
+
+    let saved_as = dest_path.file_name().unwrap_or_default().to_string_lossy();
+    if saved_as != filename {
+        let msg = format!(
+            "The archive already had a different file named {filename}, so both were kept. The new one is {saved_as}."
+        );
+        logger.warn(&format!("Name collision: {} from the source. {msg}", entry.rel_path));
+        let _ = app.emit(
+            "import:warning",
+            ImportWarning {
+                message: msg.clone(),
+                source_label: String::new(),
+            },
+        );
+        warnings.push(msg);
     }
 
-    // Name collision with different content — rename with suffix
-    let stem = Path::new(&filename)
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_string();
-    let ext = Path::new(&filename)
-        .extension()
-        .map(|e| format!(".{}", e.to_string_lossy()))
-        .unwrap_or_default();
-
-    let mut n = 1u32;
-    let renamed_path = loop {
-        let candidate = dest_dir.join(format!("{stem}_{n}{ext}"));
-        if !candidate.exists() {
-            break candidate;
-        }
-        n += 1;
-    };
-
-    let renamed_name = renamed_path
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_string();
-
-    move_file(&entry.staged_path, &renamed_path)?;
-
-    let msg =
-        format!("Name collision with different content: {filename} — saved as {renamed_name}");
-    logger.warn(&msg);
-    let _ = app.emit(
-        "import:warning",
-        ImportWarning {
-            message: msg,
-            source_label: String::new(),
-        },
-    );
-
-    Ok((true, false))
+    Ok(true)
 }
 
 /// Move a file, falling back to copy+verify+delete for cross-volume moves.
@@ -378,5 +374,32 @@ mod viofo_destination_tests {
         ] {
             assert_eq!(video_destination(videos, Path::new(path)), videos);
         }
+    }
+}
+
+#[cfg(test)]
+mod name_clash_tests {
+    use super::*;
+
+    #[test]
+    fn different_files_are_numbered_and_known_ones_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = "NO20260103-120010-000001F.MP4";
+        let put = |content: &str| {
+            let new = dir.path().join("new");
+            fs::write(&new, content).unwrap();
+            let hash = hasher::hash_file(&new).unwrap();
+            let free = free_destination(dir.path(), name, &hash).unwrap();
+            free.map(|path| {
+                fs::rename(&new, &path).unwrap();
+                path.file_name().unwrap().to_string_lossy().into_owned()
+            })
+        };
+        assert_eq!(put("a").as_deref(), Some(name));
+        assert_eq!(put("a"), None);
+        assert_eq!(put("b").as_deref(), Some("NO20260103-120010-000001F_1.MP4"));
+        assert_eq!(put("b"), None);
+        assert_eq!(put("c").as_deref(), Some("NO20260103-120010-000001F_2.MP4"));
+        assert_eq!(fs::read(dir.path().join(name)).unwrap(), b"a");
     }
 }
