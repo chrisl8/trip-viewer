@@ -102,6 +102,7 @@ fn parsers() -> Vec<Box<dyn FilenameParser>> {
         Box::new(Mai70Parser),
         Box::new(ViofoParser),
         Box::new(WolfcamParser),
+        Box::new(WolfBoxG930Parser),
         Box::new(Generic4ChannelParser),
     ]
 }
@@ -154,6 +155,101 @@ impl FilenameParser for WolfBoxParser {
         };
 
         let group_key = format!("wb:{year}_{month}_{day}_{hms}_{event_code}");
+
+        Some(ParsedName {
+            start_time,
+            event_mode,
+            channel_label,
+            group_key,
+            camera_kind: CameraKind::WolfBox,
+        })
+    }
+}
+
+// ── Wolf Box G930 ───────────────────────────────────────────────────────────
+//
+// Format: `CHx-YYYYMMDD-HHMMSS.MP4`
+// Example: `CH1-20261226-194319.MP4`
+//   CHx = 3-letter channel prefix (CH1, CH2, ...)
+//   YYYYMMDD-HHMMSS = timestamp
+
+struct WolfBoxG930Parser;
+
+impl FilenameParser for WolfBoxG930Parser {
+    fn parse(&self, filename: &str) -> Option<ParsedName> {
+        let stem = strip_video_ext(filename)?;
+
+        // Handle the dash-separated format CHx-YYYYMMDD-HHMMSS
+        // Split by dashes to get parts
+        let parts: Vec<&str> = stem.split('-').collect();
+
+        // For this format, we expect exactly 3 parts:
+        // CHx-YYYYMMDD-HHMMSS
+        if parts.len() != 3 {
+            return None;
+        }
+
+        let (prefix, date_time) = (parts[0], parts[1]);
+        let time_part = parts[2];
+
+        // Validate prefix: must be "CH" followed by a digit (CH1, CH2, etc.)
+        if prefix.len() != 3 || !prefix.starts_with("CH") {
+            return None;
+        }
+
+        let digit_char = prefix.chars().nth(2);
+        if let Some(digit) = digit_char {
+            if !digit.is_ascii_digit() {
+                return None;
+            }
+        } else {
+            return None;
+        }
+
+        // Validate date_time format (YYYYMMDD)
+        if date_time.len() != 8 || !date_time.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+
+        let year = &date_time[0..4];
+        let month = &date_time[4..6];
+        let day = &date_time[6..8];
+
+        // Validate time format (HHMMSS)
+        if time_part.len() != 6 || !time_part.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+
+        // Map channel prefix to label
+        let channel_label = match prefix {
+            "CH1" => LABEL_FRONT.to_string(),
+            "CH2" => LABEL_REAR.to_string(),
+            _ => return None, // unknown channel
+        };
+
+        // Validate date/time components
+        if !year.chars().all(|c| c.is_ascii_digit()) || year.len() != 4 {
+            return None;
+        }
+        if !month.chars().all(|c| c.is_ascii_digit()) || month.len() != 2 {
+            return None;
+        }
+        if !day.chars().all(|c| c.is_ascii_digit()) || day.len() != 2 {
+            return None;
+        }
+        if !time_part.chars().all(|c| c.is_ascii_digit()) || time_part.len() != 6 {
+            return None;
+        }
+
+        let dt_str = format!("{year}{month}{day}{time_part}");
+        let start_time = NaiveDateTime::parse_from_str(&dt_str, "%Y%m%d%H%M%S").ok()?;
+
+        // Default to Normal event mode for this format (since there's no event code in the filename)
+        let event_mode = EventMode::Normal;
+
+        // For this format, we don't have a channel letter, so we'll use a default
+        // In the original format, it would be part 6, but we're using a different structure
+        let group_key = format!("wb:{year}_{month}_{day}_{time_part}_00");
 
         Some(ParsedName {
             start_time,
