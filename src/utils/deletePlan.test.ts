@@ -19,6 +19,7 @@ const facts = (extra: Partial<DeleteFacts> = {}): DeleteFacts => ({
   scans: [],
   keptIds: new Set(),
   eventIds: new Set(),
+  library: [],
   ...extra,
 });
 
@@ -26,6 +27,17 @@ describe("planDelete", () => {
   it("needs no tick when nothing is at risk", () => {
     const plan = planDelete("trips", [item("ok")], facts(), false);
     expect(plan).toMatchObject({ risks: [], blocked: false, segmentCount: 1, fileCount: 2, bytes: 5 });
+  });
+
+  it("needs a tick to delete the whole library, but not all originals", () => {
+    const items = [item("ok"), item("ok2")];
+    const all = facts({ library: items.map((i) => i.trip) });
+    for (const kind of ["trips", "clips"] as const) {
+      expect(planDelete(kind, items, all, false).blocked).toBe(true);
+      expect(planDelete(kind, items, all, true).blocked).toBe(false);
+      expect(planDelete(kind, items.slice(1), all, false).blocked).toBe(false);
+    }
+    expect(planDelete("originals", items, all, false).risks).toEqual([]);
   });
 
   it.each(["trips", "clips"] as const)("blocks %s with Keep clips until accepted", (kind) => {

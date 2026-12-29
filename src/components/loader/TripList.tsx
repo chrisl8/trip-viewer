@@ -211,7 +211,7 @@ export function TripList() {
                   : "Select at least one more trip to enable merge"
               }
             >
-              Merge
+              Merge…
             </button>
             <button
               onClick={() =>

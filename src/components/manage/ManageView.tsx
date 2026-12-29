@@ -28,6 +28,8 @@ import {
 import { keepVisible, selectionRange } from "../../utils/tripSelection";
 import { plural } from "../../utils/tripSummary";
 import { ConfirmDeleteDialog } from "./ConfirmDeleteDialog";
+import { ConfirmTagDialog } from "./ConfirmTagDialog";
+import { planTagChange, type TagPlan } from "../../utils/tagPlan";
 import { TagBadge } from "./TagBadge";
 
 const LENGTHS = [1, 2, 5, 10, 30];
@@ -83,7 +85,11 @@ export function ManageView() {
     items: DeleteItem[];
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [tagging, setTagging] = useState<{
+    tag: UserApplicableTag;
+    add: boolean;
+    plan: TagPlan;
+  } | null>(null);
 
   async function refreshTags() {
     setTags(await getAllTags());
@@ -235,19 +241,19 @@ export function ManageView() {
     i.segments.filter((s) => !s.isTombstone),
   );
 
-  async function changeTag(name: string, add: boolean) {
-    setBusy(true);
-    setError(null);
-    try {
-      const ids = tickedClips.map((s) => s.id);
-      await (add ? addUserTag(ids, name) : removeUserTag(ids, name));
-      await refreshTags();
-      await refreshTripTagCounts();
-    } catch (e) {
-      setError(`Couldn't change the tag: ${String(e)}`);
-    } finally {
-      setBusy(false);
-    }
+  function askTagChange(tag: UserApplicableTag, add: boolean) {
+    // Fixed at open, so what is confirmed is what gets changed.
+    const plan = planTagChange(items, tagsBySegment, tag.name, add);
+    setTagging({ tag, add, plan });
+  }
+
+  async function changeTag() {
+    if (!tagging) return;
+    const { tag, add, plan } = tagging;
+    await (add ? addUserTag : removeUserTag)(plan.changing, tag.name);
+    // The change is made, so a failed refresh isn't a failed change.
+    refreshTags().catch((e) => setError(String(e)));
+    void refreshTripTagCounts();
   }
 
   function watchClip(trip: Trip, clip: Segment) {
@@ -280,7 +286,7 @@ export function ManageView() {
         <h1 className="text-lg font-semibold">Manage</h1>
         <p className="text-xs text-neutral-500">
           Tick trips to delete or tag them whole, or open a trip with ▸ to pick
-          single segments. Shift-click ticks a range. Nothing is deleted until you
+          single segments. Shift-click ticks a range. Nothing changes until you
           confirm.
         </p>
       </header>
@@ -382,15 +388,13 @@ export function ManageView() {
                   ref={(el) => {
                     if (el) el.indeterminate = ticked.size > 0 && !allTicked;
                   }}
-                  disabled={!filtered || all.length === 0 || allBlocked}
+                  disabled={all.length === 0 || allBlocked}
                   title={
-                    !filtered
-                      ? "Set a filter first, so this can't tick your whole library"
-                      : allBlocked
-                        ? "Clear the current ticks first"
-                        : clipFilter
+                    allBlocked
+                      ? "Clear the current ticks first"
+                      : clipFilter
                         ? `Tick all ${plural(all.length, "matching segment")}`
-                        : `Tick all ${plural(all.length, "trip")} shown`
+                        : `Tick all ${plural(all.length, "trip")}${filtered ? " shown" : ""}`
                   }
                   onChange={() =>
                     (clipFilter ? setClipIds : setTripIds)(
@@ -486,14 +490,14 @@ export function ManageView() {
               <TagMenu
                 label="Add tag"
                 tags={userTags}
-                disabled={busy || tickedClips.length === 0}
-                onPick={(name) => void changeTag(name, true)}
+                disabled={tickedClips.length === 0}
+                onPick={(tag) => askTagChange(tag, true)}
               />
               <TagMenu
                 label="Remove tag"
                 tags={userTags}
-                disabled={busy || tickedClips.length === 0}
-                onPick={(name) => void changeTag(name, false)}
+                disabled={tickedClips.length === 0}
+                onPick={(tag) => askTagChange(tag, false)}
               />
               {clipIds.size > 0 ? (
                 <button
@@ -528,6 +532,13 @@ export function ManageView() {
         )}
       </footer>
 
+      {tagging && (
+        <ConfirmTagDialog
+          {...tagging}
+          onConfirm={changeTag}
+          onClose={() => setTagging(null)}
+        />
+      )}
       {deleting && (
         <ConfirmDeleteDialog
           kind={deleting.kind}
@@ -579,7 +590,7 @@ function TagMenu({
   label: string;
   tags: UserApplicableTag[];
   disabled: boolean;
-  onPick: (name: string) => void;
+  onPick: (tag: UserApplicableTag) => void;
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -608,7 +619,7 @@ function TagMenu({
               key={t.name}
               onClick={() => {
                 setOpen(false);
-                onPick(t.name);
+                onPick(t);
               }}
               title={t.description}
               className="flex w-full items-center gap-2 px-3 py-1 text-left text-neutral-200 hover:bg-neutral-800"

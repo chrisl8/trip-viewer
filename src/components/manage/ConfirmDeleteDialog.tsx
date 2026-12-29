@@ -77,6 +77,7 @@ export function ConfirmDeleteDialog({
           scans,
           keptIds: tagged("keep"),
           eventIds: tagged("event"),
+          library: useStore.getState().trips,
         });
       })
       .catch((e) => active && setCheckError(errorText(e)));

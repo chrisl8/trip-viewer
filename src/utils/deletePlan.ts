@@ -19,6 +19,8 @@ export interface DeleteFacts {
   scans: TripScanCoverage[];
   keptIds: Set<string>;
   eventIds: Set<string>;
+  /** Every trip in the library, to notice when all of it would go. */
+  library: Trip[];
 }
 
 export interface DeletePlan {
@@ -37,6 +39,21 @@ export interface DeletePlan {
   fileCount: number;
   /** Null if any size is unknown. */
   bytes: number | null;
+}
+
+/** Is nothing in the library left out? A library of one trip doesn't count,
+ *  since deleting that trip is an ordinary delete. */
+function coversLibrary(items: DeleteItem[], library: Trip[]): boolean {
+  const chosen = new Map(
+    items.map((i) => [i.trip.id, new Set(i.segments.map((s) => s.id))]),
+  );
+  return (
+    library.length > 1 &&
+    library.every((trip) => {
+      const ids = chosen.get(trip.id);
+      return ids && trip.segments.every((s) => s.isTombstone || ids.has(s.id));
+    })
+  );
 }
 
 export function planDelete(
@@ -58,6 +75,13 @@ export function planDelete(
   );
 
   const risks: string[] = [];
+  // "originals" is left out: freeing up space once every timelapse is done is
+  // normal use, and the trips stay playable.
+  if (kind !== "originals" && coversLibrary(items, facts.library)) {
+    risks.push(
+      `This is every ${kind === "trips" ? "trip" : "segment"} in your library.`,
+    );
+  }
   if (keptCount > 0) {
     risks.push(
       `${plural(keptCount, "segment")} ${keptCount === 1 ? "is" : "are"} marked Keep.`,
