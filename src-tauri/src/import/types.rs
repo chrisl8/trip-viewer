@@ -104,6 +104,8 @@ pub struct SourceResult {
     pub videos_moved: u32,
     pub photos_moved: u32,
     pub dups_skipped: u32,
+    /// AVI recordings added to the `AVI originals` folder.
+    pub avis_kept: u32,
     /// Unfinished clips moved to the trash. See `import/unfinished.rs`.
     pub unfinished_trashed: u32,
     pub unknown_files: u32,
@@ -135,6 +137,7 @@ pub(crate) struct DistributeResult {
     pub videos_moved: u32,
     pub photos_moved: u32,
     pub dups_skipped: u32,
+    pub avis_kept: u32,
     /// Each video's path on the source, and where it is now.
     pub placed_videos: Vec<(String, PathBuf)>,
     pub earliest_date: Option<String>,

@@ -51,7 +51,7 @@ pub(crate) fn is_left_on_source(entry: &walkdir::DirEntry) -> bool {
 }
 
 /// Discover removable drives that look like dashcam SD cards. Recognizes
-/// Wolf Box, Thinkware and 70mai layouts; Miltona's folder structure is unknown
+/// Wolf Box, Thinkware, 70mai and GM layouts; Miltona's folder structure is unknown
 /// so those cards must be opened manually.
 #[cfg(windows)]
 pub fn find_sd_cards() -> Result<Vec<ImportSource>, AppError> {
@@ -220,7 +220,20 @@ pub fn detect_dashcam_kind(path: &Path) -> Option<CameraKind> {
         return Some(CameraKind::Thinkware);
     }
 
-    is_mai70_card(path).then_some(CameraKind::Mai70)
+    if is_mai70_card(path) {
+        return Some(CameraKind::Mai70);
+    }
+    is_gm_card(path).then_some(CameraKind::Gm)
+}
+
+/// A GM recorder keeps every clip in the card's main folder, so the filenames
+/// are all there is to go by. A library is ruled out, as for 70mai.
+fn is_gm_card(root: &Path) -> bool {
+    !root.join(".tripviewer").exists()
+        && fs::read_dir(root).into_iter().flatten().flatten().any(|e| {
+            e.file_type().is_ok_and(|t| t.is_file())
+                && naming::parse_avi(&e.file_name().to_string_lossy()).is_some()
+        })
 }
 
 /// Does this hold `<mode>/<camera>/<70mai clip>`? The names are common words,
@@ -283,7 +296,8 @@ pub(crate) fn is_footage(filename: &str) -> bool {
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase());
     !is_placeholder(filename)
-        && matches!(ext.as_deref(), Some("mp4" | "jpg" | "jpeg" | "png"))
+        && (matches!(ext.as_deref(), Some("mp4" | "jpg" | "jpeg" | "png"))
+            || naming::parse_avi(filename).is_some())
 }
 
 /// Count the recordings and photos an SD import would copy.
@@ -319,6 +333,20 @@ mod tests {
         fs::create_dir(dir.path().join("rear_norm")).unwrap();
         fs::create_dir(dir.path().join("extra_norm")).unwrap();
         assert_eq!(detect_dashcam_kind(dir.path()), Some(CameraKind::WolfBox));
+    }
+
+    #[test]
+    fn a_gm_card_is_known_by_its_filenames() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("holiday.avi"), b"x").unwrap();
+        assert!(detect_dashcam_kind(dir.path()).is_none());
+        let clip = dir.path().join("19068_20261230T102353_FR_NRML_NP.avi");
+        fs::write(clip, b"x").unwrap();
+        assert_eq!(detect_dashcam_kind(dir.path()), Some(CameraKind::Gm));
+        // The other AVI isn't from the camera, so an import leaves it alone.
+        assert_eq!(count_files_and_size(dir.path()), (1, 1));
+        fs::create_dir(dir.path().join(".tripviewer")).unwrap();
+        assert!(detect_dashcam_kind(dir.path()).is_none());
     }
 
     #[test]

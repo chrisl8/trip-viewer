@@ -123,6 +123,14 @@ export function ImportConfirmDialog() {
           from the card. Everything else on the card stays.
         </p>
 
+        {sources.some((src) => src.detectedKind === "gm") && (
+          <p className="mb-4 rounded-md bg-neutral-800 px-3 py-2 text-xs text-neutral-300">
+            This camera records AVI files, which Trip Viewer can't play. It keeps
+            your AVI files unchanged and also makes an MP4 of each one, with the
+            same picture quality. Together they take up twice the space.
+          </p>
+        )}
+
         <div className="flex justify-end gap-2">
           <button
             onClick={resetImport}

@@ -122,7 +122,7 @@ pub(crate) fn cleanup_staging(
 
         // Distribute them
         let _ = super::distribute::distribute_files(
-            &manifest, root_path, config, cancel_flag, app, logger,
+            &manifest, root_path, config, true, cancel_flag, app, logger,
         )?;
 
         // Clean up this label dir

@@ -16,6 +16,9 @@ use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 const FTYP: &[u8] = b"\0\0\0\x20ftypisom\0\0\x02\0isomiso2avc1mp41";
+/// After `FTYP`, followed by the SHA-256 of the AVI. Players skip a `free` box.
+const SOURCE: &[u8] = b"\0\0\0\x38freetripviewer-avi-1";
+const MDAT: usize = FTYP.len() + SOURCE.len() + 32;
 /// Far above any dashcam picture.
 const MAX_FRAME: u32 = 32_000_000;
 
@@ -309,7 +312,12 @@ fn keep_setting(slot: &mut Option<Vec<u8>>, unit: &[u8]) -> Result<(), AppError>
     }
 }
 
-fn write_mp4<R: Read + Seek>(avi: &Avi, input: &mut R, dst: &Path) -> Result<(), AppError> {
+fn write_mp4<R: Read + Seek>(
+    avi: &Avi,
+    input: &mut R,
+    hash: &[u8; 32],
+    dst: &Path,
+) -> Result<(), AppError> {
     // Finer than one tick per frame, which some players round badly.
     let finer = if avi.rate < 1000 { 1000 } else { 1 };
     let frame_ticks = avi
@@ -319,8 +327,10 @@ fn write_mp4<R: Read + Seek>(avi: &Avi, input: &mut R, dst: &Path) -> Result<(),
 
     let mut out = BufWriter::new(File::create(dst)?);
     out.write_all(FTYP)?;
+    out.write_all(SOURCE)?;
+    out.write_all(hash)?;
     out.write_all(b"\0\0\0\x01mdat\0\0\0\0\0\0\0\0")?;
-    let mut offset = FTYP.len() as u64 + 16;
+    let mut offset = MDAT as u64 + 16;
     let (mut sps, mut pps) = (None, None);
     let mut samples: Vec<Sample> = Vec::new();
     let mut waiting = 0;
@@ -366,8 +376,8 @@ fn write_mp4<R: Read + Seek>(avi: &Avi, input: &mut R, dst: &Path) -> Result<(),
 
     let track = Track::video(avi.rate * finer, avi.width, avi.height, samples);
     out.write_all(&build_moov(&[track], &entry))?;
-    out.seek(SeekFrom::Start(FTYP.len() as u64 + 8))?;
-    out.write_all(&(offset - FTYP.len() as u64).to_be_bytes())?;
+    out.seek(SeekFrom::Start(MDAT as u64 + 8))?;
+    out.write_all(&(offset - MDAT as u64).to_be_bytes())?;
     out.into_inner()
         .map_err(|e| AppError::Io(e.into_error()))?
         .sync_all()?;
@@ -414,15 +424,25 @@ fn check<R: Read + Seek>(avi: &Avi, input: &mut R, mp4: &Path) -> Result<f64, Ap
     Ok(duration_s)
 }
 
+/// The SHA-256 of the AVI that `convert` made this file from. `None` for any
+/// other file, also an MP4 that someone made of the same AVI.
+pub fn source_hash(mp4: &Path) -> Option<[u8; 32]> {
+    let mut head = [0u8; MDAT];
+    File::open(mp4).ok()?.read_exact(&mut head).ok()?;
+    let hash = head.strip_prefix(FTYP)?.strip_prefix(SOURCE)?;
+    hash.try_into().ok()
+}
+
 /// Make an MP4 of `src` at `dst`, which must not exist yet. `src` is only read.
-pub fn convert(src: &Path, dst: &Path) -> Result<Converted, AppError> {
+/// `hash` is its SHA-256, which the MP4 remembers.
+pub fn convert(src: &Path, hash: &[u8; 32], dst: &Path) -> Result<Converted, AppError> {
     if dst.try_exists()? {
         return Err(AppError::Internal(format!("{} already exists.", dst.display())));
     }
     let mut input = BufReader::new(File::open(src)?);
     let avi = read_avi(&mut input)?;
     let new = with_suffix(dst, ".converting");
-    let result = write_mp4(&avi, &mut input, &new)
+    let result = write_mp4(&avi, &mut input, hash, &new)
         .and_then(|()| check(&avi, &mut input, &new))
         .and_then(|duration_s| {
             // Keep the recording's date.
@@ -442,7 +462,7 @@ pub fn convert(src: &Path, dst: &Path) -> Result<Converted, AppError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::path::PathBuf;
 
@@ -502,11 +522,16 @@ mod tests {
         avi_with(&[stream(b"vids", b"H264")], chunks)
     }
 
+    /// A short clip that converts. `n` makes it different from others.
+    pub(crate) fn sample(n: u8) -> Vec<u8> {
+        avi(&[keyframe(), frame(&[&[P_SLICE, &[n + 1]].concat()])])
+    }
+
     fn run(bytes: &[u8]) -> (tempfile::TempDir, PathBuf, Result<Converted, AppError>) {
         let dir = tempfile::tempdir().unwrap();
         let (src, dst) = (dir.path().join("a.avi"), dir.path().join("a.mp4"));
         fs::write(&src, bytes).unwrap();
-        let result = convert(&src, &dst);
+        let result = convert(&src, &[7; 32], &dst);
         assert_eq!(fs::read(&src).unwrap(), bytes, "the AVI must never change");
         let files = fs::read_dir(dir.path()).unwrap().count();
         assert_eq!(files, if result.is_ok() { 2 } else { 1 }, "no leftovers");
@@ -532,6 +557,7 @@ mod tests {
         ]);
         let (_dir, dst, result) = run(&clip);
         let made = result.unwrap();
+        assert_eq!(source_hash(&dst), Some([7; 32]));
         assert!(!made.cut_off);
         assert!((made.duration_s - 7.0 / 30.0).abs() < 0.001);
         let meta = crate::metadata::mp4_probe::probe(&dst).unwrap();
@@ -585,7 +611,8 @@ mod tests {
         let (src, dst) = (dir.path().join("a.avi"), dir.path().join("a.mp4"));
         fs::write(&src, avi(&[keyframe()])).unwrap();
         fs::write(&dst, b"mine").unwrap();
-        assert!(convert(&src, &dst).is_err());
+        assert!(convert(&src, &[7; 32], &dst).is_err());
+        assert_eq!(source_hash(&dst), None);
         assert_eq!(fs::read(&dst).unwrap(), b"mine");
     }
 
@@ -594,7 +621,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (src, dst) = (dir.path().join("a.avi"), dir.path().join("a.mp4"));
         fs::write(&src, avi(&[keyframe(), frame(&[P_SLICE])])).unwrap();
-        convert(&src, &dst).unwrap();
+        convert(&src, &[7; 32], &dst).unwrap();
         let mut bytes = fs::read(&dst).unwrap();
         let at = bytes.windows(6).position(|w| w == b"change").unwrap();
         bytes[at] ^= 1;
@@ -616,7 +643,7 @@ mod tests {
             if src.extension().is_some_and(|e| e.eq_ignore_ascii_case("avi")) {
                 let dst = out.join(src.file_stem().unwrap()).with_extension("mp4");
                 let start = std::time::Instant::now();
-                let made = convert(&src, &dst).unwrap();
+                let made = convert(&src, &[7; 32], &dst).unwrap();
                 println!("{} {made:?} in {:?}", dst.display(), start.elapsed());
             }
         }

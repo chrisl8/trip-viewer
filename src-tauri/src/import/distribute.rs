@@ -1,3 +1,4 @@
+use crate::avi;
 use crate::error::AppError;
 use crate::import::config::ImportConfig;
 use crate::import::hasher;
@@ -6,16 +7,22 @@ use crate::import::types::{
     DistributeResult, FileEntry, ImportPhase, ImportProgress, ImportWarning, UnknownFile,
     UnknownFileAction, UnknownFileDecision,
 };
+use crate::scan::naming;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Emitter;
 
+/// Where the AVIs go, next to `Videos`. The app plays the MP4s made from them.
+pub(crate) const AVI_FOLDER: &str = "AVI originals";
+
 /// Distribute staged files to Videos/ and Photos/. Collect unknown files.
+/// `recovering` is for files that an interrupted import left behind.
 pub(crate) fn distribute_files(
     manifest: &[FileEntry],
     root_path: &Path,
     config: &ImportConfig,
+    recovering: bool,
     cancel_flag: &AtomicBool,
     app: &tauri::AppHandle,
     logger: &mut ImportLogger,
@@ -26,6 +33,7 @@ pub(crate) fn distribute_files(
                 videos_moved: 0,
                 photos_moved: 0,
                 dups_skipped: 0,
+                avis_kept: 0,
                 placed_videos: Vec::new(),
                 earliest_date: None,
                 latest_date: None,
@@ -54,6 +62,7 @@ pub(crate) fn distribute_files(
         videos_moved: 0,
         photos_moved: 0,
         dups_skipped: 0,
+        avis_kept: 0,
         placed_videos: Vec::new(),
         earliest_date: None,
         latest_date: None,
@@ -98,6 +107,37 @@ pub(crate) fn distribute_files(
             continue;
         }
 
+        // Before the ignored files: someone may once have chosen to ignore every
+        // AVI, and these are recordings that may be gone from the card already.
+        if let Some(parsed) = naming::parse_avi(&filename) {
+            let placed = place_avi(entry, &filename, root_path, recovering)?;
+            result.avis_kept += u32::from(placed.kept);
+            match placed.mp4 {
+                Mp4::Made(path) => {
+                    logger.info(&format!("Made {} from {filename}", path.display()));
+                    result.videos_moved += 1;
+                    let day = parsed.start_time.format("%Y-%m-%d").to_string();
+                    note_date(&mut result, day);
+                }
+                Mp4::Known => {
+                    logger.info(&format!("Skipped duplicate: {filename}"));
+                    result.dups_skipped += 1;
+                }
+                Mp4::Failed(e) => {
+                    let e = match e {
+                        AppError::Internal(why) => why,
+                        e => e.to_string(),
+                    };
+                    let msg = format!(
+                        "{filename} is safe in the \"{AVI_FOLDER}\" folder, but Trip Viewer couldn't make an MP4 to play. {e}"
+                    );
+                    logger.warn(&msg);
+                    result.warnings.push(msg);
+                }
+            }
+            continue;
+        }
+
         // Ignored file — delete
         if config.is_ignored(&filename) {
             let _ = fs::remove_file(&entry.staged_path);
@@ -123,16 +163,7 @@ pub(crate) fn distribute_files(
                         result.placed_videos.push((entry.rel_path.clone(), dest));
                         // Track date range from Wolf Box filename: YYYY_MM_DD_HHMMSS_EE_C.MP4
                         if let Some(date) = extract_date_from_filename(&filename) {
-                            match &result.earliest_date {
-                                None => result.earliest_date = Some(date.clone()),
-                                Some(e) if date < *e => result.earliest_date = Some(date.clone()),
-                                _ => {}
-                            }
-                            match &result.latest_date {
-                                None => result.latest_date = Some(date.clone()),
-                                Some(l) if date > *l => result.latest_date = Some(date.clone()),
-                                _ => {}
-                            }
+                            note_date(&mut result, date);
                         }
                     }
                     _ => result.photos_moved += 1,
@@ -158,6 +189,77 @@ pub(crate) fn distribute_files(
     ));
 
     Ok((result, unknowns))
+}
+
+/// Widen the import's date range to include `date`.
+fn note_date(result: &mut DistributeResult, date: String) {
+    if result.earliest_date.as_ref().is_none_or(|e| date < *e) {
+        result.earliest_date = Some(date.clone());
+    }
+    if result.latest_date.as_ref().is_none_or(|l| date > *l) {
+        result.latest_date = Some(date);
+    }
+}
+
+struct PlacedAvi {
+    /// The AVI is new in the archive.
+    kept: bool,
+    mp4: Mp4,
+}
+
+enum Mp4 {
+    Made(PathBuf),
+    /// An earlier import made it.
+    Known,
+    Failed(AppError),
+}
+
+/// Make an MP4 of a staged AVI in `Videos`, then move the AVI, unchanged, to
+/// its own folder. The AVI is kept even if there is no MP4.
+///
+/// If the MP4 is there but the AVI isn't, the user removed the AVI, so it isn't
+/// brought back. After an interrupted import that isn't certain, so then it is.
+fn place_avi(
+    entry: &FileEntry,
+    filename: &str,
+    root: &Path,
+    recovering: bool,
+) -> Result<PlacedAvi, AppError> {
+    let folder = root.join(AVI_FOLDER);
+    let videos = root.join("Videos");
+    let stem = filename.rsplit_once('.').map_or(filename, |(stem, _)| stem);
+    let mut path = videos.join(format!("{stem}.mp4"));
+    let mut n = 0u32;
+    let mut known = false;
+    while !known && path.try_exists()? {
+        known = avi::source_hash(&path) == Some(entry.source_hash);
+        if !known {
+            n += 1;
+            path = videos.join(format!("{stem}_{n}.mp4"));
+        }
+    }
+    let mp4 = if known {
+        Mp4::Known
+    } else {
+        match avi::convert(&entry.staged_path, &entry.source_hash, &path) {
+            Ok(_) => Mp4::Made(path),
+            Err(e) => Mp4::Failed(e),
+        }
+    };
+
+    let free = free_destination(&folder, filename, &entry.source_hash)?;
+    let kept = match free {
+        Some(dest) if !known || recovering => {
+            fs::create_dir_all(&folder)?;
+            move_file(&entry.staged_path, &dest)?;
+            true
+        }
+        _ => {
+            fs::remove_file(&entry.staged_path)?;
+            false
+        }
+    };
+    Ok(PlacedAvi { kept, mp4 })
 }
 
 /// Keep VIOFO's protected-recording evidence when otherwise flattening imports.
@@ -377,6 +479,102 @@ mod viofo_destination_tests {
         ] {
             assert_eq!(video_destination(videos, Path::new(path)), videos);
         }
+    }
+}
+
+#[cfg(test)]
+mod avi_tests {
+    use super::*;
+    use crate::avi::tests::sample;
+
+    const NAME: &str = "19068_20261230T102353_FR_NRML_NP";
+
+    struct Archive(tempfile::TempDir);
+
+    impl Archive {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            fs::create_dir(dir.path().join("Videos")).unwrap();
+            Archive(dir)
+        }
+
+        fn import(&self, bytes: &[u8], recovering: bool) -> PlacedAvi {
+            let staged_path = self.0.path().join("staged");
+            fs::write(&staged_path, bytes).unwrap();
+            let entry = FileEntry {
+                rel_path: format!("{NAME}.avi"),
+                size: bytes.len() as u64,
+                source_hash: hasher::hash_file(&staged_path).unwrap(),
+                staged_path,
+                verified: true,
+            };
+            let placed = place_avi(&entry, &entry.rel_path, self.0.path(), recovering).unwrap();
+            assert!(!entry.staged_path.exists());
+            placed
+        }
+
+        fn avi(&self, suffix: &str) -> PathBuf {
+            self.0.path().join(AVI_FOLDER).join(format!("{NAME}{suffix}.avi"))
+        }
+
+        fn mp4(&self, suffix: &str) -> PathBuf {
+            self.0.path().join("Videos").join(format!("{NAME}{suffix}.mp4"))
+        }
+    }
+
+    #[test]
+    fn keeps_the_avi_unchanged_and_makes_an_mp4_once() {
+        let a = Archive::new();
+        let first = a.import(&sample(1), false);
+        assert!(first.kept && matches!(first.mp4, Mp4::Made(p) if p == a.mp4("")));
+        assert_eq!(fs::read(a.avi("")).unwrap(), sample(1));
+
+        let again = a.import(&sample(1), false);
+        assert!(!again.kept && matches!(again.mp4, Mp4::Known));
+
+        // Another recording with the same name.
+        let other = a.import(&sample(2), false);
+        assert!(other.kept && matches!(other.mp4, Mp4::Made(p) if p == a.mp4("_1")));
+        assert_eq!(fs::read(a.avi("_1")).unwrap(), sample(2));
+        assert!(matches!(a.import(&sample(2), false).mp4, Mp4::Known));
+        assert_eq!(fs::read_dir(a.0.path().join("Videos")).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_removed_avi_stays_removed_unless_an_import_was_interrupted() {
+        let a = Archive::new();
+        a.import(&sample(1), false);
+        fs::remove_file(a.avi("")).unwrap();
+        assert!(!a.import(&sample(1), false).kept);
+        assert!(!a.avi("").exists());
+        assert!(a.import(&sample(1), true).kept);
+        assert_eq!(fs::read(a.avi("")).unwrap(), sample(1));
+    }
+
+    #[test]
+    fn a_deleted_mp4_is_made_again() {
+        let a = Archive::new();
+        a.import(&sample(1), false);
+        fs::remove_file(a.mp4("")).unwrap();
+        assert!(matches!(a.import(&sample(1), false).mp4, Mp4::Made(_)));
+    }
+
+    #[test]
+    fn an_mp4_from_elsewhere_never_costs_the_avi() {
+        let a = Archive::new();
+        fs::write(a.mp4(""), b"made with ffmpeg").unwrap();
+        assert!(a.import(&sample(1), false).kept);
+        assert_eq!(fs::read(a.mp4("")).unwrap(), b"made with ffmpeg");
+        assert!(a.mp4("_1").exists());
+    }
+
+    #[test]
+    fn an_avi_that_cannot_be_converted_is_still_kept() {
+        let a = Archive::new();
+        let placed = a.import(b"damaged", false);
+        assert!(placed.kept && matches!(placed.mp4, Mp4::Failed(_)));
+        assert_eq!(fs::read(a.avi("")).unwrap(), b"damaged");
+        assert!(!a.mp4("").exists());
     }
 }
 
