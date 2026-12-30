@@ -5,8 +5,8 @@ pub mod viofo;
 pub mod walker;
 
 use crate::error::AppError;
-use crate::metadata::mp4_probe;
-use crate::model::{ScanError, ScanResult, Segment, Trip};
+use crate::metadata::{cache::MetadataCache, mp4_probe};
+use crate::model::{ChannelMeta, ScanError, ScanResult, Segment, Trip};
 use crate::scan::errors::classify;
 use crate::scan::grouping::{GroupingInput, DEFAULT_TRIP_GAP_SECONDS};
 use chrono::{DateTime, Duration, NaiveDateTime, Utc};
@@ -51,11 +51,11 @@ fn make_scan_error(path: &Path, err: &AppError) -> ScanError {
 /// Is this the small copy a 70mai A410 makes of each front clip? Versions up to
 /// 0.8.0 imported them, usually as `…F_1.MP4`. They are 640x360 H.264, and the
 /// real clips are HEVC. Goes by the video, because `_1` can be a real clip too.
-fn is_camera_preview(path: &Path) -> bool {
+fn is_camera_preview(path: &Path, probe: impl Fn(&Path) -> Result<ChannelMeta, AppError>) -> bool {
     // About 11 MB a minute. Skips opening most real clips a second time.
     const MAX_BYTES: u64 = 100_000_000;
     std::fs::metadata(path).is_ok_and(|m| m.len() <= MAX_BYTES)
-        && mp4_probe::probe(path).is_ok_and(|m| m.codec == "h264" && m.height < 720)
+        && probe(path).is_ok_and(|m| m.codec == "h264" && m.height < 720)
 }
 
 #[tauri::command]
@@ -133,6 +133,11 @@ pub fn scan_folder_sync(root: &Path, archive_root: &Path) -> Result<ScanResult, 
         )));
     }
 
+    let cache = MetadataCache::load(archive_root);
+    let probe = |path: &Path| match &cache {
+        Some(cache) => cache.probe(path),
+        None => mp4_probe::probe(path),
+    };
     let files = walker::find_video_files(root);
     eprintln!(
         "scan_folder: found {} video files under {}",
@@ -151,7 +156,7 @@ pub fn scan_folder_sync(root: &Path, archive_root: &Path) -> Result<ScanResult, 
         };
         match naming::parse_path(&file) {
             Ok(parsed)
-                if parsed.camera_kind == naming::CameraKind::Mai70 && is_camera_preview(&file) =>
+                if parsed.camera_kind == naming::CameraKind::Mai70 && is_camera_preview(&file, probe) =>
             {
                 previews += 1;
             }
@@ -187,7 +192,7 @@ pub fn scan_folder_sync(root: &Path, archive_root: &Path) -> Result<ScanResult, 
 
     let probe_outcomes: Vec<SegmentProbe> = segment_paths
         .par_iter()
-        .map(|paths| probe_segment(paths))
+        .map(|paths| probe_segment(paths, probe))
         .collect();
 
     // Only some Thinkware models record GPS, so look inside each clip.
@@ -229,6 +234,9 @@ pub fn scan_folder_sync(root: &Path, archive_root: &Path) -> Result<ScanResult, 
     let all_segments: Vec<Segment> = trips.into_iter().flat_map(|t| t.segments).collect();
     let final_trips = remerge_trips(all_segments, DEFAULT_TRIP_GAP_SECONDS);
 
+    if let Some(cache) = cache {
+        cache.finish(root == archive_root);
+    }
     Ok(ScanResult {
         trips: final_trips,
         errors,
@@ -256,7 +264,10 @@ struct SegmentProbe {
     size_bytes: Option<u64>,
 }
 
-fn probe_segment(paths: &[PathBuf]) -> SegmentProbe {
+fn probe_segment(
+    paths: &[PathBuf],
+    probe: impl Fn(&Path) -> Result<ChannelMeta, AppError>,
+) -> SegmentProbe {
     let mut out = SegmentProbe::default();
     let mut size_total: u64 = 0;
     let mut any_size = false;
@@ -265,7 +276,7 @@ fn probe_segment(paths: &[PathBuf]) -> SegmentProbe {
             size_total = size_total.saturating_add(meta.len());
             any_size = true;
         }
-        match mp4_probe::probe(path) {
+        match probe(path) {
             Ok(meta) => {
                 if idx == 0 {
                     out.master_duration = Some(meta.duration_s);
@@ -379,20 +390,20 @@ mod tests {
         fs::write(&p1, vec![0u8; 1_024]).unwrap();
         fs::write(&p2, vec![0u8; 2_048]).unwrap();
 
-        let probe = probe_segment(&[p1.clone(), p2.clone()]);
+        let probe = probe_segment(&[p1.clone(), p2.clone()], mp4_probe::probe);
         assert_eq!(probe.size_bytes, Some(3_072));
 
         // A path that doesn't exist is silently skipped — total only
         // reflects the files that stat'd successfully.
         let p_missing = dir.join("ghost.bin");
-        let probe = probe_segment(&[p1.clone(), p_missing]);
+        let probe = probe_segment(&[p1.clone(), p_missing], mp4_probe::probe);
         assert_eq!(probe.size_bytes, Some(1_024));
 
         // All paths missing → size_bytes is None, not Some(0). The
         // distinction lets the UI render "—" instead of misleadingly
         // claiming the trip is zero bytes.
         let only_missing = dir.join("nope.bin");
-        let probe = probe_segment(&[only_missing]);
+        let probe = probe_segment(&[only_missing], mp4_probe::probe);
         assert!(probe.size_bytes.is_none());
 
         let _ = fs::remove_dir_all(&dir);
