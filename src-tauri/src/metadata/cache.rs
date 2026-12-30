@@ -3,7 +3,7 @@
 
 use super::mp4_probe;
 use crate::{error::AppError, model::ChannelMeta, paths};
-use rusqlite::{params, Connection, ErrorCode, OpenFlags};
+use rusqlite::{params, Connection, ErrorCode};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,10 +48,7 @@ fn fingerprint(path: &Path) -> Option<String> {
 }
 
 fn open_db(root: &Path) -> rusqlite::Result<Connection> {
-    let db = Connection::open_with_flags(
-        root.join(".tripviewer").join(FILE_NAME),
-        OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )?;
+    let db = Connection::open(root.join(".tripviewer").join(FILE_NAME))?;
     let app_id: i32 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
     let version: i32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if app_id == APPLICATION_ID && version == SCHEMA_VERSION {
@@ -355,6 +352,17 @@ mod tests {
             .unwrap()
             .saved
             .contains_key(CLIP));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_archive_behind_a_symlink_is_cached() {
+        let root = archive();
+        let links = tempfile::tempdir().unwrap();
+        let link = links.path().join("archive");
+        std::os::unix::fs::symlink(root.path(), &link).unwrap();
+        populate(&link);
+        assert_eq!(MetadataCache::load(&link).unwrap().saved.len(), 1);
     }
 
     #[test]
