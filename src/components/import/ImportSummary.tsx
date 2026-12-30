@@ -77,6 +77,12 @@ export function ImportSummary() {
                       <span className="text-neutral-200">{src.dupsSkipped}</span>
                     </>
                   )}
+                  {src.unfinishedTrashed > 0 && (
+                    <>
+                      <span className="text-neutral-400">Unfinished clips moved to trash</span>
+                      <span className="text-neutral-200">{src.unfinishedTrashed}</span>
+                    </>
+                  )}
                   {src.unknownFiles > 0 && (
                     <>
                       <span className="text-neutral-400">Unknown files</span>

@@ -7,6 +7,7 @@ pub(crate) mod hasher;
 pub(crate) mod logger;
 pub(crate) mod stage;
 pub(crate) mod types;
+pub(crate) mod unfinished;
 pub(crate) mod wipe;
 
 use crate::error::AppError;
@@ -388,6 +389,7 @@ fn process_source(
         videos_moved: 0,
         photos_moved: 0,
         dups_skipped: 0,
+        unfinished_trashed: 0,
         unknown_files: 0,
         no_files: false,
         earliest_date: None,
@@ -477,6 +479,12 @@ fn process_source(
                 result.latest_date = dr.latest_date;
                 result.warnings.extend(dr.warnings);
 
+                // Only for SD cards: a folder import may hold clips someone
+                // is keeping on purpose.
+                if wipe_eligible && !cancel_flag.load(Ordering::Relaxed) {
+                    trash_unfinished(&manifest, &dr.placed_videos, app, logger, &mut result);
+                }
+
                 if !unknowns.is_empty() {
                     result.unknown_files =
                         handle_unknowns(&unknowns, root_path, config, unknown_receiver, app, logger);
@@ -501,6 +509,36 @@ fn process_source(
     }
 
     result
+}
+
+/// If the user asked for it, move the clip that was cut off when the card was
+/// taken out to the trash.
+fn trash_unfinished(
+    manifest: &[types::FileEntry],
+    placed: &[(String, PathBuf)],
+    app: &tauri::AppHandle,
+    logger: &mut ImportLogger,
+    result: &mut SourceResult,
+) {
+    use tauri::Manager;
+    let settings = app.state::<crate::app_settings::AppSettingsHandle>();
+    if !settings.read().trash_unfinished_clips {
+        return;
+    }
+    for path in unfinished::find(manifest, placed) {
+        match crate::flatpak::move_to_trash(&path) {
+            Ok(()) => {
+                result.unfinished_trashed += 1;
+                logger.info(&format!("Moved unfinished clip to the trash: {}", path.display()));
+            }
+            Err(e) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let msg = format!("The unfinished clip {name} couldn't be moved to the trash: {e}");
+                logger.warn(&msg);
+                result.warnings.push(msg);
+            }
+        }
+    }
 }
 
 /// Add the camera's GPS log, if it keeps one, to the archive.
@@ -637,6 +675,7 @@ fn error_result(msg: String, log_path: Option<String>) -> ImportResult {
             videos_moved: 0,
             photos_moved: 0,
             dups_skipped: 0,
+            unfinished_trashed: 0,
             unknown_files: 0,
             no_files: false,
             earliest_date: None,
@@ -660,6 +699,7 @@ fn cancelled_result(source: &ImportSource) -> SourceResult {
         videos_moved: 0,
         photos_moved: 0,
         dups_skipped: 0,
+        unfinished_trashed: 0,
         unknown_files: 0,
         no_files: false,
         earliest_date: None,

@@ -320,6 +320,8 @@ pub fn run() {
             get_video_port,
             speed_unit::get_speed_unit,
             speed_unit::set_speed_unit,
+            import::unfinished::get_trash_unfinished_clips,
+            import::unfinished::set_trash_unfinished_clips,
             video_display::get_video_display,
             video_display::set_video_display,
             video_display::confirm_video_display,

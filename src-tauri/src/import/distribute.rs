@@ -26,6 +26,7 @@ pub(crate) fn distribute_files(
                 videos_moved: 0,
                 photos_moved: 0,
                 dups_skipped: 0,
+                placed_videos: Vec::new(),
                 earliest_date: None,
                 latest_date: None,
                 warnings: Vec::new(),
@@ -53,6 +54,7 @@ pub(crate) fn distribute_files(
         videos_moved: 0,
         photos_moved: 0,
         dups_skipped: 0,
+        placed_videos: Vec::new(),
         earliest_date: None,
         latest_date: None,
         warnings: Vec::new(),
@@ -114,12 +116,11 @@ pub(crate) fn distribute_files(
         if let Some(dest_dir) = dest_dir {
             fs::create_dir_all(dest_dir)?;
             let moved = move_to_destination(entry, dest_dir, app, logger, &mut result.warnings)?;
-            if !moved {
-                result.dups_skipped += 1;
-            } else {
+            if let Some(dest) = moved {
                 match ext.as_str() {
                     ".mp4" => {
                         result.videos_moved += 1;
+                        result.placed_videos.push((entry.rel_path.clone(), dest));
                         // Track date range from Wolf Box filename: YYYY_MM_DD_HHMMSS_EE_C.MP4
                         if let Some(date) = extract_date_from_filename(&filename) {
                             match &result.earliest_date {
@@ -136,6 +137,8 @@ pub(crate) fn distribute_files(
                     }
                     _ => result.photos_moved += 1,
                 }
+            } else {
+                result.dups_skipped += 1;
             }
         } else {
             // Unknown file
@@ -197,15 +200,15 @@ fn free_destination(
     Ok(Some(path))
 }
 
-/// Move a file to the destination directory. Returns false if the same file
-/// was already there.
+/// Move a file to the destination directory. Returns its new path, or `None`
+/// if the same file was already there.
 fn move_to_destination(
     entry: &FileEntry,
     dest_dir: &Path,
     app: &tauri::AppHandle,
     logger: &mut ImportLogger,
     warnings: &mut Vec<String>,
-) -> Result<bool, AppError> {
+) -> Result<Option<PathBuf>, AppError> {
     let filename = Path::new(&entry.rel_path)
         .file_name()
         .unwrap_or_default()
@@ -215,7 +218,7 @@ fn move_to_destination(
     let Some(dest_path) = free_destination(dest_dir, &filename, &entry.source_hash)? else {
         let _ = fs::remove_file(&entry.staged_path);
         logger.info(&format!("Skipped duplicate: {filename}"));
-        return Ok(false);
+        return Ok(None);
     };
     move_file(&entry.staged_path, &dest_path)?;
     logger.info(&format!(
@@ -240,7 +243,7 @@ fn move_to_destination(
         warnings.push(msg);
     }
 
-    Ok(true)
+    Ok(Some(dest_path))
 }
 
 /// Move a file, falling back to copy+verify+delete for cross-volume moves.

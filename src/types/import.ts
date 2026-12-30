@@ -64,6 +64,7 @@ export interface SourceResult {
   videosMoved: number;
   photosMoved: number;
   dupsSkipped: number;
+  unfinishedTrashed: number;
   unknownFiles: number;
   noFiles: boolean;
   earliestDate: string | null;
