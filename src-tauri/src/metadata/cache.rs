@@ -3,7 +3,7 @@
 
 use super::mp4_probe;
 use crate::{error::AppError, model::ChannelMeta, paths};
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, Connection, ErrorCode, OpenFlags};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -38,13 +38,10 @@ fn fingerprint(path: &Path) -> Option<String> {
     {
         use std::os::unix::fs::MetadataExt;
         // A replacement or rewrite can keep the original size and mtime.
-        Some(format!(
-            "{stamp}:{}:{}:{}:{}",
-            meta.dev(),
-            meta.ino(),
-            meta.ctime(),
-            meta.ctime_nsec()
-        ))
+        // Leave out the device and inode numbers: they can change each time a
+        // drive is connected (Linux makes up new inodes for exFAT and FAT), and
+        // the cache matters most on external drives.
+        Some(format!("{stamp}:{}:{}", meta.ctime(), meta.ctime_nsec()))
     }
     #[cfg(not(unix))]
     Some(stamp)
@@ -81,9 +78,26 @@ fn open_db(root: &Path) -> rusqlite::Result<Connection> {
     Ok(db)
 }
 
+fn discard_if_damaged(root: &Path, e: &rusqlite::Error) {
+    if matches!(
+        e.sqlite_error_code(),
+        Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt)
+    ) {
+        for name in [FILE_NAME, "metadata_cache.db-journal"] {
+            let _ = fs::remove_file(root.join(".tripviewer").join(name));
+        }
+    }
+}
+
 impl MetadataCache {
     pub(crate) fn load(root: &Path) -> Option<Self> {
-        Self::read(root).ok()
+        Self::read(root)
+            .or_else(|e| {
+                discard_if_damaged(root, &e);
+                Self::read(root)
+            })
+            .map_err(|e| eprintln!("[metadata] cache unavailable: {e}"))
+            .ok()
     }
 
     fn read(root: &Path) -> rusqlite::Result<Self> {
@@ -150,7 +164,9 @@ impl MetadataCache {
     }
 
     pub(crate) fn finish(self, full_scan: bool) {
-        let _ = self.write(full_scan);
+        if let Err(e) = self.write(full_scan) {
+            eprintln!("[metadata] cache not saved: {e}");
+        }
     }
 
     fn write(self, full_scan: bool) -> rusqlite::Result<()> {
@@ -328,9 +344,8 @@ mod tests {
         conn.pragma_update(None, "user_version", -1_i32).unwrap();
         assert!(MetadataCache::load(root.path()).is_none());
         drop(conn);
-        fs::write(&path, b"broken SQLite").unwrap();
-        assert!(MetadataCache::load(root.path()).is_none());
-        fs::remove_file(&path).unwrap();
+        fs::write(&path, vec![b'x'; 5000]).unwrap();
+        assert!(MetadataCache::load(root.path()).unwrap().saved.is_empty());
         populate(root.path());
         assert_eq!(
             fs::read(root.path().join(".tripviewer/tripviewer.db")).unwrap(),
