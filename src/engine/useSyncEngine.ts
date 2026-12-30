@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { positionOriginalMedia } from "./positionOriginalMedia";
 import { SyncEngine } from "./SyncEngine";
+import { useStore } from "../state/store";
 import type { CurveSegment } from "../utils/speedCurve";
 
 /**
@@ -77,7 +78,10 @@ export function useSyncEngine(
       const masterCurve = channelCurves.get(masterLabel) ?? null;
       const slaveCurves = includedLabels.map((l) => channelCurves.get(l) ?? null);
       const e = new SyncEngine(master, slaves, includedLabels, masterCurve, slaveCurves);
-      if (target !== null) originalSeek?.(activeSegmentId, true);
+      if (target !== null) {
+        originalSeek?.(activeSegmentId, true);
+        useStore.getState().setCurrentTime(master.currentTime);
+      }
       e.start();
       engineRef.current = e;
       setEngine(e);

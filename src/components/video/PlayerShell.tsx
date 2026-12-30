@@ -554,7 +554,9 @@ export function PlayerShell() {
             segmentId: target.activeSegmentId,
             time: target.segmentLocalTime,
           };
-          shouldAutoPlay.current = isPlaying || (inFlight && shouldAutoPlay.current);
+          shouldAutoPlay.current =
+            isPlaying || ((inFlight || pendingSeekRef.current !== null) && shouldAutoPlay.current);
+          pendingSeekRef.current = null;
           useStore.setState({
             activeSegmentId: target.activeSegmentId,
             currentTime: target.segmentLocalTime,
