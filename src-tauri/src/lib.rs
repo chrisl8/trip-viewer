@@ -1,5 +1,6 @@
 mod app_settings;
 mod archive;
+pub mod avi;
 mod db;
 mod deletion;
 mod error;

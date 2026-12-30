@@ -52,7 +52,7 @@ enum Kind {
     Gps,
 }
 
-struct Track {
+pub(crate) struct Track {
     kind: Kind,
     number: u32,
     timescale: u32,
@@ -69,11 +69,11 @@ struct Track {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Sample {
-    offset: u64,
-    size: u32,
-    delta: u32,
-    keyframe: bool,
+pub(crate) struct Sample {
+    pub offset: u64,
+    pub size: u32,
+    pub delta: u32,
+    pub keyframe: bool,
 }
 
 struct Contents {
@@ -221,6 +221,22 @@ fn next_checkpoint<R: Read + Seek>(
 }
 
 impl Track {
+    /// A finished video track, for `avi.rs`.
+    pub(crate) fn video(timescale: u32, width: u32, height: u32, samples: Vec<Sample>) -> Self {
+        Track {
+            kind: Kind::Video,
+            number: 1,
+            timescale,
+            delta: 0,
+            width,
+            height,
+            samples,
+            last_time_us: None,
+            interval_us: None,
+            after_damage: false,
+        }
+    }
+
     fn add(&mut self, offset: u64, size: u32, keyframe: bool, time_us: u64) {
         // Nothing can be shown before the first keyframe.
         if self.kind == Kind::Video && self.samples.is_empty() && !keyframe {
@@ -259,7 +275,7 @@ impl Track {
         }
     }
 
-    fn ticks(&self) -> u64 {
+    pub(crate) fn ticks(&self) -> u64 {
         self.samples.iter().map(|s| u64::from(s.delta)).sum()
     }
 
@@ -271,7 +287,7 @@ impl Track {
 
 // ── The index ──
 
-fn atom(name: &[u8; 4], parts: &[&[u8]]) -> Vec<u8> {
+pub(crate) fn atom(name: &[u8; 4], parts: &[&[u8]]) -> Vec<u8> {
     let len = 8 + parts.iter().map(|p| p.len()).sum::<usize>();
     let mut out = Vec::with_capacity(len);
     out.extend((len as u32).to_be_bytes());
@@ -280,7 +296,7 @@ fn atom(name: &[u8; 4], parts: &[&[u8]]) -> Vec<u8> {
     out
 }
 
-fn nums(values: impl IntoIterator<Item = u32>) -> Vec<u8> {
+pub(crate) fn nums(values: impl IntoIterator<Item = u32>) -> Vec<u8> {
     values.into_iter().flat_map(u32::to_be_bytes).collect()
 }
 
@@ -291,7 +307,7 @@ fn table(name: &[u8; 4], rows: usize, values: impl IntoIterator<Item = u32>) -> 
 
 const MATRIX: [u32; 9] = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000];
 
-fn build_moov(tracks: &[Track], video_entry: &[u8]) -> Vec<u8> {
+pub(crate) fn build_moov(tracks: &[Track], video_entry: &[u8]) -> Vec<u8> {
     let duration = tracks.iter().map(Track::movie_ticks).max().unwrap_or(0);
     let next_id = tracks.iter().map(|t| t.number).max().unwrap_or(0) + 1;
     let mvhd = nums(
@@ -479,7 +495,7 @@ fn write_repaired(src: &Path, dst: &Path) -> Result<f64, AppError> {
     Ok(meta.duration_s)
 }
 
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(suffix);
     name.into()
