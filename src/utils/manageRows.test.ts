@@ -29,8 +29,9 @@ const tags = new Map([
   ["a", [{ name: "stationary" } as Tag]],
   ["b", [{ name: "keep" } as Tag]],
 ]);
+const tripTags = new Map([["archive", [{ name: "place_1" } as Tag]]]);
 const build = (filter: Partial<ManageFilter>, scans: TripScanCoverage[] = [], only: string[] | null = null) =>
-  buildManageRows(trips, tags, scans, { ...NO_FILTER, ...filter }, only, {
+  buildManageRows(trips, tags, tripTags, scans, { ...NO_FILTER, ...filter }, only, {
     key: "start",
     descending: true,
   });
@@ -66,6 +67,11 @@ describe("buildManageRows", () => {
     expect(ids(rows)).toEqual(["long"]);
     expect(rows[0].clips.map((c) => c.id)).toEqual(["a"]);
     expect(rows[0].wholeTripShown).toBe(false);
+  });
+
+  it("finds a trip without clips by its own tags", () => {
+    expect(ids(build({ tags: ["place_1"] }))).toEqual(["archive"]);
+    expect(ids(build({ hideKept: true }))).not.toContain("archive");
   });
 
   it("does the same when Keep clips are hidden", () => {

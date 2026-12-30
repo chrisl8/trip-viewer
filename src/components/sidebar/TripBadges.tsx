@@ -8,6 +8,8 @@ import {
 
 interface Props {
   tripId: string;
+  /** No clips to count, so show only the names. */
+  archiveOnly?: boolean;
   /** Maximum number of tag counts to show before collapsing into "+N more". */
   max?: number;
 }
@@ -17,7 +19,7 @@ interface Props {
  * sidebar. Colors the name by category so users can spot "mostly junk"
  * vs. "mostly event" trips at a glance.
  */
-export function TripBadges({ tripId, max = 3 }: Props) {
+export function TripBadges({ tripId, archiveOnly = false, max = 3 }: Props) {
   const counts = useStore((s) => s.tripTagCounts[tripId]);
   const placesById = useStore((s) => s.placesById);
   if (!counts) return null;
@@ -34,7 +36,8 @@ export function TripBadges({ tripId, max = 3 }: Props) {
         const colors = CATEGORY_COLORS[category];
         return (
           <span key={name} className={clsx(colors.text)}>
-            {count} {displayNameForTag(name, placesById)}
+            {!archiveOnly && `${count} `}
+            {displayNameForTag(name, placesById)}
           </span>
         );
       })}

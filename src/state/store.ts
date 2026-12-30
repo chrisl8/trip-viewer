@@ -701,6 +701,8 @@ export const useStore = create<AppState>((set) => ({
       );
     }
     void useStore.getState().refreshTripTagCounts();
+    const { selectedTripId, refreshTripTags } = useStore.getState();
+    if (selectedTripId) void refreshTripTags(selectedTripId);
     return { failures: report.failures };
   },
   mergeArchiveOnlyTrips: async () => {

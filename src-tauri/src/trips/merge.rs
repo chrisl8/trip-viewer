@@ -1291,6 +1291,16 @@ fn rewrite_trip_id_columns(
         tx.execute(&sql, rusqlite::params_from_iter(params_vec))?;
     }
 
+    // Both trips may have been tagged with the same place.
+    tx.execute(
+        "DELETE FROM tags
+         WHERE trip_id = ?1 AND segment_id IS NULL AND source = 'system'
+           AND id NOT IN (SELECT MIN(id) FROM tags
+                          WHERE trip_id = ?1 AND segment_id IS NULL AND source = 'system'
+                          GROUP BY scan_id, name)",
+        params![primary],
+    )?;
+
     // timelapse_jobs PK is (trip_id, tier, channel); a naive UPDATE
     // could collide if the primary already has a row for the same
     // (tier, channel). Resolve by deleting the absorbed rows for

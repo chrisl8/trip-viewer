@@ -335,7 +335,7 @@ export function TripList() {
                       Couldn&apos;t delete everything
                     </div>
                   )}
-                  <TripBadges tripId={trip.id} />
+                  <TripBadges tripId={trip.id} archiveOnly={archive} />
                 </button>
                 <div className="absolute right-1 top-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                   <TripActionsMenu trip={trip} />

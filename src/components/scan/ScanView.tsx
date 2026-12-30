@@ -412,7 +412,8 @@ export function ScanView() {
               </div>
               {progress?.currentScanId && (
                 <div className="mt-1 truncate text-xs text-neutral-500">
-                  {progress.currentScanId} · {progress.currentSegmentId}
+                  {progress.currentScanId} ·{" "}
+                  {progress.currentSegmentId ?? "trips without originals"}
                 </div>
               )}
             </div>

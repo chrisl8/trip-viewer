@@ -57,6 +57,8 @@ export function isFiltering(filter: ManageFilter): boolean {
 export function buildManageRows(
   trips: Trip[],
   tagsBySegment: Map<string, Tag[]>,
+  /** Tags on a trip itself, for places passed in clips that are gone. */
+  tagsByTrip: Map<string, Tag[]>,
   scans: TripScanCoverage[],
   filter: ManageFilter,
   /** Null = don't limit to these. */
@@ -91,7 +93,10 @@ export function buildManageRows(
         !(filter.hideKept && has(s, "keep")) &&
         (filter.tags.length === 0 || filter.tags.some((t) => has(s, t))),
     );
-    if (filtersClips(filter) && clips.length === 0) continue;
+    const tripMatches = tagsByTrip
+      .get(trip.id)
+      ?.some((t) => filter.tags.includes(t.name));
+    if (filtersClips(filter) && clips.length === 0 && !tripMatches) continue;
 
     rows.push({
       trip,

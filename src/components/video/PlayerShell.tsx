@@ -23,6 +23,7 @@ import { TransportControls } from "../controls/TransportControls";
 import { DriftHud } from "../hud/DriftHud";
 import { MapPanel } from "../map/MapPanel";
 import { SegmentTagBar } from "../manage/SegmentTagBar";
+import { TripTagBar } from "../manage/TripTagBar";
 import { Timeline } from "../timeline/Timeline";
 import { WelcomePanel } from "../welcome/WelcomePanel";
 import { decideShowMap } from "./decideShowMap";
@@ -636,6 +637,7 @@ export function PlayerShell() {
         </div>
       )}
       <div className="border-t border-neutral-800 bg-neutral-950">
+        <TripTagBar tripId={trip.id} />
         {activeSegmentForUi && <SegmentTagBar segment={activeSegmentForUi} />}
         <div className="px-4 pt-1">
           <Timeline onSeekTripTime={seekToTripTime} />

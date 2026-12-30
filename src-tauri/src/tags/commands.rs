@@ -8,6 +8,7 @@ use crate::archive::{require_db, ArchiveSlot};
 use crate::db::{self, DbHandle};
 use crate::deletion::{self, DeleteFailure, TrashFn};
 use crate::error::AppError;
+use crate::scans::trip_places;
 use crate::tags::vocabulary::{UserApplicableTag, USER_APPLICABLE_TAGS};
 use crate::tags::Tag;
 
@@ -198,6 +199,9 @@ fn delete_segments(
             .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
         let tx = conn.transaction()?;
 
+        // Trips that lost clips but live on in their timelapses.
+        let mut archived_trips = std::collections::HashSet::new();
+
         // Trips touched by this delete — we'll re-check each at the
         // end to decide whether to flush remaining tombstones.
         let mut touched_trips: std::collections::HashSet<String> =
@@ -227,6 +231,11 @@ fn delete_segments(
 
             // Tags and scan_runs go either way — a tombstone has no
             // playable file to attach scan results or user tags to.
+            // The places the clip passed are kept on the trip.
+            if has_done_timelapse {
+                trip_places::keep_clip_places(&tx, &trip_id, seg_id)?;
+                archived_trips.insert(trip_id.clone());
+            }
             tx.execute(
                 "DELETE FROM tags WHERE segment_id = ?1",
                 rusqlite::params![seg_id],
@@ -294,6 +303,16 @@ fn delete_segments(
                             .unwrap_or(0);
                         still_exists != 0
                     });
+            }
+        }
+
+        // The files are already gone, so a problem here must not undo the
+        // rest. The next Places scan tries again.
+        for trip_id in &archived_trips {
+            let retagged = db::places::list_places(&tx)
+                .and_then(|places| trip_places::retag_trip(&tx, trip_id, &places));
+            if let Err(e) = retagged {
+                eprintln!("[tags] place tags for trip {trip_id} failed: {e}");
             }
         }
 
@@ -371,5 +390,52 @@ mod tests {
             .query_row("SELECT group_concat(id) FROM segments", [], |r| r.get(0))
             .unwrap();
         assert_eq!(left, "stuck");
+    }
+
+    #[test]
+    fn deleting_originals_keeps_the_places_on_the_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open_in_memory_with_root(dir.path()).unwrap();
+        let mut paths = HashMap::new();
+        {
+            let conn = db.lock().unwrap();
+            // Only the first trip has a timelapse to live on in.
+            conn.execute_batch(
+                "INSERT INTO trips (id, start_time_ms, end_time_ms, last_seen_ms)
+                 VALUES ('t', 0, 1, 0), ('gone', 0, 1, 0);
+                 INSERT INTO timelapse_jobs (trip_id, tier, channel, status, created_at_ms)
+                 VALUES ('t', '8x', 'F', 'done', 0);",
+            )
+            .unwrap();
+            for (id, trip) in [("a", "t"), ("b", "t"), ("c", "gone")] {
+                let file = dir.path().join(format!("{id}.MP4"));
+                std::fs::write(&file, b"x").unwrap();
+                conn.execute(
+                    "INSERT INTO segments
+                        (id, trip_id, start_time_ms, duration_s, master_path, last_seen_ms)
+                     VALUES (?1, ?2, 0, 1, ?3, 0)",
+                    rusqlite::params![id, trip, format!("{id}.MP4")],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO tags (segment_id, name, category, source, scan_id, created_ms)
+                     VALUES (?1, 'place_1', 'place', 'system', 'gps_place', 0),
+                            (?1, 'silent', 'audio', 'system', 'audio_rms', 0)",
+                    [id],
+                )
+                .unwrap();
+                paths.insert(id.to_string(), vec![file.to_string_lossy().into_owned()]);
+            }
+        }
+        let trash = |p: &std::path::Path| std::fs::remove_file(p).map_err(|e| e.to_string());
+        let ids = ["a", "b", "c"].map(String::from);
+        let report = delete_segments(&db, &ids, &paths, true, false, &trash).unwrap();
+        assert_eq!(report.removed_segment_ids.len(), 3);
+
+        let tags = db::tags::all_tags(&db.lock().unwrap()).unwrap();
+        assert_eq!(tags.len(), 1);
+        assert_eq!(tags[0].name, "place_1");
+        assert_eq!(tags[0].trip_id.as_deref(), Some("t"));
+        assert_eq!(tags[0].segment_id, None);
     }
 }

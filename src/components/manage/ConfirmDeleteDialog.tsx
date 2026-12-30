@@ -203,7 +203,9 @@ export function ConfirmDeleteDialog({
               <div>
                 {kind === "trips"
                   ? "The trips' library entries and tags"
-                  : "The tags on these segments"}
+                  : timelapses.length > 0
+                    ? "The tags on these segments, except places"
+                    : "The tags on these segments"}
               </div>
             </dd>
             <dt className="text-emerald-300">Stays</dt>

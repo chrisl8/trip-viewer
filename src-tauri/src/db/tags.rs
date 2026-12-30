@@ -220,13 +220,16 @@ pub fn tags_for_trip(conn: &Connection, trip_id: &str) -> Result<Vec<Tag>, AppEr
 }
 
 /// Library-wide map: trip_id -> (tag_name -> segment_count). Powers
-/// sidebar aggregation badges without N+1 queries.
+/// sidebar aggregation badges without N+1 queries. A tag on the trip
+/// itself counts as one.
 pub fn all_trip_tag_counts(conn: &Connection) -> Result<HashMap<String, HashMap<String, i64>>, AppError> {
     let mut stmt = conn.prepare(
         "SELECT segments.trip_id, tags.name, COUNT(DISTINCT tags.segment_id) AS n
          FROM tags
          INNER JOIN segments ON segments.id = tags.segment_id
-         GROUP BY segments.trip_id, tags.name",
+         GROUP BY segments.trip_id, tags.name
+         UNION ALL
+         SELECT DISTINCT trip_id, name, 1 FROM tags WHERE segment_id IS NULL",
     )?;
     let rows = stmt.query_map([], |r| {
         Ok((
@@ -238,7 +241,7 @@ pub fn all_trip_tag_counts(conn: &Connection) -> Result<HashMap<String, HashMap<
     let mut out: HashMap<String, HashMap<String, i64>> = HashMap::new();
     for row in rows {
         let (trip_id, name, n) = row?;
-        out.entry(trip_id).or_default().insert(name, n);
+        *out.entry(trip_id).or_default().entry(name).or_insert(0) += n;
     }
     Ok(out)
 }

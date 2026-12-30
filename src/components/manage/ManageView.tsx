@@ -128,6 +128,14 @@ export function ManageView() {
     }
     return map;
   }, [tags]);
+  const tagsByTrip = useMemo(() => {
+    const map = new Map<string, Tag[]>();
+    for (const tag of tags) {
+      if (tag.segmentId || !tag.tripId) continue;
+      map.set(tag.tripId, [...(map.get(tag.tripId) ?? []), tag]);
+    }
+    return map;
+  }, [tags]);
   const tagNames = useMemo(
     // Including active ones that no clip has any more, so they can be
     // turned off.
@@ -140,12 +148,13 @@ export function ManageView() {
       buildManageRows(
         trips,
         tagsBySegment,
+        tagsByTrip,
         scans,
         filter,
         reclaimable ? reclaimableIds : null,
         sort,
       ),
-    [trips, tagsBySegment, scans, filter, reclaimable, reclaimableIds, sort],
+    [trips, tagsBySegment, tagsByTrip, scans, filter, reclaimable, reclaimableIds, sort],
   );
   const clipFilter = filtersClips(filter);
   const filtered =
@@ -430,6 +439,7 @@ export function ManageView() {
                 anyTripTicked={tripIds.size > 0}
                 clipIds={clipIds}
                 tagsBySegment={tagsBySegment}
+                tripTags={tagsByTrip.get(row.trip.id) ?? NO_TAGS}
                 onToggleOpen={() =>
                   setManage({ expanded: toggled(expanded, row.trip.id) })
                 }
@@ -679,6 +689,7 @@ function TripRows({
   anyTripTicked,
   clipIds,
   tagsBySegment,
+  tripTags,
   onToggleOpen,
   onTickTrip,
   onTickClip,
@@ -697,6 +708,7 @@ function TripRows({
   anyTripTicked: boolean;
   clipIds: Set<string>;
   tagsBySegment: Map<string, Tag[]>;
+  tripTags: Tag[];
   onToggleOpen: () => void;
   onTickTrip: (e: { nativeEvent: Event }) => void;
   onTickClip: (e: { nativeEvent: Event }, id: string) => void;
@@ -776,7 +788,10 @@ function TripRows({
                   : plural(row.totalClips, "segment")}
               </span>
             )}
-            {clipFilter && (
+            {tripTags.map((tag) => (
+              <TagBadge key={tag.id ?? tag.name} tag={tag} compact />
+            ))}
+            {clipFilter && clips.length > 0 && (
               <button
                 disabled={anyTripTicked}
                 onClick={() =>
