@@ -173,6 +173,9 @@ pub struct FfmpegCapabilities {
     /// synthetic runtime test. A compiled-in encoder entry alone is insufficient.
     /// The worker falls back to libx265 when this path is unavailable.
     pub nvenc_hevc: bool,
+    pub hardware_encoder: Option<String>,
+    #[serde(skip)]
+    pub(crate) additional_encoder: Option<super::ffmpeg::Encoder>,
     /// Whether ffmpeg can also resize on the GPU. Not saved or shown: every
     /// run probes ffmpeg again before it encodes.
     #[serde(skip)]
