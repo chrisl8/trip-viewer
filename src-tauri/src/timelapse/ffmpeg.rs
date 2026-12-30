@@ -21,13 +21,16 @@
 //! across the gaps (see `speed_curve::restrict_curve_to_coverage`).
 
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::error::AppError;
+use crate::export::runner::parse_progress_line;
 use crate::metadata::mp4_probe::{self, KeyframeSpacing};
 use crate::timelapse::gpu_gate::{GpuGate, RunError};
 use crate::timelapse::speed_curve::{self, CurveSegment};
@@ -331,6 +334,15 @@ pub struct EncodeArgs<'a> {
     pub software_input: bool,
     /// Holds GPU encodes back while VRAM is short. Unused on the CPU path.
     pub gpu_gate: &'a GpuGate<'a>,
+    /// Told how much of this encode is finished, from 0 to 1.
+    pub progress: &'a OnProgress<'a>,
+}
+
+pub type OnProgress<'a> = dyn Fn(f64) + Sync + 'a;
+
+/// How long the finished video plays, in seconds.
+fn output_length(curve: &[CurveSegment]) -> f64 {
+    curve.iter().map(|s| (s.concat_end - s.concat_start).max(0.0) / f64::from(s.rate.max(1))).sum()
 }
 
 /// Encode one (trip, tier, channel) output. Blocks until the encode
@@ -389,6 +401,7 @@ pub fn encode_trip_channel(
         cpu_pool_threads: args.cpu_pool_threads,
         software_input: args.software_input,
         gpu_gate: args.gpu_gate,
+        progress: args.progress,
     };
 
     let encode_result = if args.curve.len() <= 1 {
@@ -420,8 +433,12 @@ pub fn encode_trip_channel(
 ///
 /// All `outputs` must have the same sources. Nothing is put in place until
 /// every encode has succeeded, so on failure the caller can still encode
-/// them one by one.
-pub fn encode_shared(outputs: &[EncodeArgs<'_>], cancel: &CancelFlag) -> Result<(), AppError> {
+/// them one by one. `progress` covers all of them together.
+pub fn encode_shared(
+    outputs: &[EncodeArgs<'_>],
+    cancel: &CancelFlag,
+    progress: &OnProgress<'_>,
+) -> Result<(), AppError> {
     // Windows allows about 32,000 characters for a whole command line.
     const MAX_FILTER_LEN: usize = 20_000;
 
@@ -460,7 +477,9 @@ pub fn encode_shared(outputs: &[EncodeArgs<'_>], cancel: &CancelFlag) -> Result<
                 apply_encoder_flags(&mut cmd, o.encoder, o.cpu_pool_threads);
                 cmd.arg(temp);
             }
-            run_encode(cmd, first.encoder, first.gpu_gate, cancel)
+            // With several outputs, ffmpeg reports the one that is furthest.
+            let length = curves.iter().map(|c| output_length(c)).fold(0.0, f64::max);
+            run_encode(cmd, first.encoder, first.gpu_gate, cancel, length, progress)
         })
         .and_then(|()| {
             for (o, temp) in outputs.iter().zip(&temp_paths) {
@@ -537,7 +556,8 @@ fn encode_single_shot(args: &EncodeArgs<'_>, cancel: &CancelFlag) -> Result<Path
 
     cmd.arg(args.output_path);
 
-    let result = run_encode(cmd, args.encoder, args.gpu_gate, cancel);
+    let length = output_length(args.curve);
+    let result = run_encode(cmd, args.encoder, args.gpu_gate, cancel, length, args.progress);
     let _ = fs::remove_file(&source_path);
 
     match result {
@@ -595,6 +615,8 @@ fn encode_multi_window(args: &EncodeArgs<'_>, cancel: &CancelFlag) -> Result<Pat
     // Each path comes with how long it should play.
     let mut window_paths: Vec<(PathBuf, f64)> = Vec::with_capacity(args.curve.len());
     let mut window_err: Option<AppError> = None;
+    let total_length = output_length(args.curve);
+    let mut finished_length = 0.0;
     for (i, seg) in args.curve.iter().enumerate() {
         let mut duration = (seg.concat_end - seg.concat_start).max(0.0);
         // Skip a window that starts at/after the real source end, and
@@ -616,6 +638,10 @@ fn encode_multi_window(args: &EncodeArgs<'_>, cancel: &CancelFlag) -> Result<Pat
             continue;
         }
         let window_path = args.scratch_dir.join(format!("__multi_window_{i}.mp4"));
+        let window_length = duration / f64::from(seg.rate);
+        let on_window = |fraction: f64| {
+            (args.progress)((finished_length + fraction * window_length) / total_length);
+        };
         match encode_window(
             &source_path,
             seg.concat_start,
@@ -629,8 +655,12 @@ fn encode_multi_window(args: &EncodeArgs<'_>, cancel: &CancelFlag) -> Result<Pat
             args.cpu_pool_threads,
             args.gpu_gate,
             cancel,
+            &on_window,
         ) {
-            Ok(()) => window_paths.push((window_path, duration / f64::from(seg.rate))),
+            Ok(()) => {
+                finished_length += window_length;
+                window_paths.push((window_path, window_length));
+            }
             Err(e) => {
                 window_err = Some(e);
                 break;
@@ -732,6 +762,7 @@ fn encode_window(
     cpu_pool_threads: Option<usize>,
     gpu_gate: &GpuGate<'_>,
     cancel: &CancelFlag,
+    progress: &OnProgress<'_>,
 ) -> Result<(), AppError> {
     if output.exists() {
         let _ = fs::remove_file(output);
@@ -767,7 +798,8 @@ fn encode_window(
 
     cmd.arg(output);
 
-    match run_encode(cmd, encoder, gpu_gate, cancel) {
+    let length = window_duration_s / f64::from(rate);
+    match run_encode(cmd, encoder, gpu_gate, cancel, length, progress) {
         Ok(()) => Ok(()),
         Err(e) => {
             if output.exists() {
@@ -938,16 +970,27 @@ fn apply_encoder_flags(cmd: &mut Command, encoder: Encoder, cpu_pool_threads: Op
 /// Run an encode command, going through the GPU memory gate when the
 /// encoder uses the GPU. Relaunching the same command is safe because
 /// `-y` overwrites whatever a failed attempt left behind.
+/// `length_s` is how long the result plays, to turn ffmpeg's position into
+/// a fraction for `progress`.
 fn run_encode(
     mut cmd: Command,
     encoder: Encoder,
     gpu_gate: &GpuGate<'_>,
     cancel: &CancelFlag,
+    length_s: f64,
+    progress: &OnProgress<'_>,
 ) -> Result<(), AppError> {
+    cmd.args(["-progress", "pipe:1"]);
+    let report = |position_s: f64| {
+        if length_s > 0.0 {
+            progress((position_s / length_s).clamp(0.0, 1.0));
+        }
+    };
+    let mut launch = || run_ffmpeg(&mut cmd, cancel, None, Some(&report));
     if encoder.uses_gpu() {
-        gpu_gate.run(cancel, || run_ffmpeg_with_cancel(&mut cmd, cancel))
+        gpu_gate.run(cancel, launch)
     } else {
-        Ok(run_ffmpeg_with_cancel(&mut cmd, cancel)?)
+        Ok(launch()?)
     }
 }
 
@@ -958,7 +1001,8 @@ fn run_encode(
 /// matched by the worker to distinguish cancel from a real failure.
 /// On non-zero exit the error carries the last 8 lines of stderr.
 ///
-/// The child's stdout is wired to /dev/null and stderr is piped into
+/// The child's stdout is wired to /dev/null (`run_ffmpeg` can read progress
+/// from it instead) and stderr is piped into
 /// a `drain_to_tail` reader thread; this caps captured stderr at
 /// 64 KB regardless of how chatty the child gets, which is the fix
 /// for the parent-process OOM that hit when CUDA exhaustion made
@@ -972,8 +1016,20 @@ fn run_ffmpeg_with_deadline(
     cancel: &CancelFlag,
     timeout: Option<Duration>,
 ) -> Result<(), RunError> {
+    run_ffmpeg(cmd, cancel, timeout, None)
+}
+
+/// `on_position` gets the output position in seconds about twice a second.
+/// It needs `-progress pipe:1` on the command.
+fn run_ffmpeg(
+    cmd: &mut Command,
+    cancel: &CancelFlag,
+    timeout: Option<Duration>,
+    on_position: Option<&dyn Fn(f64)>,
+) -> Result<(), RunError> {
     let started = Instant::now();
-    cmd.stdout(Stdio::null()).stderr(Stdio::piped());
+    cmd.stdout(if on_position.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stderr(Stdio::piped());
 
     let mut child = cmd
         .spawn()
@@ -984,6 +1040,19 @@ fn run_ffmpeg_with_deadline(
         .stderr
         .take()
         .map(|s| thread::spawn(move || drain_to_tail(s, STDERR_TAIL_BYTES)));
+
+    // Read all the time, or ffmpeg would stall on a full pipe.
+    let position_ms = Arc::new(AtomicU64::new(0));
+    if let Some(stdout) = child.stdout.take() {
+        let position_ms = position_ms.clone();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Some(s) = parse_progress_line(&line) {
+                    position_ms.store((s * 1000.0) as u64, Ordering::Relaxed);
+                }
+            }
+        });
+    }
 
     // Poll for exit or cancel. 500ms is a compromise between cancel
     // responsiveness and CPU wakeups — the worker-level progress
@@ -998,7 +1067,12 @@ fn run_ffmpeg_with_deadline(
         }
         match child.try_wait() {
             Ok(Some(_status)) => break (false, false),
-            Ok(None) => thread::sleep(Duration::from_millis(500)),
+            Ok(None) => {
+                if let Some(report) = on_position {
+                    report(position_ms.load(Ordering::Relaxed) as f64 / 1000.0);
+                }
+                thread::sleep(Duration::from_millis(500));
+            }
             Err(e) => {
                 return Err(RunError::Other(AppError::Internal(format!(
                     "error waiting on ffmpeg: {e}"
@@ -1180,6 +1254,19 @@ if [ "$2" = -filters ]; then exit 0; fi
     }
 
     #[test]
+    #[cfg(unix)]
+    fn an_encode_reports_how_far_it_is() {
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "echo out_time_us=N/A; echo out_time_us=2500000; sleep 1.2"]);
+        let seen = std::sync::Mutex::new(Vec::new());
+        let gate = GpuGate::new(|_| {});
+        run_encode(cmd, Encoder::LibX265, &gate, &cancel, 10.0, &|f| seen.lock().unwrap().push(f))
+            .unwrap();
+        assert_eq!(seen.lock().unwrap().last(), Some(&0.25));
+    }
+
+    #[test]
     #[ignore = "requires explicit TRIPVIEWER_TEST_FFMPEG; synthetic external encode/decode"]
     fn real_ffmpeg_renders_two_hevc_segments_at_8x() {
         let binary = std::env::var("TRIPVIEWER_TEST_FFMPEG").expect("set TRIPVIEWER_TEST_FFMPEG");
@@ -1230,6 +1317,7 @@ if [ "$2" = -filters ]; then exit 0; fi
             cpu_pool_threads: Some(1),
             software_input: true,
             gpu_gate: &GpuGate::new(|_| {}),
+            progress: &|_| {},
         };
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         encode_trip_channel(&args, &cancel).unwrap();
@@ -1306,6 +1394,7 @@ if [ "$2" = -filters ]; then exit 0; fi
                 cpu_pool_threads: None,
                 software_input: false,
                 gpu_gate: &GpuGate::new(|_| {}),
+            progress: &|_| {},
             };
             let started = Instant::now();
             let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1354,12 +1443,14 @@ if [ "$2" = -filters ]; then exit 0; fi
             cpu_pool_threads: None,
             software_input: false,
             gpu_gate: &gate,
+            progress: &|_| {},
         };
         let started = Instant::now();
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         encode_shared(
             &[args(0, Tier::Tier8x, &fixed), args(1, Tier::Tier16x, &variable)],
             &cancel,
+            &|_| {},
         )
         .unwrap();
         eprintln!("shared encode took {:?}", started.elapsed());

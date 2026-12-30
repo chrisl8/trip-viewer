@@ -54,6 +54,8 @@ export interface TimelapseProgressEvent {
   total: number;
   done: number;
   failed: number;
+  /** How much of the running jobs is finished, counted in jobs. */
+  inProgress: number;
   currentTripId: string | null;
   currentTier: string | null;
   currentChannel: string | null;

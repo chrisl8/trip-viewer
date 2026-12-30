@@ -198,6 +198,8 @@ export interface AppState
    *  on a stale issues list. */
   mainView: MainView;
   currentArchive: CurrentArchive | null;
+  /** Set while the user's newly picked archive opens, to show the splash. */
+  archiveSwitch: { name: string; phase: "opening" | "scanning" } | null;
 
   setStatus: (s: AppStatus) => void;
   setError: (e: string | null) => void;
@@ -505,6 +507,7 @@ export const useStore = create<AppState>((set) => ({
   videoPort: null,
   mainView: "player",
   currentArchive: null,
+  archiveSwitch: null,
 
   setImportStatus: (importStatus) => set({ importStatus }),
   setImportSources: (importSources) => set({ importSources }),

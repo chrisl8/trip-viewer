@@ -61,6 +61,7 @@ function App() {
   const setReclaimableFilter = useStore((s) => s.setReclaimableFilter);
   const currentArchive = useStore((s) => s.currentArchive);
   const libraryFirstLoadDone = useStore((s) => s.libraryFirstLoadDone);
+  const archiveSwitch = useStore((s) => s.archiveSwitch);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [version, setVersion] = useState("");
   const [startup, setStartup] = useState<StartupSnapshot | null>(null);
@@ -233,6 +234,7 @@ function App() {
             total: e.total,
             done: 0,
             failed: 0,
+            inProgress: 0,
             currentTripId: null,
             currentTier: null,
             currentChannel: null,
@@ -285,9 +287,16 @@ function App() {
   // in-flight scan. `libraryLoading` is gated on `currentArchive` so
   // we don't flash a splash before hydration tells us there's an
   // archive to load.
-  const libraryLoading = currentArchive != null && !libraryFirstLoadDone;
+  //
+  // Switching archives shows it too. The old trips stay in the sidebar
+  // until the new ones are read, and must not be used with the new archive.
+  const libraryLoading =
+    (currentArchive != null && !libraryFirstLoadDone) ||
+    archiveSwitch?.phase === "scanning";
+  const openingArchive =
+    archiveSwitch?.phase === "opening" ? archiveSwitch.name : null;
   const startupRunning = !!(startup && !startup.done);
-  const showSplash = startupRunning || libraryLoading;
+  const showSplash = startupRunning || libraryLoading || openingArchive !== null;
 
   return (
     <>
@@ -300,6 +309,7 @@ function App() {
       <StartupSplash
         snapshot={startup ?? { tasks: [], done: false }}
         libraryLoading={libraryLoading}
+        openingArchive={openingArchive}
       />
     )}
     <div className="flex h-full">

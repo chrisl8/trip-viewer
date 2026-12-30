@@ -265,8 +265,7 @@ export function MergeTripsDialog({ marked, onClose }: Props) {
                   <span className="text-neutral-500">
                     Splice eligible tuples losslessly into the merged trip.
                     Partial tuples will be deleted — you&apos;ll need to
-                    click Rebuild on the merged trip afterward to fill them
-                    back in.
+                    create them again for the merged trip afterward.
                   </span>
                 </span>
               </label>
@@ -287,7 +286,7 @@ export function MergeTripsDialog({ marked, onClose }: Props) {
                       Every existing render will be deleted
                     </span>{" "}
                     — the merged trip starts with nothing encoded; you
-                    click Rebuild to re-encode from originals.
+                    create them again from the originals.
                   </span>
                 </span>
               </label>
@@ -416,8 +415,8 @@ function MergeResultView({
         )}
         {rebuildCount > 0 && (
           <p className="mt-2 text-xs text-neutral-500">
-            Click Rebuild on the merged trip in the Timelapse Library to
-            re-encode the renders that couldn&apos;t be combined.
+            To make the missing ones, open the Timelapse tab and click the
+            Create button next to the merged trip.
           </p>
         )}
         <div className="mt-4 flex justify-end">

@@ -12,7 +12,7 @@
 //! The worker signature doesn't change between stages.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -27,7 +27,7 @@ use crate::gps;
 use crate::model::GpsPoint;
 use crate::scan::naming::CameraKind;
 use crate::timelapse::events;
-use crate::timelapse::ffmpeg::{self, EncodeArgs, Encoder};
+use crate::timelapse::ffmpeg::{self, EncodeArgs, Encoder, OnProgress};
 use crate::timelapse::gpu_gate::GpuGate;
 use crate::timelapse::types::{Channel, EventWindow, FfmpegCapabilities, JobScope, Tier};
 use crate::timelapse::CancelFlag;
@@ -61,6 +61,9 @@ pub struct TimelapseProgressEvent {
     pub total: u64,
     pub done: u64,
     pub failed: u64,
+    /// How much of the running jobs is finished, counted in jobs: two jobs
+    /// that are half done make 1.
+    pub in_progress: f64,
     pub current_trip_id: Option<String>,
     pub current_tier: Option<String>,
     pub current_channel: Option<String>,
@@ -167,20 +170,13 @@ fn run_inner(
         None
     };
 
-    // Cross-worker progress state. `last_emit` gates the 250 ms
-    // throttle that keeps IPC traffic down when many workers report
-    // simultaneously; counters are summed at the end for the closing
-    // emit.
-    let done = AtomicU64::new(0);
-    let failed = AtomicU64::new(0);
-    let last_emit = Mutex::new(Instant::now());
-    const EMIT_INTERVAL: Duration = Duration::from_millis(250);
+    let pool_size = concurrency.max(1);
+    let progress = RunProgress::new(app, total, pool_size);
 
     // Group the flat work list into per-trip slices. The list is
     // already trip-grouped (build_work_list's outer loop is trips),
     // so we walk it once and slice on trip_id boundaries.
     let chunks = group_work_by_trip(&work);
-    let pool_size = concurrency.max(1);
 
     // Shared by all workers: lets the UI show the batch as paused rather
     // than stalled while encodes wait for GPU memory.
@@ -204,17 +200,8 @@ fn run_inner(
                 let msg = format!("trip lookup failed: {e}");
                 for item in *chunk {
                     let _ = record_failed(db, item, &msg);
-                    failed.fetch_add(1, Ordering::Relaxed);
                 }
-                emit_progress_throttled(
-                    app,
-                    total,
-                    &done,
-                    &failed,
-                    &last_emit,
-                    EMIT_INTERVAL,
-                    None,
-                );
+                progress.skip_failed(chunk.len());
                 continue;
             }
         };
@@ -222,17 +209,8 @@ fn run_inner(
         if ctx.front_sources.is_empty() {
             for item in *chunk {
                 let _ = record_failed(db, item, "no segments found for trip");
-                failed.fetch_add(1, Ordering::Relaxed);
             }
-            emit_progress_throttled(
-                app,
-                total,
-                &done,
-                &failed,
-                &last_emit,
-                EMIT_INTERVAL,
-                None,
-            );
+            progress.skip_failed(chunk.len());
             continue;
         }
 
@@ -245,8 +223,10 @@ fn run_inner(
         let ctx_ref: &TripEncodeContext = &ctx;
         let jobs = group_shared_decodes(chunk, encoder.uses_gpu());
         thread::scope(|s| {
-            for _ in 0..pool_size {
-                s.spawn(|| {
+            for worker in 0..pool_size {
+                let (progress, jobs) = (&progress, &jobs);
+                let (next_index, gpu_gate, output_root) = (&next_index, &gpu_gate, &output_root);
+                s.spawn(move || {
                     loop {
                         if cancel.load(Ordering::Relaxed) {
                             break;
@@ -256,19 +236,7 @@ fn run_inner(
                             break;
                         };
 
-                        // Top-of-loop emit so failure paths (which return
-                        // ProcessOutcome::Failed without doing IO) still
-                        // surface a "now working on…" event rather than
-                        // hiding behind a stale current_*.
-                        emit_progress_throttled(
-                            app,
-                            total,
-                            &done,
-                            &failed,
-                            &last_emit,
-                            EMIT_INTERVAL,
-                            job.first().copied(),
-                        );
+                        progress.start_job(job[0]);
 
                         let outcomes = process_job(
                             db,
@@ -278,23 +246,12 @@ fn run_inner(
                             encoder,
                             ffmpeg_path,
                             caps,
-                            &output_root,
+                            output_root,
                             cpu_pool_threads,
-                            &gpu_gate,
+                            gpu_gate,
+                            &|jobs| progress.update_job(worker, jobs),
                         );
-                        for outcome in outcomes {
-                            match outcome {
-                                ProcessOutcome::Done => {
-                                    done.fetch_add(1, Ordering::Relaxed);
-                                }
-                                ProcessOutcome::Failed => {
-                                    failed.fetch_add(1, Ordering::Relaxed);
-                                }
-                                // The cancel flag is already set, so the
-                                // check at the top of the loop stops us.
-                                ProcessOutcome::Cancelled => {}
-                            }
-                        }
+                        progress.finish_job(worker, &outcomes);
                     }
                 });
             }
@@ -307,23 +264,7 @@ fn run_inner(
     let tmp_root = output_root.join(".tmp");
     let _ = std::fs::remove_dir(&tmp_root);
 
-    let final_done = done.load(Ordering::Relaxed);
-    let final_failed = failed.load(Ordering::Relaxed);
-
-    // Final progress emit with closing tallies. The throttle gate
-    // would otherwise swallow this — there's no next iteration to
-    // unblock it.
-    let _ = app.emit(
-        "timelapse:progress",
-        TimelapseProgressEvent {
-            total,
-            done: final_done,
-            failed: final_failed,
-            current_trip_id: None,
-            current_tier: None,
-            current_channel: None,
-        },
-    );
+    let (final_done, final_failed) = progress.finish();
 
     let cancelled = cancel.load(Ordering::Relaxed);
     let _ = app.emit(
@@ -378,43 +319,110 @@ fn group_shared_decodes(chunk: &[WorkItem], on_gpu: bool) -> Vec<Vec<&WorkItem>>
     jobs
 }
 
-/// Emit a `timelapse:progress` event if the throttle interval has
-/// elapsed since the previous emit. Counters are read with
-/// `Relaxed`: the IPC payload is for human-paced UI, so a frame-
-/// level race between done/failed updates and the emit produces
-/// numbers stale by at most one increment, which the next emit
-/// corrects.
-fn emit_progress_throttled(
-    app: &AppHandle,
+/// Counts what a run has finished and tells the frontend, shared by all
+/// workers.
+struct RunProgress<'a> {
+    app: &'a AppHandle,
     total: u64,
-    done: &AtomicU64,
-    failed: &AtomicU64,
-    last_emit: &Mutex<Instant>,
-    interval: Duration,
-    item: Option<&WorkItem>,
-) {
-    {
-        let mut guard = match last_emit.lock() {
-            Ok(g) => g,
-            Err(_) => return,
-        };
-        if guard.elapsed() < interval {
-            return;
-        }
-        *guard = Instant::now();
+    state: Mutex<ProgressState>,
+}
+
+struct ProgressState {
+    done: u64,
+    failed: u64,
+    /// How much of its current job each worker has finished. A job that
+    /// makes two timelapses goes up to 2.
+    in_progress: Vec<f64>,
+    /// The job that started last: trip, tier and channel.
+    current: Option<(String, Tier, Channel)>,
+    last_emit: Instant,
+}
+
+impl<'a> RunProgress<'a> {
+    /// Keeps many workers from flooding the frontend.
+    const EMIT_INTERVAL: Duration = Duration::from_millis(250);
+
+    fn new(app: &'a AppHandle, total: u64, workers: usize) -> Self {
+        let state = Mutex::new(ProgressState {
+            done: 0,
+            failed: 0,
+            in_progress: vec![0.0; workers],
+            current: None,
+            last_emit: Instant::now(),
+        });
+        Self { app, total, state }
     }
 
-    let _ = app.emit(
-        "timelapse:progress",
-        TimelapseProgressEvent {
-            total,
-            done: done.load(Ordering::Relaxed),
-            failed: failed.load(Ordering::Relaxed),
-            current_trip_id: item.map(|i| i.trip_id.clone()),
-            current_tier: item.map(|i| i.tier.as_str().to_string()),
-            current_channel: item.map(|i| i.channel.as_str().to_string()),
-        },
-    );
+    /// Count jobs that failed before any worker got them.
+    fn skip_failed(&self, jobs: usize) {
+        self.change(|s| {
+            s.failed += jobs as u64;
+            s.current = None;
+        });
+    }
+
+    fn start_job(&self, item: &WorkItem) {
+        self.change(|s| s.current = Some((item.trip_id.clone(), item.tier, item.channel)));
+    }
+
+    fn update_job(&self, worker: usize, finished: f64) {
+        self.change(|s| s.in_progress[worker] = finished);
+    }
+
+    fn finish_job(&self, worker: usize, outcomes: &[ProcessOutcome]) {
+        self.change(|s| s.finish_job(worker, outcomes));
+    }
+
+    /// Send the final numbers, whenever the last ones went out.
+    fn finish(&self) -> (u64, u64) {
+        let mut s = self.lock();
+        s.current = None;
+        self.emit(&s);
+        (s.done, s.failed)
+    }
+
+    fn change(&self, change: impl FnOnce(&mut ProgressState)) {
+        let mut s = self.lock();
+        change(&mut s);
+        if s.last_emit.elapsed() >= Self::EMIT_INTERVAL {
+            s.last_emit = Instant::now();
+            self.emit(&s);
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ProgressState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn emit(&self, s: &ProgressState) {
+        let current = s.current.as_ref();
+        let _ = self.app.emit(
+            "timelapse:progress",
+            TimelapseProgressEvent {
+                total: self.total,
+                done: s.done,
+                failed: s.failed,
+                in_progress: s.in_progress.iter().sum(),
+                current_trip_id: current.map(|c| c.0.clone()),
+                current_tier: current.map(|c| c.1.as_str().to_string()),
+                current_channel: current.map(|c| c.2.as_str().to_string()),
+            },
+        );
+    }
+}
+
+impl ProgressState {
+    fn finish_job(&mut self, worker: usize, outcomes: &[ProcessOutcome]) {
+        self.in_progress[worker] = 0.0;
+        for outcome in outcomes {
+            match outcome {
+                ProcessOutcome::Done => self.done += 1,
+                ProcessOutcome::Failed => self.failed += 1,
+                // The cancel flag is already set, so the worker stops.
+                ProcessOutcome::Cancelled => {}
+            }
+        }
+    }
 }
 
 enum ProcessOutcome {
@@ -425,7 +433,8 @@ enum ProcessOutcome {
 
 /// Run one job end-to-end: a single (trip, tier, channel) encode, or
 /// several of one channel that share a decode. Returns an outcome per item;
-/// the caller owns the progress counters.
+/// the caller owns the progress counters. `progress` gets how many of the
+/// items are finished so far, including part of the running one.
 #[allow(clippy::too_many_arguments)]
 fn process_job(
     db: &DbHandle,
@@ -438,6 +447,7 @@ fn process_job(
     output_root: &Path,
     cpu_pool_threads: Option<usize>,
     gpu_gate: &GpuGate<'_>,
+    progress: &OnProgress<'_>,
 ) -> Vec<ProcessOutcome> {
     let mut outcomes = Vec::with_capacity(items.len());
     let mut prepared = Vec::with_capacity(items.len());
@@ -447,9 +457,16 @@ fn process_job(
             Err(outcome) => outcomes.push(outcome),
         }
     }
+    let count = prepared.len() as f64;
+    let on_shared = |fraction: f64| progress(fraction * count);
+    // Worked out before `args`, which borrow them.
+    let on_single: Vec<_> = (0..prepared.len())
+        .map(|i| move |fraction: f64| progress(i as f64 + fraction))
+        .collect();
     let args: Vec<EncodeArgs> = prepared
         .iter()
-        .map(|(item, p)| EncodeArgs {
+        .zip(&on_single)
+        .map(|((item, p), on_single)| EncodeArgs {
             ffmpeg_path,
             source_paths: &p.sources,
             output_path: &p.output_path,
@@ -463,12 +480,13 @@ fn process_job(
             // not filled with black), which the GPU decoder handles.
             software_input: false,
             gpu_gate,
+            progress: on_single,
         })
         .collect();
 
     if args.len() > 1 {
         let started = Instant::now();
-        match ffmpeg::encode_shared(&args, cancel) {
+        match ffmpeg::encode_shared(&args, cancel, &on_shared) {
             Ok(()) => {
                 for (item, p) in &prepared {
                     let result = Ok(p.output_path.clone());
@@ -1872,6 +1890,24 @@ mod tests {
         assert_eq!(work[0].trip_id, trip_id);
 
         let _ = fs::remove_dir_all(&scan_dir);
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    #[test]
+    fn finishing_a_job_swaps_its_share_for_whole_jobs() {
+        let mut s = ProgressState {
+            done: 1,
+            failed: 0,
+            in_progress: vec![1.8, 0.5],
+            current: None,
+            last_emit: Instant::now(),
+        };
+        s.finish_job(0, &[ProcessOutcome::Done, ProcessOutcome::Failed]);
+        assert_eq!((s.done, s.failed, s.in_progress), (2, 1, vec![0.0, 0.5]));
     }
 }
 

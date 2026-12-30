@@ -1,7 +1,7 @@
 import { useStore } from "../../state/store";
 import { discoverSources, startFolderImport } from "../../ipc/importer";
 import { pickFolder } from "../../ipc/dialog";
-import { openArchive } from "../../ipc/archive";
+import { switchArchive } from "../../utils/switchArchive";
 
 export function ImportButton() {
   const importStatus = useStore((s) => s.importStatus);
@@ -11,7 +11,6 @@ export function ImportButton() {
   const setImportRootPath = useStore((s) => s.setImportRootPath);
   const resetImport = useStore((s) => s.resetImport);
   const currentArchive = useStore((s) => s.currentArchive);
-  const setCurrentArchive = useStore((s) => s.setCurrentArchive);
 
   const busy = importStatus !== "idle" && importStatus !== "complete" && importStatus !== "error";
 
@@ -23,9 +22,7 @@ export function ImportButton() {
     const chosen = await pickFolder(prompt);
     if (!chosen) return null;
     try {
-      const info = await openArchive(chosen);
-      setCurrentArchive(info);
-      return info.root;
+      return (await switchArchive(chosen)).root;
     } catch (e) {
       setImportError(e instanceof Error ? e.message : String(e));
       return null;

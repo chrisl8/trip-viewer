@@ -1,4 +1,5 @@
 import clsx from "clsx";
+import { progressPercent } from "../utils/timelapseRun";
 import { useStore } from "../state/store";
 import { KIND_META, kindCounts } from "../utils/issueKinds";
 import type { MainView } from "../state/store";
@@ -84,7 +85,7 @@ export function MainNavTabs() {
       return `Scanning… ${scanProgress?.done ?? 0}/${scanProgress?.total ?? "?"}`;
     }
     if (view === "timelapse" && timelapseRunning) {
-      return `Encoding… ${timelapseProgress?.done ?? 0}/${timelapseProgress?.total ?? "?"}`;
+      return `Encoding… ${timelapseProgress?.done ?? 0}/${timelapseProgress?.total ?? "?"} (${progressPercent(timelapseProgress)}%)`;
     }
     return baseLabel;
   }

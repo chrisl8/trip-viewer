@@ -10,6 +10,11 @@ import { pruneOrphanTimelapseFiles } from "../../ipc/timelapse";
 import { formatBytes } from "../../utils/format";
 import { formatTripStart } from "../../utils/format";
 import { parseCurveJson } from "../../utils/speedCurve";
+import {
+  processedJobs,
+  progressPercent,
+  tripRunAction,
+} from "../../utils/timelapseRun";
 import { fallbackCurveForTier } from "../../utils/tripTime";
 import { TripActionsMenu } from "../trip/TripActionsMenu";
 import { FfmpegConfig } from "./FfmpegConfig";
@@ -195,21 +200,22 @@ export function TimelapseView() {
   const doneCount = progress?.done ?? 0;
   const failedCount = progress?.failed ?? 0;
   const total = progress?.total ?? 0;
-  const processedCount = doneCount + failedCount;
-  const donePct = total > 0 ? (doneCount / total) * 100 : 0;
+  const processed = progress ? processedJobs(progress) : 0;
+  const donePct = total > 0 ? ((processed - failedCount) / total) * 100 : 0;
   const failedPct = total > 0 ? (failedCount / total) * 100 : 0;
-  const pct = Math.round(donePct);
+  const pct = progressPercent(progress);
 
   const etaLabel = useMemo(() => {
     if (!running || !startMs || total === 0) return null;
-    if (processedCount < 2) return "calculating…";
     const elapsed = now - startMs;
+    // The first moments say little about the rest.
+    if (processed < 0.1 || elapsed < 10_000) return "calculating…";
     // Amortize over attempts: elapsed includes failure time, so dividing by successes alone inflates ETA.
-    const avgPer = elapsed / processedCount;
-    const remaining = total - processedCount;
+    const avgPer = elapsed / processed;
+    const remaining = total - processed;
     if (remaining <= 0) return null;
     return formatDurationShort(avgPer * remaining);
-  }, [running, startMs, total, processedCount, now]);
+  }, [running, startMs, total, processed, now]);
 
   const jobsByTrip = useMemo(() => {
     const m: Record<string, typeof jobs> = {};
@@ -320,19 +326,16 @@ export function TimelapseView() {
     }
   }
 
-  async function onRebuildTrip(tripId: string) {
+  async function onRunTrip(tripId: string, tripScope: TimelapseJobScope) {
     await startEncode({
       tripIds: [tripId],
       tiers: Array.from(tiers),
       channels: Array.from(channels),
-      // newOnly would no-op for an already-done trip, which is the
-      // opposite of what "Rebuild" means. Coerce to rebuildAll; pass
-      // failedOnly/rebuildAll through unchanged.
-      scope: scope === "newOnly" ? "rebuildAll" : scope,
+      scope: tripScope,
     });
   }
 
-  const rebuildDisabledReason = !configured
+  const runDisabledReason = !configured
     ? "Configure ffmpeg first"
     : running
       ? "Encoding in progress"
@@ -674,7 +677,7 @@ export function TimelapseView() {
                     <th className="px-3 py-2 text-left">Segments</th>
                     <th className="px-3 py-2 text-left">Status</th>
                     <th className="px-3 py-2 text-left">Play</th>
-                    <th className="px-3 py-2 text-left">Rebuild</th>
+                    <th className="px-3 py-2 text-left">This trip</th>
                     <th className="px-3 py-2 text-left"></th>
                   </tr>
                 </thead>
@@ -714,6 +717,15 @@ export function TimelapseView() {
                         .filter((j) => j.status === "done")
                         .map((j) => j.tier),
                     );
+                    const action = tripRunAction(
+                      t,
+                      tripJobs,
+                      tiers,
+                      channels,
+                      scope,
+                    );
+                    const canRun =
+                      runDisabledReason === null && action.scope !== null;
                     return (
                       <tr
                         key={t.id}
@@ -820,22 +832,19 @@ export function TimelapseView() {
                         </td>
                         <td className="px-3 py-2">
                           <button
-                            onClick={() => void onRebuildTrip(t.id)}
-                            disabled={rebuildDisabledReason !== null}
+                            onClick={() =>
+                              action.scope && void onRunTrip(t.id, action.scope)
+                            }
+                            disabled={!canRun}
                             className={clsx(
-                              "rounded px-2 py-1 text-xs font-medium transition-colors",
-                              rebuildDisabledReason === null
+                              "whitespace-nowrap rounded px-2 py-1 text-xs font-medium transition-colors",
+                              canRun
                                 ? "bg-neutral-700 text-neutral-100 hover:bg-neutral-600"
                                 : "cursor-not-allowed bg-neutral-800 text-neutral-600",
                             )}
-                            title={
-                              rebuildDisabledReason ??
-                              (scope === "newOnly"
-                                ? "Rebuild this trip with the selected tiers and channels (forces re-encode — scope is set to New & unfinished, which would otherwise skip done jobs)"
-                                : `Rebuild this trip with the selected tiers and channels (scope: ${scope === "failedOnly" ? "Retry failed" : "Rebuild all"})`)
-                            }
+                            title={runDisabledReason ?? action.hint}
                           >
-                            ↻
+                            {action.label}
                           </button>
                         </td>
                         <td className="px-3 py-2">
