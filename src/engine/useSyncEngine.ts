@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { positionOriginalMedia } from "./positionOriginalMedia";
 import { SyncEngine } from "./SyncEngine";
 import { useStore } from "../state/store";
@@ -28,6 +28,7 @@ export function useSyncEngine(
 ): SyncEngine | null {
   const [engine, setEngine] = useState<SyncEngine | null>(null);
   const engineRef = useRef<SyncEngine | null>(null);
+  const [, rerender] = useReducer((n: number) => n + 1, 0);
 
   // Stable string key that captures the identity of the current segment's
   // channel lineup. If either the segment id OR the set of channel labels
@@ -60,16 +61,24 @@ export function useSyncEngine(
         if (!positioned) return;
       }
       const master = getEl(masterLabel);
+      if (target !== null && master?.error) {
+        // Nothing can play without the master. End the seek anyway, so the
+        // caller re-renders and shows the cameras that did load.
+        originalSeek?.(activeSegmentId, true);
+        rerender();
+      }
       if (!master || master.readyState < 2) return;
 
       // Wait for every slave to be ready — if we init with a partial set,
       // the engineRef guard prevents re-initialization and the missing
       // slaves are permanently excluded from control (observable as those
-      // channels freezing after scrubbing).
+      // channels freezing after scrubbing). A channel that failed to load
+      // never gets ready, so leave it out and play the others.
       const slaves: HTMLVideoElement[] = [];
       const includedLabels: string[] = [];
       for (const label of slaveLabels) {
         const el = getEl(label);
+        if (el?.error) continue;
         if (!el || el.readyState < 2) return;
         slaves.push(el);
         includedLabels.push(label);
@@ -90,7 +99,7 @@ export function useSyncEngine(
     tryInit();
 
     // Metadata can arrive before the first frame; seek there first. Wait
-    // until the last channel has data and has finished seeking.
+    // until the last channel has data and has finished seeking, or failed.
     const allLabels = [masterLabel, ...slaveLabels];
     const listeners: Array<[HTMLVideoElement, () => void]> = [];
     for (const label of allLabels) {
@@ -100,6 +109,7 @@ export function useSyncEngine(
       el.addEventListener("loadedmetadata", h);
       el.addEventListener("seeked", h);
       el.addEventListener("loadeddata", h);
+      el.addEventListener("error", h);
       listeners.push([el, h]);
     }
 
@@ -108,6 +118,7 @@ export function useSyncEngine(
         el.removeEventListener("loadedmetadata", h);
         el.removeEventListener("seeked", h);
         el.removeEventListener("loadeddata", h);
+        el.removeEventListener("error", h);
       }
       engineRef.current?.pause();
       engineRef.current?.dispose();

@@ -9,6 +9,7 @@ function channel() {
     seeking: false,
     duration: 60,
     currentTime: 0,
+    error: null as MediaError | null,
   };
   return { media, video: media as unknown as HTMLVideoElement };
 }
@@ -40,4 +41,11 @@ test("replaces a pending seek and clamps short channels independently", () => {
   rear.media.currentTime = 12.001;
   expect(positionOriginalMedia(rear.video, 12, positions)).toBe(true);
   expect(rear.media.currentTime).toBe(12.001);
+});
+
+test("does not wait for a clip that failed to load", () => {
+  const rear = channel();
+  Object.assign(rear.media, { readyState: 0, error: { code: 4 } });
+  expect(positionOriginalMedia(rear.video, 42, new Map())).toBe(true);
+  expect(rear.media.currentTime).toBe(0);
 });
