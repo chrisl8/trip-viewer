@@ -35,6 +35,7 @@ const IS_MAC =
   navigator.userAgent.includes("Mac OS X");
 
 interface Props {
+  positioning?: boolean;
   /** Shared map of label → <video> element, populated by callback refs.
    *  Stable identity across renders so useSyncEngine doesn't re-run. */
   channelRefs: MutableRefObject<Map<string, HTMLVideoElement | null>>;
@@ -74,7 +75,7 @@ function gridStyle(
   return { gridColumn: 2, gridRow: secondaryIndex + 1 };
 }
 
-export function VideoGrid({ channelRefs, activeSegment, toggleAllFullscreenRef }: Props) {
+export function VideoGrid({ channelRefs, activeSegment, toggleAllFullscreenRef, positioning = false }: Props) {
   const primaryChannel = useStore((s) => s.primaryChannel);
   const setPrimaryChannel = useStore((s) => s.setPrimaryChannel);
   const videoPort = useStore((s) => s.videoPort);
@@ -188,6 +189,7 @@ export function VideoGrid({ channelRefs, activeSegment, toggleAllFullscreenRef }
               ref={setRef(channel.label)}
               label={channel.label}
               src={videoSrcFor(channel.filePath, videoPort)}
+              positioning={positioning}
               isMaster={isPrimary}
               fillWindow={isPrimary && windowFullscreen.active && !allCameras}
               onClick={isPrimary ? undefined : () => setPrimaryChannel(channel.label)}
