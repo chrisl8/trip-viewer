@@ -164,6 +164,8 @@ pub enum ScanErrorKind {
 pub struct ScanError {
     pub path: String,
     pub kind: ScanErrorKind,
+    /// The app can try to repair it. See `repair.rs`.
+    pub repairable: bool,
     /// Short, human-readable one-liner for the Reason column.
     pub message: String,
     /// Raw technical detail (original mp4-crate / IO error text) preserved

@@ -123,6 +123,8 @@ export type ScanErrorKind =
 export interface ScanError {
   path: string;
   kind: ScanErrorKind;
+  /** The app can try to repair it. */
+  repairable: boolean;
   /** Short, human-readable one-liner for the Reason column. */
   message: string;
   /** Raw technical detail, if any. Not displayed in v1; kept for a future

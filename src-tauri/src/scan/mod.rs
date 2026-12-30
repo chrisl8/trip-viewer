@@ -30,10 +30,17 @@ fn file_stats(path: &Path) -> (Option<u64>, Option<i64>) {
 
 fn make_scan_error(path: &Path, err: &AppError) -> ScanError {
     let (size_bytes, modified_ms) = file_stats(path);
-    let c = classify(err);
+    let mut c = classify(err);
+    // The parser's own error for these depends on the bytes it stumbles over.
+    let repairable = matches!(err, AppError::Parse(_)) && crate::repair::is_unfinished(path);
+    if repairable {
+        c.kind = crate::model::ScanErrorKind::Mp4MoovMissing;
+        c.message = "The camera was interrupted while writing this clip. A repair can probably recover it.".into();
+    }
     ScanError {
         path: path.to_string_lossy().into_owned(),
         kind: c.kind,
+        repairable,
         message: c.message,
         detail: c.detail,
         size_bytes,

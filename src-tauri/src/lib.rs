@@ -22,6 +22,7 @@ mod storage;
 mod tags;
 mod timelapse;
 mod trips;
+mod repair;
 mod speed_unit;
 mod video_display;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -320,6 +321,7 @@ pub fn run() {
             get_video_port,
             speed_unit::get_speed_unit,
             speed_unit::set_speed_unit,
+            repair::repair_clip,
             import::unfinished::get_trash_unfinished_clips,
             import::unfinished::set_trash_unfinished_clips,
             video_display::get_video_display,

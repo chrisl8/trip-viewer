@@ -262,8 +262,8 @@ function ImportSettings({
             Taking the card out of a Wolf Box while it records leaves a last
             clip that won&apos;t play. This moves it to the trash after an
             import, but only if every camera&apos;s file is unfinished and under
-            10 MB. Longer clips and event recordings are kept, because their
-            video may be recoverable.
+            10 MB. Longer clips and event recordings are kept, because you can
+            often repair them in the Issues tab.
           </span>
         </span>
       </label>
