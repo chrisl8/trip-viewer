@@ -118,6 +118,42 @@ fn strip_video_ext(filename: &str) -> Option<&str> {
     None
 }
 
+/// Check if a filename matches the WolfBox G930 format (CHx-YYYYMMDD-HHMMSS.MP4)
+pub fn is_g930(filename: &str) -> bool {
+    let stem = match strip_video_ext(filename) {
+        Some(s) => s,
+        None => return false,
+    };
+
+    // Split by dashes to get parts
+    let parts: Vec<&str> = stem.split('-').collect();
+
+    // For this format, we expect exactly 3 parts:
+    // CHx-YYYYMMDD-HHMMSS
+    if parts.len() != 3 {
+        return false;
+    }
+
+    let prefix = parts[0];
+
+    // Validate prefix: must be "CH" followed by a single digit (CH1, CH2 only)
+    if prefix.len() != 3 || !prefix.starts_with("CH") {
+        return false;
+    }
+
+    // Check that the digit after "CH" is exactly one digit
+    let digit_char = prefix.chars().nth(2);
+    if let Some(digit) = digit_char {
+        if !digit.is_ascii_digit() {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    true
+}
+
 // ── Wolf Box ────────────────────────────────────────────────────────────────
 //
 // Format: `YYYY_MM_DD_HHMMSS_EE_C.MP4`
