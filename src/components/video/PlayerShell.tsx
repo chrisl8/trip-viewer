@@ -53,6 +53,7 @@ export function PlayerShell() {
   const toggleAllFullscreenRef = useRef<(() => void) | null>(null);
   const shouldAutoPlay = useRef(false);
   const pendingSeekRef = useRef<number | null>(null);
+  const originalSeek = useRef<{ tripId: string; segmentId: string; time: number } | null>(null);
   // True when we entered the current tier mode automatically because
   // playback (or a seek, or a trip load) crossed into a tombstone span
   // in Original mode. The flip-back effect uses this to switch back
@@ -84,6 +85,14 @@ export function PlayerShell() {
   });
 
   const trip = useStore((s) => s.trips.find((t) => t.id === s.loadedTripId));
+  const activeSegmentId = useStore((s) => s.activeSegmentId);
+  useEffect(() => {
+    const target = originalSeek.current;
+    if (target && (target.tripId !== trip?.id || target.segmentId !== activeSegmentId)) {
+      originalSeek.current = null;
+      shouldAutoPlay.current = false;
+    }
+  }, [trip?.id, activeSegmentId]);
 
   // In tiered mode we feed VideoGrid (and useSyncEngine) a synthetic
   // Segment whose id is stable across virtual-segment boundaries.
@@ -180,11 +189,22 @@ export function PlayerShell() {
     return m;
   }, [sourceMode, trip, timelapseJobs]);
 
+  const takeOriginalSeek = useCallback((segmentId: string, consume = false) => {
+    const target = originalSeek.current;
+    const state = useStore.getState();
+    if (!target || target.tripId !== state.loadedTripId ||
+        target.segmentId !== segmentId || state.activeSegmentId !== segmentId ||
+        state.sourceMode !== "original") return null;
+    if (consume) originalSeek.current = null;
+    return target.time;
+  }, []);
+
   const engine = useSyncEngine(
     channelRefs,
     channelLabels,
     activeSegmentForVideo?.id ?? null,
     channelCurves,
+    takeOriginalSeek,
   );
 
   /**
@@ -258,6 +278,8 @@ export function PlayerShell() {
           return;
         }
       }
+
+      originalSeek.current = null;
 
       // 3. Compute the target in the new mode.
       if (newMode === "original") {
@@ -522,14 +544,23 @@ export function PlayerShell() {
           // surface an error on the empty-channels segment.
         }
         const currentSegId = activeSegmentId ?? trip.segments[0]?.id;
-        if (target.activeSegmentId === currentSegId) {
+        const inFlight = currentSegId != null && takeOriginalSeek(currentSegId) !== null;
+        if (target.activeSegmentId === currentSegId && !inFlight) {
           engine?.seek(target.segmentLocalTime);
-        } else {
-          pendingSeekRef.current = target.segmentLocalTime;
-          if (isPlaying) shouldAutoPlay.current = true;
+        } else if (target.activeSegmentId !== null) {
+          // Publish the segment and its requested local time together so
+          // the timeline and GPS never see the start of the destination clip.
+          originalSeek.current = {
+            tripId: trip.id,
+            segmentId: target.activeSegmentId,
+            time: target.segmentLocalTime,
+          };
+          shouldAutoPlay.current =
+            isPlaying || ((inFlight || pendingSeekRef.current !== null) && shouldAutoPlay.current);
+          pendingSeekRef.current = null;
           useStore.setState({
             activeSegmentId: target.activeSegmentId,
-            currentTime: 0,
+            currentTime: target.segmentLocalTime,
           });
         }
       } else {
@@ -543,7 +574,7 @@ export function PlayerShell() {
         }
       }
     },
-    [engine, onSourceChange],
+    [engine, onSourceChange, takeOriginalSeek],
   );
 
   // Auto-fallback to a tier when Original mode is unplayable for the
@@ -560,7 +591,6 @@ export function PlayerShell() {
   //
   // Picks the lowest available tier (8x → 16x → 60x) — that's what the
   // user is most likely to have encoded if only partial coverage exists.
-  const activeSegmentId = useStore((s) => s.activeSegmentId);
   useEffect(() => {
     if (!trip || sourceMode !== "original") return;
     const archiveOnly = trip.archiveOnly === true;
@@ -626,6 +656,8 @@ export function PlayerShell() {
         <VideoGrid
           channelRefs={channelRefs}
           activeSegment={activeSegmentForVideo}
+          positioning={sourceMode === "original" && activeSegmentForVideo !== null &&
+            takeOriginalSeek(activeSegmentForVideo.id) !== null}
           toggleAllFullscreenRef={toggleAllFullscreenRef}
         />
         {showMap && <MapPanel activeSegment={activeSegmentForUi} onSeekTripTime={seekToTripTime} />}

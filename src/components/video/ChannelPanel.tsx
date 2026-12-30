@@ -49,6 +49,7 @@ interface Props {
   label: string;
   src: string;
   isMaster: boolean;
+  positioning?: boolean;
   /** Cover the whole app window (Linux fullscreen, see useWindowFullscreen). */
   fillWindow?: boolean;
   onClick?: () => void;
@@ -56,7 +57,7 @@ interface Props {
 }
 
 export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
-  function ChannelPanel({ label, src, isMaster, fillWindow = false, onClick, onDoubleClick }, ref) {
+  function ChannelPanel({ label, src, isMaster, positioning = false, fillWindow = false, onClick, onDoubleClick }, ref) {
     const [error, setError] = useState<string | null>(null);
     const [ready, setReady] = useState(false);
     // True while this channel is in a coverage gap (camera was off for
@@ -268,7 +269,7 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
             touchAction: canZoom && zoom.view.scale > 1 ? "none" : "auto",
             cursor: canZoom && zoom.view.scale > 1 ? "grab" : undefined,
           }}
-          className="h-full w-full object-contain"
+          className={clsx("h-full w-full object-contain", positioning && "invisible")}
           muted={!isMaster}
           preload="auto"
           playsInline

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { positionOriginalMedia } from "./positionOriginalMedia";
 import { SyncEngine } from "./SyncEngine";
+import { useStore } from "../state/store";
 import type { CurveSegment } from "../utils/speedCurve";
 
 /**
@@ -15,12 +17,14 @@ import type { CurveSegment } from "../utils/speedCurve";
  *                     a slave's curve drives its coverage-gap hold/overlay.
  *                     Empty map in Original mode. Captured at engine
  *                     construction (stable per tier, so not a dep).
+ * @param originalSeek Reads or consumes the queued seek for a new original segment.
  */
 export function useSyncEngine(
   channelRefs: React.MutableRefObject<Map<string, HTMLVideoElement | null>>,
   channelLabels: string[],
   activeSegmentId: string | null,
   channelCurves: Map<string, CurveSegment[]> = new Map(),
+  originalSeek?: (segmentId: string, consume?: boolean) => number | null,
 ): SyncEngine | null {
   const [engine, setEngine] = useState<SyncEngine | null>(null);
   const engineRef = useRef<SyncEngine | null>(null);
@@ -43,10 +47,20 @@ export function useSyncEngine(
 
     const getEl = (label: string) => channelRefs.current.get(label) ?? null;
 
+    const positions = new Map<HTMLVideoElement, number>();
     const tryInit = () => {
+      if (engineRef.current) return;
+      const target = originalSeek?.(activeSegmentId) ?? null;
+      if (target !== null) {
+        let positioned = true;
+        for (const label of channelLabels) {
+          const video = getEl(label);
+          if (!video || !positionOriginalMedia(video, target, positions)) positioned = false;
+        }
+        if (!positioned) return;
+      }
       const master = getEl(masterLabel);
       if (!master || master.readyState < 2) return;
-      if (engineRef.current) return;
 
       // Wait for every slave to be ready — if we init with a partial set,
       // the engineRef guard prevents re-initialization and the missing
@@ -64,6 +78,10 @@ export function useSyncEngine(
       const masterCurve = channelCurves.get(masterLabel) ?? null;
       const slaveCurves = includedLabels.map((l) => channelCurves.get(l) ?? null);
       const e = new SyncEngine(master, slaves, includedLabels, masterCurve, slaveCurves);
+      if (target !== null) {
+        originalSeek?.(activeSegmentId, true);
+        useStore.getState().setCurrentTime(master.currentTime);
+      }
       e.start();
       engineRef.current = e;
       setEngine(e);
@@ -71,28 +89,33 @@ export function useSyncEngine(
 
     tryInit();
 
-    // Re-try every time any channel fires `loadeddata`. We listen on all
-    // channels because the engine won't init until the last slow channel
-    // is ready.
+    // Metadata can arrive before the first frame; seek there first. Wait
+    // until the last channel has data and has finished seeking.
     const allLabels = [masterLabel, ...slaveLabels];
     const listeners: Array<[HTMLVideoElement, () => void]> = [];
     for (const label of allLabels) {
       const el = getEl(label);
       if (!el) continue;
       const h = () => tryInit();
+      el.addEventListener("loadedmetadata", h);
+      el.addEventListener("seeked", h);
       el.addEventListener("loadeddata", h);
       listeners.push([el, h]);
     }
 
     return () => {
-      for (const [el, h] of listeners) el.removeEventListener("loadeddata", h);
+      for (const [el, h] of listeners) {
+        el.removeEventListener("loadedmetadata", h);
+        el.removeEventListener("seeked", h);
+        el.removeEventListener("loadeddata", h);
+      }
       engineRef.current?.pause();
       engineRef.current?.dispose();
       engineRef.current = null;
       setEngine(null);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSegmentId, labelsKey, channelRefs]);
+  }, [activeSegmentId, labelsKey, channelRefs, originalSeek]);
 
   return engine;
 }
