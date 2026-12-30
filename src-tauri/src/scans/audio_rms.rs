@@ -114,6 +114,15 @@ fn make_tag(
 /// decoding yielded samples, or `Err` when the probe itself failed.
 fn measure_rms_db(path: &Path, cancel: &crate::scans::CancelFlag) -> Result<Option<f32>, AppError> {
     let file = File::open(path)?;
+    // GM Surround Vision records no audio.
+    if crate::metadata::avi::is_avi(path)
+        && path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(crate::scan::naming::is_gm_filename)
+    {
+        return Ok(None);
+    }
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|s| s.to_str()) {

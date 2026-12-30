@@ -5,6 +5,9 @@ use std::fs::File;
 use std::path::Path;
 
 pub fn probe(path: &Path) -> Result<ChannelMeta, AppError> {
+    if super::avi::is_avi(path) {
+        return super::avi::probe(path);
+    }
     let file = File::open(path)?;
     // Intentionally *not* prefixing with the path — callers carry the
     // path separately (see `ScanError.path`), and the scan classifier

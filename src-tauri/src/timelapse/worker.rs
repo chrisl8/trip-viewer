@@ -891,6 +891,7 @@ fn camera_kind_from_str(s: &str) -> CameraKind {
         "miltona" => CameraKind::Miltona,
         "mai70" => CameraKind::Mai70,
         "viofo" => CameraKind::Viofo,
+        "gm" => CameraKind::Gm,
         _ => CameraKind::Generic,
     }
 }

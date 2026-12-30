@@ -13,6 +13,7 @@ export type CameraKind =
   | "miltona"
   | "mai70"
   | "viofo"
+  | "gm"
   | "generic";
 
 export interface Channel {

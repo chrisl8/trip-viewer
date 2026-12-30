@@ -1,6 +1,6 @@
 //! Filename parsing with auto-detection across multiple dashcam formats.
 //!
-//! We try each parser in order (Wolf Box → Thinkware → Miltona → 70mai → VIOFO → Wolfcam → Generic4Channel)
+//! We try each parser in order (Wolf Box → Thinkware → Miltona → 70mai → VIOFO → Wolfcam → GM → Generic4Channel)
 //! and use the first one that recognizes the filename. This lets the app
 //! accept footage from any supported dashcam without the user having to
 //! configure anything or rename files.
@@ -34,6 +34,8 @@ pub enum CameraKind {
     Mai70,
     /// VIOFO / Novatek files, serialized as `"viofo"`.
     Viofo,
+    /// GM Surround Vision Recorder AVI files.
+    Gm,
     Generic,
 }
 
@@ -52,6 +54,7 @@ impl CameraKind {
             // (see `gps/mai70.rs`).
             CameraKind::Mai70 => true,
             CameraKind::Viofo => true,
+            CameraKind::Gm => false,
             // Unknown cameras: optimistically try — we'll get empty points
             // if there's nothing to extract and the UI will show "No GPS data"
             // (which correctly reflects our uncertainty).
@@ -135,8 +138,69 @@ fn parsers() -> Vec<Box<dyn FilenameParser>> {
         Box::new(Mai70Parser),
         Box::new(ViofoParser),
         Box::new(WolfcamParser),
+        Box::new(GmParser),
         Box::new(Generic4ChannelParser),
     ]
+}
+
+// ── GM Surround Vision Recorder ─────────────────────────────────────────────
+//
+// Format: NNNNN_YYYYMMDDTHHMMSS_CC_NRML_XX.avi
+// Example: 09792_20260522T101727_FR_NRML_NP.avi
+// CC = FR (front), ML (left mirror), MR (right mirror), RR (rear).
+// XX = NP or PR. Security recordings (SEC) are not included.
+
+pub const LABEL_MIRROR_LEFT: &str = "Mirror Left";
+pub const LABEL_MIRROR_RIGHT: &str = "Mirror Right";
+
+pub(crate) fn is_gm_filename(filename: &str) -> bool {
+    GmParser.parse(filename).is_some()
+        || split_copy_number(filename).is_some_and(|(original, _)| {
+            GmParser.parse(&original).is_some()
+        })
+}
+
+struct GmParser;
+
+impl FilenameParser for GmParser {
+    fn parse(&self, filename: &str) -> Option<ParsedName> {
+        let (stem, ext) = filename.rsplit_once('.')?;
+        if !ext.eq_ignore_ascii_case("avi") || !stem.is_ascii() {
+            return None;
+        }
+        let upper = stem.to_ascii_uppercase();
+        let parts: Vec<&str> = upper.split('_').collect();
+        let [serial, timestamp, camera, mode, suffix] = parts.as_slice() else {
+            return None;
+        };
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        if !digits(serial) || *mode != "NRML" || !matches!(*suffix, "NP" | "PR") {
+            return None;
+        }
+        let (date, time) = timestamp.split_once('T')?;
+        if date.len() != 8 || time.len() != 6 || !digits(date) || !digits(time) {
+            return None;
+        }
+        let start_time = NaiveDateTime::parse_from_str(
+            &format!("{date}{time}"),
+            "%Y%m%d%H%M%S",
+        ).ok()?;
+        let channel_label = match *camera {
+            "FR" => LABEL_FRONT,
+            "ML" => LABEL_MIRROR_LEFT,
+            "MR" => LABEL_MIRROR_RIGHT,
+            "RR" => LABEL_REAR,
+            _ => return None,
+        }.to_string();
+
+        Some(ParsedName {
+            start_time,
+            event_mode: EventMode::Normal,
+            channel_label,
+            group_key: format!("gm:{serial}:{timestamp}:{suffix}"),
+            camera_kind: CameraKind::Gm,
+        })
+    }
 }
 
 /// Strip a recognized video extension (`.mp4` / `.MP4` / `.mov` / `.MOV`)

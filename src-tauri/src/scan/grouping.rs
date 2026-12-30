@@ -149,7 +149,10 @@ fn merge_fuzzy_neighbors(segments: Vec<(Segment, EventMode)>) -> Vec<Segment> {
             let same_event_mode = last.is_event == seg.is_event;
             let same_recording_mode =
                 seg.camera_kind != naming::CameraKind::Viofo || *last_mode == mode;
-            let same_camera = last.camera_kind == seg.camera_kind;
+            // GM filenames identify each recording exactly; don't mix
+            // different recordings or import copies by timestamp alone.
+            let same_camera = last.camera_kind == seg.camera_kind
+                && seg.camera_kind != naming::CameraKind::Gm;
             let last_labels: HashSet<&str> =
                 last.channels.iter().map(|c| c.label.as_str()).collect();
             let disjoint = seg

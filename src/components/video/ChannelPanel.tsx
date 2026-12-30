@@ -10,6 +10,7 @@ import clsx from "clsx";
 import { usePausedZoom } from "./usePausedZoom";
 import { useStore } from "../../state/store";
 import { releaseVideo, restoreVideo } from "../../utils/videoLifecycle";
+import { prepareAviPlayback, videoSrcFor } from "../../utils/videoSrc";
 
 // Diagnostic toggles. Both default off so production builds stay silent.
 //
@@ -48,6 +49,10 @@ const MEDIA_EVENTS = [
 interface Props {
   label: string;
   src: string;
+  aviPath?: string;
+  videoPort?: number | null;
+  /** Clockwise rotation in degrees for GM mirror cameras. */
+  rotation?: -90 | 0 | 90;
   isMaster: boolean;
   positioning?: boolean;
   /** Cover the whole app window (Linux fullscreen, see useWindowFullscreen). */
@@ -57,7 +62,7 @@ interface Props {
 }
 
 export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
-  function ChannelPanel({ label, src, isMaster, positioning = false, fillWindow = false, onClick, onDoubleClick }, ref) {
+  function ChannelPanel({ label, src: originalSrc, aviPath, videoPort = null, rotation = 0, isMaster, positioning = false, fillWindow = false, onClick, onDoubleClick }, ref) {
     const [error, setError] = useState<string | null>(null);
     const [ready, setReady] = useState(false);
     // True while this channel is in a coverage gap (camera was off for
@@ -72,6 +77,55 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
     // without a flash of "Loading…". Genuinely slow loads still show it.
     const [showLoading, setShowLoading] = useState(false);
     const localRef = useRef<HTMLVideoElement | null>(null);
+    const [avi, setAvi] = useState<{
+      source: string;
+      path?: string;
+      error?: string;
+    } | null>(null);
+    const [panel, setPanel] = useState<HTMLDivElement | null>(null);
+    const [panelSize, setPanelSize] = useState({ width: 0, height: 0 });
+
+    useEffect(() => {
+      let cancelled = false;
+      if (aviPath) {
+        prepareAviPlayback(aviPath)
+          .then((path) => {
+            if (!cancelled) setAvi({ source: aviPath, path });
+          })
+          .catch((e: unknown) => {
+            if (!cancelled) setAvi({ source: aviPath, error: String(e) });
+          });
+      }
+      return () => {
+        cancelled = true;
+      };
+    }, [aviPath]);
+
+    const readyAvi = aviPath && avi?.source === aviPath ? avi : null;
+    const src = aviPath
+      ? readyAvi?.path ? videoSrcFor(readyAvi.path, videoPort) : ""
+      : originalSrc;
+    const aviError = readyAvi?.error ?? null;
+
+    useEffect(() => {
+      if (!rotation || !panel) return;
+      const update = () => {
+        const width = panel.clientWidth;
+        const height = panel.clientHeight;
+        setPanelSize((prev) =>
+          prev.width === width && prev.height === height ? prev : { width, height },
+        );
+      };
+      update();
+      const observer = new ResizeObserver(update);
+      observer.observe(panel);
+      return () => observer.disconnect();
+    }, [panel, rotation]);
+
+    useLayoutEffect(() => {
+      // Removing src doesn't stop the previous AVI while the next one loads.
+      if (aviPath && !src && localRef.current) releaseVideo(localRef.current);
+    }, [aviPath, src]);
 
     // Merge the forwarded ref with our local ref so we can attach debug
     // listeners without disturbing whatever the parent is doing with the ref.
@@ -92,13 +146,14 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
     useLayoutEffect(() => {
       const video = localRef.current;
       if (!video) return;
-      restoreVideo(video, srcRef.current);
+      if (srcRef.current) restoreVideo(video, srcRef.current);
       return () => releaseVideo(video);
     }, []);
 
     const isPlaying = useStore((s) => s.isPlaying);
     const canZoom = !isPlaying && ready && !error && !gapped;
-    const zoom = usePausedZoom(localRef, canZoom, src);
+    const zoom = usePausedZoom(localRef, canZoom, src, rotation !== 0);
+    const displayError = aviError ?? error;
 
     useEffect(() => {
       setError(null);
@@ -242,6 +297,7 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
 
     return (
       <div
+        ref={setPanel}
         onPointerDownCapture={zoom.onPointerDownCapture}
         onClickCapture={zoom.onClickCapture}
         onClick={onClick}
@@ -256,14 +312,26 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
       >
         <video
           ref={setRefs}
-          src={src}
+          src={aviPath ? src || undefined : src}
           onPointerDown={zoom.onPointerDown}
           onPointerMove={zoom.onPointerMove}
           onPointerUp={zoom.onPointerUp}
           onPointerCancel={zoom.onPointerCancel}
           onLostPointerCapture={zoom.onLostPointerCapture}
           style={{
-            transform: zoom.view.scale > 1
+            ...(rotation
+              ? {
+                  position: "absolute" as const,
+                  left: "50%",
+                  top: "50%",
+                  width: panelSize.height,
+                  height: panelSize.width,
+                  maxWidth: "none",
+                }
+              : {}),
+            transform: rotation
+              ? "translate(-50%, -50%) translate(" + zoom.view.x + "px, " + zoom.view.y + "px) scale(" + zoom.view.scale + ") rotate(" + rotation + "deg)"
+              : zoom.view.scale > 1
               ? `translate(${zoom.view.x}px, ${zoom.view.y}px) scale(${zoom.view.scale})`
               : undefined,
             touchAction: canZoom && zoom.view.scale > 1 ? "none" : "auto",
@@ -373,18 +441,18 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
           )}
         </div>
 
-        {showLoading && !error && (
+        {(showLoading || (aviPath && !src)) && !displayError && (
           <div className="absolute inset-0 flex items-center justify-center bg-black text-xs text-neutral-500">
             Loading…
           </div>
         )}
 
-        {error && (
+        {displayError && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-red-950/80 p-4 text-center">
             <div className="text-xs font-semibold uppercase tracking-wide text-red-300">
               {label}
             </div>
-            <div className="text-xs text-red-200">{error}</div>
+            <div className="text-xs text-red-200">{displayError}</div>
           </div>
         )}
       </div>

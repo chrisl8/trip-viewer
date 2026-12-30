@@ -3,7 +3,8 @@ use walkdir::{DirEntry, WalkDir};
 
 /// Accepted video container extensions. `.mp4` covers Wolf Box and Thinkware;
 /// `.mov` covers Miltona (QuickTime container, still readable by the `mp4`
-/// crate since QuickTime is ISO-BMFF's ancestor).
+/// crate since QuickTime is ISO-BMFF's ancestor). GM .avi files are also
+/// accepted when their filenames match that camera's naming.
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov"];
 
 /// Decide whether to descend into a directory during the scan walk.
@@ -38,6 +39,13 @@ pub fn find_video_files(root: &Path) -> Vec<PathBuf> {
         .filter(|entry| entry.file_type().is_file())
         .filter_map(|entry| {
             let path = entry.into_path();
+            let gm = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(super::naming::is_gm_filename);
+            if gm {
+                return Some(path);
+            }
             match path.extension().and_then(|e| e.to_str()) {
                 Some(ext)
                     if VIDEO_EXTENSIONS

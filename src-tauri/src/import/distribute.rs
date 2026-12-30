@@ -109,6 +109,7 @@ pub(crate) fn distribute_files(
         let video_dir = video_destination(&videos_dir, Path::new(&entry.rel_path));
         let dest_dir = match ext.as_str() {
             ".mp4" => Some(video_dir.as_path()),
+            ".avi" if crate::scan::naming::is_gm_filename(&filename) => Some(video_dir.as_path()),
             ".jpg" | ".jpeg" | ".png" => Some(photos_dir.as_path()),
             _ => None,
         };
@@ -118,7 +119,7 @@ pub(crate) fn distribute_files(
             let moved = move_to_destination(entry, dest_dir, app, logger, &mut result.warnings)?;
             if let Some(dest) = moved {
                 match ext.as_str() {
-                    ".mp4" => {
+                    ".mp4" | ".avi" => {
                         result.videos_moved += 1;
                         result.placed_videos.push((entry.rel_path.clone(), dest));
                         // Track date range from Wolf Box filename: YYYY_MM_DD_HHMMSS_EE_C.MP4
@@ -327,6 +328,11 @@ pub(crate) fn apply_unknown_decisions(
 /// Extract a date string from a Wolf Box filename like `2026_04_08_163201_00_F.MP4`.
 /// Returns `"2026-04-08"` format for easy sorting and display.
 fn extract_date_from_filename(filename: &str) -> Option<String> {
+    if crate::scan::naming::is_gm_filename(filename) {
+        return crate::scan::naming::parse(filename)
+            .ok()
+            .map(|p| p.start_time.format("%Y-%m-%d").to_string());
+    }
     let stem = Path::new(filename).file_stem()?.to_string_lossy();
     let parts: Vec<&str> = stem.split('_').collect();
     if parts.len() < 3 {

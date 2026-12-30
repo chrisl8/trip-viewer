@@ -13,6 +13,7 @@ export function usePausedZoom(
   videoRef: MutableRefObject<HTMLVideoElement | null>,
   enabled: boolean,
   source: string,
+  rotated = false,
 ) {
   const [view, setView] = useState<ZoomView>(NORMAL_VIEW);
   const drag = useRef<{
@@ -28,10 +29,10 @@ export function usePausedZoom(
     return {
       width: box?.width ?? 0,
       height: box?.height ?? 0,
-      mediaWidth: video?.videoWidth ?? 0,
-      mediaHeight: video?.videoHeight ?? 0,
+      mediaWidth: (rotated ? video?.videoHeight : video?.videoWidth) ?? 0,
+      mediaHeight: (rotated ? video?.videoWidth : video?.videoHeight) ?? 0,
     };
-  }, [videoRef]);
+  }, [videoRef, rotated]);
 
   const changeZoom = useCallback(
     (factor: number, anchor = { x: 0, y: 0 }) => {

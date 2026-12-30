@@ -220,7 +220,18 @@ pub fn detect_dashcam_kind(path: &Path) -> Option<CameraKind> {
         return Some(CameraKind::Thinkware);
     }
 
-    is_mai70_card(path).then_some(CameraKind::Mai70)
+    if is_mai70_card(path) {
+        return Some(CameraKind::Mai70);
+    }
+    // GM stores all four cameras directly in the SD card's root.
+    let gm = !path.join(".tripviewer").exists()
+        && fs::read_dir(path).into_iter().flatten().flatten().any(|e| {
+            e.file_type().is_ok_and(|t| t.is_file())
+                && e.file_name()
+                    .to_str()
+                    .is_some_and(naming::is_gm_filename)
+        });
+    gm.then_some(CameraKind::Gm)
 }
 
 /// Does this hold `<mode>/<camera>/<70mai clip>`? The names are common words,
@@ -283,7 +294,8 @@ pub(crate) fn is_footage(filename: &str) -> bool {
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase());
     !is_placeholder(filename)
-        && matches!(ext.as_deref(), Some("mp4" | "jpg" | "jpeg" | "png"))
+        && (matches!(ext.as_deref(), Some("mp4" | "jpg" | "jpeg" | "png"))
+            || naming::is_gm_filename(filename))
 }
 
 /// Count the recordings and photos an SD import would copy.

@@ -272,6 +272,7 @@ pub fn run() {
             archive::forget_archive,
             scan::scan_folder,
             metadata::probe_file,
+            metadata::avi::prepare_avi_playback,
             gps::extract_gps,
             gps::progressive::read_trip_gps,
             gps::load_trip_gps,

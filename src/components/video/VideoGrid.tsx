@@ -1,9 +1,9 @@
-import { CSSProperties, MutableRefObject, useEffect, useRef, useState } from "react";
+import { CSSProperties, MutableRefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import type { Segment } from "../../types/model";
 import { ChannelPanel } from "./ChannelPanel";
 import { useStore } from "../../state/store";
-import { videoSrcFor } from "../../utils/videoSrc";
+import { isAviPath, videoSrcFor } from "../../utils/videoSrc";
 import { useWindowFullscreen } from "./useWindowFullscreen";
 
 // Both Linux and macOS need the tiny loopback HTTP server
@@ -75,6 +75,22 @@ function gridStyle(
   return { gridColumn: 2, gridRow: secondaryIndex + 1 };
 }
 
+/** GM Surround Vision: mirrors on the sides, front above rear. */
+function surroundStyle(label: string, index: number): CSSProperties {
+  switch (label) {
+    case "Mirror Left":
+      return { gridColumn: 1, gridRow: "1 / 3" };
+    case "Front":
+      return { gridColumn: 2, gridRow: 1 };
+    case "Rear":
+      return { gridColumn: 2, gridRow: 2 };
+    case "Mirror Right":
+      return { gridColumn: 3, gridRow: "1 / 3" };
+    default:
+      return { gridColumn: 2, gridRow: (index % 2) + 1 };
+  }
+}
+
 export function VideoGrid({ channelRefs, activeSegment, toggleAllFullscreenRef, positioning = false }: Props) {
   const primaryChannel = useStore((s) => s.primaryChannel);
   const setPrimaryChannel = useStore((s) => s.setPrimaryChannel);
@@ -93,7 +109,27 @@ export function VideoGrid({ channelRefs, activeSegment, toggleAllFullscreenRef, 
   const [allCameras, setAllCameras] = useState(false);
   const gridRef = useRef<HTMLDivElement | null>(null);
 
-  function toggleFullscreen(all: boolean) {
+  const surround = activeSegment?.cameraKind === "gm";
+  const gridVisible = !!activeSegment && !((IS_LINUX || IS_MAC) && !videoPort);
+  const [surroundSize, setSurroundSize] = useState({ width: 0, height: 0 });
+
+  useLayoutEffect(() => {
+    const grid = gridRef.current;
+    if (!surround || !gridVisible || !grid) return;
+    const update = () => {
+      const width = grid.clientWidth;
+      const height = grid.clientHeight;
+      setSurroundSize((prev) =>
+        prev.width === width && prev.height === height ? prev : { width, height },
+      );
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(grid);
+    return () => observer.disconnect();
+  }, [surround, gridVisible]);
+
+  function toggleFullscreen(all: boolean, fullscreenLabel?: string) {
     if (!effectivePrimary) return; // nothing to show
     if (IS_LINUX) {
       setAllCameras(all);
@@ -106,7 +142,7 @@ export function VideoGrid({ channelRefs, activeSegment, toggleAllFullscreenRef, 
     }
     // Fullscreen the panel, not the <video>, so the zoom controls stay
     // available.
-    const panel = channelRefs.current.get(effectivePrimary ?? "")?.parentElement;
+    const panel = channelRefs.current.get(fullscreenLabel ?? effectivePrimary ?? "")?.parentElement;
     void (all ? gridRef.current : panel)?.requestFullscreen();
   }
 
@@ -165,6 +201,29 @@ export function VideoGrid({ channelRefs, activeSegment, toggleAllFullscreenRef, 
   const rowCount = Math.max(secondaries.length, 2);
   const gridTemplateRows = `repeat(${rowCount}, minmax(0, 1fr))`;
 
+  // Each half of the center is 16:9; each rotated mirror is 9:16.
+  const surroundHeight = Math.min(
+    surroundSize.height,
+    surroundSize.width / (9 / 16 + 8 / 9 + 9 / 16),
+  );
+  const surroundGrid: CSSProperties | null = surround
+    ? {
+        gridTemplateColumns: surroundHeight > 0
+          ? [surroundHeight * 9 / 16, surroundHeight * 8 / 9, surroundHeight * 9 / 16]
+              .map((n) => String(n) + "px").join(" ")
+          : "9fr 16fr 9fr",
+        gridTemplateRows: surroundHeight > 0
+          ? "repeat(2, " + (surroundHeight / 2) + "px)"
+          : "repeat(2, minmax(0, 1fr))",
+        justifyContent: "center",
+        alignContent: "center",
+        gap: 0,
+        backgroundColor: "#000",
+        minHeight: 0,
+        overflow: "hidden",
+      }
+    : null;
+
   return (
     <div
       ref={gridRef}
@@ -172,7 +231,7 @@ export function VideoGrid({ channelRefs, activeSegment, toggleAllFullscreenRef, 
         "col-span-2 grid grid-cols-[2fr_1fr] gap-2",
         windowFullscreen.active && allCameras && "fixed inset-0 z-[1100] bg-black",
       )}
-      style={{ gridTemplateRows }}
+      style={surroundGrid ?? { gridTemplateRows }}
     >
       {channels.map((channel) => {
         const isPrimary = channel.label === effectivePrimary;
@@ -183,17 +242,31 @@ export function VideoGrid({ channelRefs, activeSegment, toggleAllFullscreenRef, 
         return (
           <div
             key={channel.label}
-            style={gridStyle(isPrimary, idx, secondaries.length, rowCount)}
+            style={surround
+              ? surroundStyle(channel.label, secondaries.indexOf(channel) + 1)
+              : gridStyle(isPrimary, idx, secondaries.length, rowCount)}
           >
             <ChannelPanel
               ref={setRef(channel.label)}
               label={channel.label}
               src={videoSrcFor(channel.filePath, videoPort)}
+              aviPath={isAviPath(channel.filePath) ? channel.filePath : undefined}
+              videoPort={videoPort}
+              rotation={surround
+                ? channel.label === "Mirror Left" ? -90
+                  : channel.label === "Mirror Right" ? 90
+                  : 0
+                : 0}
               positioning={positioning}
               isMaster={isPrimary}
               fillWindow={isPrimary && windowFullscreen.active && !allCameras}
-              onClick={isPrimary ? undefined : () => setPrimaryChannel(channel.label)}
-              onDoubleClick={isPrimary ? () => toggleFullscreen(false) : undefined}
+              onClick={isPrimary || surround ? undefined : () => setPrimaryChannel(channel.label)}
+              onDoubleClick={surround
+                ? () => {
+                    setPrimaryChannel(channel.label);
+                    toggleFullscreen(false, channel.label);
+                  }
+                : isPrimary ? () => toggleFullscreen(false) : undefined}
             />
           </div>
         );

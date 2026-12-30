@@ -78,6 +78,7 @@ fn decode_complete(request: &GpsRequest) -> Result<Decoded, AppError> {
                 CameraKind::WolfBox => Decoded::Other(shenshu::extract_complete(path)?),
                 CameraKind::Mai70 => Decoded::Other(mai70::extract_complete(path)?),
                 CameraKind::Thinkware => Decoded::Other(thinkware::extract_complete(path)?),
+                CameraKind::Gm => Decoded::Other(Vec::new()),
                 CameraKind::Miltona | CameraKind::Generic => {
                     Decoded::Other(extract_tolerant(path, kind)?)
                 }
@@ -198,6 +199,7 @@ fn extract_tolerant(path: &Path, kind: CameraKind) -> Result<Vec<GpsPoint>, AppE
         CameraKind::Thinkware => thinkware::extract(path),
         CameraKind::Mai70 => mai70::extract(path),
         CameraKind::Viofo => viofo::extract_video(path),
+        CameraKind::Gm => Ok(Vec::new()),
         // Generic fallback: try Wolf Box's decoder as a best-guess since
         // the ShenShu meta-track layout is the only one we know, but log
         // that we're guessing. Often this will just return an empty vec.
