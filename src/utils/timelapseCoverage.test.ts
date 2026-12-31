@@ -47,11 +47,11 @@ describe("describeMissing", () => {
       tripId: "t",
       expected: 6,
       missing: [],
-      unsupported: ["Left mirror"],
+      unsupported: ["Channel A"],
     };
     expect(isComplete(coverage)).toBe(false);
     expect(describeMissing(coverage)).toEqual([
-      "Left mirror camera: Trip Viewer can't make timelapses of it",
+      "Channel A camera: Trip Viewer can't make timelapses of it",
     ]);
   });
 

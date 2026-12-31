@@ -15,6 +15,11 @@ import {
   progressPercent,
   tripRunAction,
 } from "../../utils/timelapseRun";
+import {
+  channelLabel,
+  channelsFor,
+  TIMELAPSE_CHANNELS,
+} from "../../utils/timelapseChannels";
 import { fallbackCurveForTier } from "../../utils/tripTime";
 import { TripActionsMenu } from "../trip/TripActionsMenu";
 import { FfmpegConfig } from "./FfmpegConfig";
@@ -68,15 +73,6 @@ const TIER_OPTIONS: {
     label: "60x — year in review",
     hint: "Base 60x, drops to 8x during the same GPS-detected events. Cinematic pacing for month- and year-scale browsing.",
   },
-];
-
-const CHANNEL_OPTIONS: {
-  value: TimelapseChannel;
-  label: string;
-}[] = [
-  { value: "F", label: "Front" },
-  { value: "I", label: "Interior" },
-  { value: "R", label: "Rear" },
 ];
 
 const SCOPE_OPTIONS: {
@@ -153,7 +149,7 @@ export function TimelapseView() {
     new Set(["8x", "16x", "60x"]),
   );
   const [channels, setChannels] = useState<Set<TimelapseChannel>>(
-    new Set(["F", "I", "R"]),
+    () => new Set(TIMELAPSE_CHANNELS.map((c) => c.code)),
   );
   const [scope, setScope] = useState<TimelapseJobScope>("newOnly");
   const [error, setError] = useState<string | null>(null);
@@ -271,8 +267,13 @@ export function TimelapseView() {
     return tally;
   }, [trips, jobsByTrip]);
 
+  // A ticked camera that no trip can have isn't offered, so leave it out.
+  const channelOptions = channelsFor(trips);
+  const chosen = channelOptions
+    .map((c) => c.code)
+    .filter((code) => channels.has(code));
   const canStart =
-    configured && !running && tiers.size > 0 && channels.size > 0;
+    configured && !running && tiers.size > 0 && chosen.length > 0;
 
   // Missing sibling channels no longer carry any penalty (no black-
   // placeholder padding, no slow CPU path — they're encoded real-footage-
@@ -291,7 +292,7 @@ export function TimelapseView() {
     await startEncode({
       tripIds: null, // null = every trip in the library
       tiers: Array.from(tiers),
-      channels: Array.from(channels),
+      channels: chosen,
       scope,
     });
   }
@@ -330,7 +331,7 @@ export function TimelapseView() {
     await startEncode({
       tripIds: [tripId],
       tiers: Array.from(tiers),
-      channels: Array.from(channels),
+      channels: chosen,
       scope: tripScope,
     });
   }
@@ -341,7 +342,7 @@ export function TimelapseView() {
       ? "Encoding in progress"
       : tiers.size === 0
         ? "Pick at least one tier"
-        : channels.size === 0
+        : chosen.length === 0
             ? "Pick at least one channel"
             : null;
 
@@ -435,11 +436,11 @@ export function TimelapseView() {
             Channels
           </h2>
           <div className="flex gap-2">
-            {CHANNEL_OPTIONS.map((opt) => {
-              const checked = channels.has(opt.value);
+            {channelOptions.map((opt) => {
+              const checked = channels.has(opt.code);
               return (
                 <label
-                  key={opt.value}
+                  key={opt.code}
                   className={clsx(
                     "flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm",
                     checked
@@ -452,8 +453,8 @@ export function TimelapseView() {
                     checked={checked}
                     onChange={() => {
                       const next = new Set(channels);
-                      if (checked) next.delete(opt.value);
-                      else next.add(opt.value);
+                      if (checked) next.delete(opt.code);
+                      else next.add(opt.code);
                       setChannels(next);
                     }}
                     disabled={running}
@@ -464,8 +465,7 @@ export function TimelapseView() {
             })}
           </div>
           <p className="mt-1 text-xs text-neutral-500">
-            Interior/Rear are skipped for cameras that don&apos;t record
-            them — single-channel dashcams only produce a Front output.
+            Cameras that a trip doesn&apos;t have are skipped.
           </p>
         </section>
 
@@ -550,7 +550,8 @@ export function TimelapseView() {
                   {progress?.currentTripId && (
                     <div className="mt-1 truncate text-xs text-neutral-500">
                       trip {progress.currentTripId.slice(0, 8)}… · tier{" "}
-                      {progress.currentTier} · channel {progress.currentChannel}
+                      {progress.currentTier} ·{" "}
+                      {channelLabel(progress.currentChannel ?? "")}
                     </div>
                   )}
                 </>
@@ -967,7 +968,7 @@ export function TimelapseView() {
                 ? "Configure ffmpeg first"
                 : tiers.size === 0
                   ? "Pick at least one tier"
-                  : channels.size === 0
+                  : chosen.length === 0
                     ? "Pick at least one channel"
                     : undefined
             }

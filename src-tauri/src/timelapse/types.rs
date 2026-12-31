@@ -2,6 +2,7 @@
 //! worker and command layers so frontend-facing structs aren't buried
 //! inside implementation files.
 
+use crate::scan::naming::CameraKind;
 use serde::{Deserialize, Serialize};
 
 /// Timelapse speed tier. Each tier maps to a base playback rate and,
@@ -75,8 +76,8 @@ impl Tier {
     }
 }
 
-/// Which channel to encode. The filename convention uses a single
-/// character (F/I/R) so we match that on the wire.
+/// Which channel to encode. The codes are used on the wire, in the database
+/// and in the timelapses' filenames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Channel {
     #[serde(rename = "F")]
@@ -85,14 +86,28 @@ pub enum Channel {
     Interior,
     #[serde(rename = "R")]
     Rear,
+    #[serde(rename = "ML")]
+    LeftMirror,
+    #[serde(rename = "MR")]
+    RightMirror,
 }
 
 impl Channel {
+    pub const ALL: [Channel; 5] = [
+        Channel::Front,
+        Channel::Interior,
+        Channel::Rear,
+        Channel::LeftMirror,
+        Channel::RightMirror,
+    ];
+
     pub fn as_str(&self) -> &'static str {
         match self {
             Channel::Front => "F",
             Channel::Interior => "I",
             Channel::Rear => "R",
+            Channel::LeftMirror => "ML",
+            Channel::RightMirror => "MR",
         }
     }
 
@@ -104,6 +119,18 @@ impl Channel {
             Channel::Front => crate::model::LABEL_FRONT,
             Channel::Interior => crate::model::LABEL_INTERIOR,
             Channel::Rear => crate::model::LABEL_REAR,
+            Channel::LeftMirror => crate::model::LABEL_LEFT_MIRROR,
+            Channel::RightMirror => crate::model::LABEL_RIGHT_MIRROR,
+        }
+    }
+
+    /// Can this kind of camera record the channel? So a run doesn't report
+    /// failures for cameras that a trip can't have.
+    pub fn possible_for(&self, kind: CameraKind) -> bool {
+        match self {
+            Channel::Front | Channel::Rear => true,
+            Channel::Interior => kind != CameraKind::Gm,
+            Channel::LeftMirror | Channel::RightMirror => kind == CameraKind::Gm,
         }
     }
 }

@@ -1235,12 +1235,16 @@ fn build_work_list(
         // "no segments found for trip" and the on-disk timelapse
         // becomes invisible in the UI even though the file is still
         // there. Skip entirely so the existing row stays intact.
-        if !trip_has_source_segments(db, trip_id)? {
+        let kinds = source_camera_kinds(db, trip_id)?;
+        if kinds.is_empty() {
             skipped_archive_only += 1;
             continue;
         }
         for tier in tiers {
             for channel in channels {
+                if !kinds.iter().any(|kind| channel.possible_for(*kind)) {
+                    continue;
+                }
                 if should_enqueue(db, trip_id, *tier, *channel, scope)? {
                     // Create or reset the row so progress tracking has
                     // a home for each unit. `upsert_pending` resets
@@ -1273,21 +1277,21 @@ fn build_work_list(
     Ok(work)
 }
 
-/// True when at least one non-tombstone segment row exists for the
-/// trip. Mirrors the filter that `trip_segment_info` applies so the
-/// guard in `build_work_list` matches the worker's source-resolution
-/// semantics exactly.
-fn trip_has_source_segments(db: &DbHandle, trip_id: &str) -> Result<bool, AppError> {
+/// The cameras that recorded the trip's remaining originals. Empty without
+/// any. Uses the same filter as `trip_segment_info`, so the guard in
+/// `build_work_list` matches the worker's source resolution.
+fn source_camera_kinds(db: &DbHandle, trip_id: &str) -> Result<Vec<CameraKind>, AppError> {
     let conn = db
         .lock()
         .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
-    let count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM segments
-         WHERE trip_id = ?1 AND is_tombstone = 0",
-        params![trip_id],
-        |r| r.get(0),
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT camera_kind FROM segments WHERE trip_id = ?1 AND is_tombstone = 0",
     )?;
-    Ok(count > 0)
+    let kinds = stmt
+        .query_map([trip_id], |r| r.get::<_, String>(0))?
+        .map(|kind| Ok(camera_kind_from_str(&kind?)))
+        .collect();
+    kinds
 }
 
 fn should_enqueue(
@@ -1765,6 +1769,35 @@ mod tests {
         assert_eq!(r.covered, vec![(0.0, 360.0)]);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_cameras_the_trip_can_have_are_enqueued() {
+        let db = crate::db::open_in_memory().unwrap();
+        for (trip, kind) in [("gm", "gm"), ("wolf", "wolfBox")] {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO trips (id, start_time_ms, end_time_ms, camera_kind, gps_supported, last_seen_ms)
+                 VALUES (?1, 0, 60000, ?2, 0, 0)",
+                params![trip, kind],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO segments (id, trip_id, start_time_ms, duration_s, master_path, is_event,
+                                       camera_kind, gps_supported, last_seen_ms)
+                 VALUES (?1, ?1, 0, 60.0, 'x.mp4', 0, ?2, 0, 0)",
+                params![trip, kind],
+            )
+            .unwrap();
+        }
+        for (trip, expected) in [("gm", "F R ML MR"), ("wolf", "F I R")] {
+            let ids = [trip.to_string()];
+            let work =
+                build_work_list(&db, Some(&ids), &[Tier::Tier8x], &Channel::ALL, JobScope::NewOnly)
+                    .unwrap();
+            let codes: Vec<_> = work.iter().map(|w| w.channel.as_str()).collect();
+            assert_eq!(codes.join(" "), expected);
+        }
     }
 
     /// Regression for the upsert_pending bug. An archive-only trip

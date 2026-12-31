@@ -140,6 +140,9 @@ export interface PlaybackSlice {
   /** Label of the currently-primary channel, or null if no segment is
    *  loaded yet. Any string label is valid ("Front", "Interior", "Channel A", etc.). */
   primaryChannel: string | null;
+  /** Show a surround-view camera's four pictures around each other instead of
+   *  one large. Ignored for other cameras. */
+  surroundView: boolean;
 }
 
 export type ImportStatus =
@@ -322,6 +325,7 @@ export interface AppState
   setDrift: (d: { label: string; driftMs: number }[]) => void;
   toggleDriftHud: () => void;
   setPrimaryChannel: (label: string | null) => void;
+  setSurroundView: (on: boolean) => void;
   /** Switch the playback source. Pass `mode="original"` with a null
    *  curve to go back to the segment-walking stack. Passing a tier
    *  (`"8x"/"16x"/"60x"`) requires the caller to have already loaded
@@ -456,6 +460,7 @@ export const useStore = create<AppState>((set) => ({
   // Primary channel is null until a segment is loaded; VideoGrid initializes
   // it to channels[0].label (the canonical master) on first render.
   primaryChannel: null,
+  surroundView: true,
   sourceMode: "original",
   activeSpeedCurve: null,
   gappedChannels: {},
@@ -986,6 +991,7 @@ export const useStore = create<AppState>((set) => ({
   setDrift: (drift) => set({ drift }),
   toggleDriftHud: () => set((s) => ({ showDriftHud: !s.showDriftHud })),
   setPrimaryChannel: (primaryChannel) => set({ primaryChannel }),
+  setSurroundView: (surroundView) => set({ surroundView }),
   /** Switch between Original and a pre-rendered tier. The caller is
    *  responsible for converting the current playback position into
    *  the new mode's time axis *before* calling this — that extra

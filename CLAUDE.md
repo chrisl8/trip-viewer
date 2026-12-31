@@ -113,6 +113,7 @@ The SD card import pipeline in `src-tauri/src/import/` has strict safety guarant
 2. Refs are **stable per channel kind**, never swapped. The sync engine depends on this.
 3. Audio follows `isMaster` prop (which tracks `primaryChannel`); sync timing is always driven by the master ref (front when the dashcam has one, otherwise the first channel).
 4. On trip/segment change, `primaryChannel` resets to `null` in the store action; `VideoGrid` then sets it to the new segment's master channel.
+5. GM's four surround cameras start in their own layout (`surroundLayout.ts`): front above rear, with the mirrors turned beside them. Clicking one switches to the normal layout. Only the placement and CSS change, so the `<video>` elements stay mounted.
 
 ## Event system (Rust → frontend)
 

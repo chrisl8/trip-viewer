@@ -8,6 +8,7 @@ import { TripActionsMenu } from "../trip/TripActionsMenu";
 import { MergeTripsDialog } from "../trip/MergeTripsDialog";
 import { ConfirmDeleteDialog } from "../manage/ConfirmDeleteDialog";
 import { formatBytes, formatTripStart } from "../../utils/format";
+import { channelsFor } from "../../utils/timelapseChannels";
 import { keepVisible } from "../../utils/tripSelection";
 
 function formatDuration(trip: Trip): string {
@@ -43,13 +44,13 @@ function tripTimelapseBytes(
   return tripJobs.reduce((sum, j) => sum + (j.outputSizeBytes ?? 0), 0);
 }
 
-/** 3 tiers (8x/16x/60x) × 3 channels (F/I/R) — the full set of renders
- *  a trip can have. Matches the fixed universe the timelapse encoder
- *  and merge backend both key off of. */
-const TOTAL_TIMELAPSE_TUPLES = 9;
+/** 3 tiers (8x/16x/60x) for each camera this kind of dashcam can have. */
+function possibleTimelapses(trip: Trip): number {
+  return 3 * channelsFor([trip]).length;
+}
 
 /** Count of distinct (tier, channel) tuples with a `done` render for
- *  this trip, out of `TOTAL_TIMELAPSE_TUPLES` possible. There's no
+ *  this trip, out of `possibleTimelapses`. There's no
  *  sidebar signal for this otherwise — a merge can silently cost you
  *  finished renders with nothing here to warn you first. */
 function tripTimelapseCoverage(
@@ -314,9 +315,9 @@ export function TripList() {
                     {timelapseCoverage != null && timelapseCoverage > 0 && (
                       <span
                         className="rounded-sm bg-sky-900/60 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-sky-200"
-                        title={`${timelapseCoverage} of ${TOTAL_TIMELAPSE_TUPLES} possible timelapse renders done. Merging this trip with another may delete finished renders if their coverage doesn't match.`}
+                        title={`${timelapseCoverage} of ${possibleTimelapses(trip)} possible timelapse renders done. Merging this trip with another may delete finished renders if their coverage doesn't match.`}
                       >
-                        Timelapse {timelapseCoverage}/{TOTAL_TIMELAPSE_TUPLES}
+                        Timelapse {timelapseCoverage}/{possibleTimelapses(trip)}
                       </span>
                     )}
                   </div>

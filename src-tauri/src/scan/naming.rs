@@ -6,7 +6,9 @@
 //! configure anything or rename files.
 
 use crate::error::AppError;
-use crate::model::{LABEL_FRONT, LABEL_INTERIOR, LABEL_REAR};
+use crate::model::{
+    LABEL_FRONT, LABEL_INTERIOR, LABEL_LEFT_MIRROR, LABEL_REAR, LABEL_RIGHT_MIRROR,
+};
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 
@@ -527,8 +529,8 @@ impl FilenameParser for GmParser {
         let channel_label = match *camera {
             "FR" => LABEL_FRONT,
             "RR" => LABEL_REAR,
-            "ML" => "Left mirror",
-            "MR" => "Right mirror",
+            "ML" => LABEL_LEFT_MIRROR,
+            "MR" => LABEL_RIGHT_MIRROR,
             _ => return None,
         };
         Some(ParsedName {

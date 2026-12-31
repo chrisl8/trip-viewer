@@ -3,15 +3,11 @@ import { useSyncEngine } from "../../engine/useSyncEngine";
 import { useStore } from "../../state/store";
 import type { Channel, Segment } from "../../types/model";
 import {
-  LABEL_FRONT,
-  LABEL_INTERIOR,
-  LABEL_REAR,
-} from "../../types/model";
-import {
   concatToFile,
   parseCurveJson,
   type CurveSegment,
 } from "../../utils/speedCurve";
+import { channelLabel, compareChannels } from "../../utils/timelapseChannels";
 import {
   activeSegmentAtConcatTime,
   computeTripTime,
@@ -27,23 +23,8 @@ import { TripTagBar } from "../manage/TripTagBar";
 import { Timeline } from "../timeline/Timeline";
 import { WelcomePanel } from "../welcome/WelcomePanel";
 import { decideShowMap } from "./decideShowMap";
+import { hasSurroundView } from "./surroundLayout";
 import { VideoGrid } from "./VideoGrid";
-
-/** Map the backend's F/I/R channel code to the frontend's canonical
- *  label. Tier synthesis uses this to build Channel objects whose
- *  labels match the existing UI (primaryChannel, SegmentTagBar). */
-function channelLabelFromCode(code: string): string {
-  switch (code) {
-    case "F":
-      return LABEL_FRONT;
-    case "I":
-      return LABEL_INTERIOR;
-    case "R":
-      return LABEL_REAR;
-    default:
-      return code;
-  }
-}
 
 export function PlayerShell() {
   // Single map of label → <video> element, populated by callback refs in
@@ -114,13 +95,12 @@ export function PlayerShell() {
     );
     if (jobs.length === 0) return null;
 
-    // Build channels in F → I → R order regardless of job-row order.
-    const order = ["F", "I", "R"];
+    // Build channels in the canonical order regardless of job-row order.
     const ordered = [...jobs].sort(
-      (a, b) => order.indexOf(a.channel) - order.indexOf(b.channel),
+      (a, b) => compareChannels(a.channel, b.channel),
     );
     const channels: Channel[] = ordered.map((j) => ({
-      label: channelLabelFromCode(j.channel),
+      label: channelLabel(j.channel),
       filePath: j.outputPath as string,
       width: null,
       height: null,
@@ -183,7 +163,7 @@ export function PlayerShell() {
         const curve =
           parseCurveJson(j.speedCurveJson ?? null) ??
           fallbackCurveForTier(trip, tier);
-        if (curve) m.set(channelLabelFromCode(j.channel), curve);
+        if (curve) m.set(channelLabel(j.channel), curve);
       }
     }
     return m;
@@ -248,12 +228,11 @@ export function PlayerShell() {
       if (newMode !== "original") {
         // The trip clock follows the MASTER channel's curve, which must
         // be full-coverage. The master is the first present channel in
-        // F→I→R order (matching the synthetic tier segment), and the
+        // canonical order (matching the synthetic tier segment), and the
         // front camera always spans the whole trip. Per-channel slave
         // curves (which may be gappy) are loaded separately into the
         // engine via `channelCurves`.
-        const order = ["F", "I", "R"];
-        const masterJob = state.timelapseJobs
+            const masterJob = state.timelapseJobs
           .filter(
             (j) =>
               j.tripId === trip.id &&
@@ -261,7 +240,7 @@ export function PlayerShell() {
               j.status === "done" &&
               j.outputPath,
           )
-          .sort((a, b) => order.indexOf(a.channel) - order.indexOf(b.channel))[0];
+          .sort((a, b) => compareChannels(a.channel, b.channel))[0];
         if (!masterJob) {
           console.warn(
             `[player] no done ${newMode} timelapse for trip ${trip.id}; staying on ${oldMode}`,
@@ -678,6 +657,7 @@ export function PlayerShell() {
       <TransportControls
         engine={engine}
         onSourceChange={onSourceChange}
+        hasSurroundView={hasSurroundView(channelLabels)}
         onAllFullscreen={
           (activeSegmentForVideo?.channels.length ?? 0) > 1
             ? toggleAllFullscreen

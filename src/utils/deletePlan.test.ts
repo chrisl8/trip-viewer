@@ -53,10 +53,10 @@ describe("planDelete", () => {
   });
 
   it("counts cameras without timelapses as a risk", () => {
-    const timelapses = [{ ...complete("ok"), unsupported: ["Left mirror"] }];
+    const timelapses = [{ ...complete("ok"), unsupported: ["Channel A"] }];
     const plan = planDelete("originals", [item("ok")], facts({ timelapses }), false);
     expect(plan).toMatchObject({ blocked: true, skipped: 1 });
-    expect(plan.risks[1]).toContain("Left mirror camera");
+    expect(plan.risks[1]).toContain("Channel A camera");
   });
 
   it("skips risky trips when deleting originals, unless accepted", () => {
