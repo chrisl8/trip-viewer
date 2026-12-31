@@ -8,11 +8,12 @@ const item = (id: string, extra: Partial<Trip> = {}): DeleteItem => {
   ] as unknown as Segment[];
   return { trip: { id, segments, ...extra } as Trip, segments };
 };
-const complete = (tripId: string) => ({ tripId, expected: 3, missing: [] });
+const complete = (tripId: string) => ({ tripId, expected: 3, missing: [], unsupported: [] });
 const incomplete = (tripId: string) => ({
   tripId,
   expected: 3,
   missing: [{ tier: "8x" as const, channel: "F" as const, outdated: false }],
+  unsupported: [],
 });
 const facts = (extra: Partial<DeleteFacts> = {}): DeleteFacts => ({
   timelapses: [complete("ok"), incomplete("bad")],
@@ -49,6 +50,13 @@ describe("planDelete", () => {
   it("blocks a trip without complete timelapses until accepted", () => {
     expect(planDelete("trips", [item("bad")], facts(), false).blocked).toBe(true);
     expect(planDelete("trips", [item("bad")], facts(), true).blocked).toBe(false);
+  });
+
+  it("counts cameras without timelapses as a risk", () => {
+    const timelapses = [{ ...complete("ok"), unsupported: ["Left mirror"] }];
+    const plan = planDelete("originals", [item("ok")], facts({ timelapses }), false);
+    expect(plan).toMatchObject({ blocked: true, skipped: 1 });
+    expect(plan.risks[1]).toContain("Left mirror camera");
   });
 
   it("skips risky trips when deleting originals, unless accepted", () => {

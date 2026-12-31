@@ -7,6 +7,7 @@ import {
   type UserApplicableTag,
 } from "../../ipc/tags";
 import { type TripCoverage, tripTimelapseCoverage } from "../../ipc/timelapse";
+import { describeMissing, isComplete } from "../../utils/timelapseCoverage";
 import { useStore } from "../../state/store";
 import type { Segment, Tag, Trip } from "../../types/model";
 import type { DeleteItem, DeleteKind } from "../../utils/deletePlan";
@@ -665,12 +666,14 @@ function TimelapseCell({
   return (
     <span
       className={
-        done === coverage.expected ? "text-emerald-300" : "text-neutral-400"
+        isComplete(coverage) ? "text-emerald-300" : "text-neutral-400"
       }
       title={
-        done === coverage.expected
+        isComplete(coverage)
           ? "Complete: the originals can go without losing the trip"
-          : "Missing or out of date: the originals are the only full copy"
+          : done === coverage.expected
+            ? `The originals are the only full copy. ${describeMissing(coverage).join(". ")}.`
+            : "Missing or out of date: the originals are the only full copy"
       }
     >
       {done}/{coverage.expected}

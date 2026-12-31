@@ -49,11 +49,14 @@ pub struct TripCoverage {
     /// Expected timelapses that aren't finished, whose file is gone, or
     /// that lack some of the footage.
     pub missing: Vec<MissingTimelapse>,
+    /// Cameras that recorded but that no timelapse can show, such as "Left
+    /// mirror". Their originals are always the only copy.
+    pub unsupported: Vec<String>,
 }
 
 impl TripCoverage {
     pub fn is_complete(&self) -> bool {
-        self.missing.is_empty()
+        self.missing.is_empty() && self.unsupported.is_empty()
     }
 }
 
@@ -166,6 +169,7 @@ fn assess_trip(
         trip_id: trip_id.to_string(),
         expected,
         missing,
+        unsupported: unsupported_cameras(&originals, listings)?,
     })
 }
 
@@ -230,6 +234,27 @@ fn recorded_clips(
         out.retain(|(_, clips)| !clips.is_empty());
     }
     Ok(out)
+}
+
+/// Labels of the cameras that recorded but aren't in `CHANNELS`.
+fn unsupported_cameras(
+    originals: &[Clip],
+    listings: &mut Listings,
+) -> Result<Vec<String>, AppError> {
+    let mut found = BTreeSet::new();
+    for clip in originals {
+        let nearby = nearby_files(&clip.master, listings);
+        for file in nearby {
+            let label = &file.parsed.channel_label;
+            if CHANNELS.iter().any(|c| c.label() == label) || found.contains(label) {
+                continue;
+            }
+            if find_sibling_in_listing(&clip.master, label, nearby)?.is_some() {
+                found.insert(label.clone());
+            }
+        }
+    }
+    Ok(found.into_iter().collect())
 }
 
 /// Files in the clip's camera folders that start close enough to belong to it.
@@ -304,7 +329,16 @@ pub fn ensure_originals_deletable(
     let incomplete: Vec<String> = assess_trips(conn, archive_root, &trip_ids)?
         .iter()
         .filter(|c| !c.is_complete())
-        .map(|c| format!("{} of {} missing or out of date", c.missing.len(), c.expected))
+        .map(|c| {
+            let mut why = Vec::new();
+            if !c.missing.is_empty() {
+                why.push(format!("{} of {} missing or out of date", c.missing.len(), c.expected));
+            }
+            if !c.unsupported.is_empty() {
+                why.push(format!("none can show: {}", c.unsupported.join(", ")));
+            }
+            why.join(", ")
+        })
         .collect();
     if incomplete.is_empty() {
         Ok(())
@@ -506,6 +540,29 @@ mod tests {
             assert_eq!(assess(&conn, &a, "t").missing.len(), 3, "{rear}");
             assert!(!check(&conn, &a, &["t"], false), "{rear}");
         }
+    }
+
+    /// Timelapses only show front, interior and rear cameras (#7).
+    #[test]
+    fn cameras_without_timelapses_keep_the_originals() {
+        let (db, a) = (open_in_memory().unwrap(), TestArchive::new());
+        let conn = db.lock().unwrap();
+        a.add_trip(&conn, "t", 4, "F");
+        std::fs::remove_file(a.0.join(TestArchive::video(4, 'F'))).unwrap();
+        let clip = |c: &str| format!("Videos/19068_20260809T040000_{c}_NRML_NP.mp4");
+        for c in ["FR", "RR"] {
+            std::fs::write(a.0.join(clip(c)), b"x").unwrap();
+        }
+        conn.execute("UPDATE segments SET master_path = ?1", [clip("FR")]).unwrap();
+        a.add_all_done(&conn, "t", "FR");
+        assert!(check(&conn, &a, &["t"], false));
+
+        for c in ["ML", "MR"] {
+            std::fs::write(a.0.join(clip(c)), b"x").unwrap();
+        }
+        assert_eq!(assess(&conn, &a, "t").unsupported, ["Left mirror", "Right mirror"]);
+        assert!(!check(&conn, &a, &["t"], false));
+        assert!(check(&conn, &a, &["t"], true));
     }
 
     #[test]
