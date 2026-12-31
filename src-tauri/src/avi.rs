@@ -5,9 +5,16 @@
 //! compared with the AVI before it gets its name. Whatever can't be carried
 //! over exactly, such as sound, is refused instead of left out.
 //!
-//! The chunks are read in order and the index at the end isn't used, so a file
-//! that was cut off works up to the cut. An empty chunk means that the picture
-//! before it stays on screen for another frame.
+//! The chunks are read in order without the index at the end, so a file that was
+//! cut off works up to the cut. If the order breaks although there is an index,
+//! only a part in the middle is damaged, and the index finds the frames after
+//! it. An empty chunk means that the picture before it stays on screen for
+//! another frame.
+//!
+//! GM's recorder loses power when the car is switched off. The file it was
+//! writing can then go on with old data from the card: from some block on it
+//! holds part of another recording, maybe from another camera. The frame where
+//! that starts is part one, part the other, so the MP4 ends before it.
 
 use crate::error::AppError;
 use crate::repair::{atom, build_moov, nums, with_suffix, Sample, Track};
@@ -21,12 +28,14 @@ const SOURCE: &[u8] = b"\0\0\0\x38freetripviewer-avi-1";
 const MDAT: usize = FTYP.len() + SOURCE.len() + 32;
 /// Far above any dashcam picture.
 const MAX_FRAME: u32 = 32_000_000;
+/// Enough for 4 million frames.
+const MAX_INDEX: u64 = 64_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Converted {
     pub duration_s: f64,
-    /// The AVI ends in the middle, so it may hold more than the MP4.
-    pub cut_off: bool,
+    /// The recording was cut short or is damaged, so the MP4 lacks a part of it.
+    pub incomplete: bool,
 }
 
 struct Avi {
@@ -37,7 +46,7 @@ struct Avi {
     scale: u32,
     /// Position and size of each frame. Size 0 repeats the one before.
     frames: Vec<(u64, u32)>,
-    cut_off: bool,
+    incomplete: bool,
 }
 
 fn unsupported(why: &str) -> AppError {
@@ -65,6 +74,8 @@ fn read_avi<R: Read + Seek>(file: &mut R) -> Result<Avi, AppError> {
     // Stream number and format of the video.
     let mut video: Option<(u32, Avi)> = None;
     let mut cut_off = false;
+    let mut movi_end = None;
+    let mut first_frame = None;
     let mut pos = 0;
     while pos < end {
         let mut h = [0u8; 8];
@@ -74,6 +85,20 @@ fn read_avi<R: Read + Seek>(file: &mut R) -> Result<Avi, AppError> {
             break;
         }
         let (id, size) = (&h[..4], le32(&h, 4));
+        // Nothing sensible follows a frame that swallowed other frames, so its
+        // size doesn't belong to the data after it. Sometimes a damaged frame is
+        // followed by good ones; then it stays, because the rest is worth having.
+        if !is_known_chunk(id) {
+            if let Some((_, avi)) = &mut video {
+                if let Some(&last) = avi.frames.last() {
+                    if holds_other_frames(&read_frame(file, last)?) {
+                        avi.frames.pop();
+                        cut_off = true;
+                        break;
+                    }
+                }
+            }
+        }
         if !id.iter().all(|b| (0x20..0x7f).contains(b)) {
             cut_off = true;
             break;
@@ -84,6 +109,9 @@ fn read_avi<R: Read + Seek>(file: &mut R) -> Result<Avi, AppError> {
             if file.read_exact(&mut kind).is_err() {
                 cut_off = true;
                 break;
+            }
+            if &kind == b"movi" && size > 0 {
+                movi_end = Some(data + u64::from(size));
             }
             // Go on inside these. Their size may never have been filled in.
             if id == b"RIFF" || [b"hdrl", b"strl", b"movi", b"rec "].contains(&&kind) {
@@ -115,7 +143,7 @@ fn read_avi<R: Read + Seek>(file: &mut R) -> Result<Avi, AppError> {
                     scale: le32(&b, 20),
                     rate: le32(&b, 24),
                     frames: Vec::new(),
-                    cut_off: false,
+                    incomplete: false,
                 };
                 video = Some((streams, avi));
             }
@@ -136,6 +164,7 @@ fn read_avi<R: Read + Seek>(file: &mut R) -> Result<Avi, AppError> {
                     if size > MAX_FRAME {
                         return Err(unsupported("it is damaged"));
                     }
+                    first_frame.get_or_insert(data);
                     avi.frames.push((data, size));
                 }
                 _ if size > 0 => {
@@ -148,13 +177,77 @@ fn read_avi<R: Read + Seek>(file: &mut R) -> Result<Avi, AppError> {
     }
 
     let (_, mut avi) = video.ok_or_else(|| unsupported("it has no video"))?;
-    avi.cut_off = cut_off;
+    avi.incomplete = cut_off;
+    if let (true, Some(first), Some(movi_end)) = (cut_off, first_frame, movi_end) {
+        let found = frames_from_index(file, first, movi_end)?.unwrap_or_default();
+        let count = |frames: &[(u64, u32)]| frames.iter().filter(|f| f.1 > 0).count();
+        if count(&found) > count(&avi.frames) {
+            avi.frames = found;
+        }
+    }
     let fps = f64::from(avi.rate) / f64::from(avi.scale);
     let sizes = 1..=u32::from(u16::MAX);
     if !(1.0..=240.0).contains(&fps) || !sizes.contains(&avi.width) || !sizes.contains(&avi.height) {
         return Err(unsupported("its header isn't readable"));
     }
     Ok(avi)
+}
+
+/// The frames according to the index, for a file with damage in the middle.
+/// `first` is where the first frame's data starts. A frame that isn't where the
+/// index says it is counts as an empty one, so the time stays right.
+fn frames_from_index<R: Read + Seek>(
+    file: &mut R,
+    first: u64,
+    movi_end: u64,
+) -> Result<Option<Vec<(u64, u32)>>, AppError> {
+    let end = file.seek(SeekFrom::End(0))?;
+    // GM's recorder counts 4 bytes too many for the list before the index.
+    for at in [movi_end, movi_end.saturating_sub(4)] {
+        let mut h = [0u8; 8];
+        file.seek(SeekFrom::Start(at))?;
+        if at + 8 > end || file.read_exact(&mut h).is_err() || &h[..4] != b"idx1" {
+            continue;
+        }
+        let size = u64::from(le32(&h, 4)).min(end - at - 8).min(MAX_INDEX) as usize / 16 * 16;
+        let mut index = vec![0u8; size];
+        file.read_exact(&mut index)?;
+        let Some(start) = (size > 0).then(|| le32(&index, 8)) else {
+            return Ok(None);
+        };
+        let mut frames = Vec::new();
+        for entry in index.chunks_exact(16) {
+            let (offset, size) = (le32(entry, 8), le32(entry, 12));
+            let (Some(offset), b"dc" | b"db") = (offset.checked_sub(start), &entry[2..4]) else {
+                return Ok(None);
+            };
+            let data = first + u64::from(offset);
+            file.seek(SeekFrom::Start(data - 8))?;
+            // GM's recorder rounds sizes in the index up to an even number.
+            let there = file.read_exact(&mut h).is_ok()
+                && h[..4] == entry[..4]
+                && [le32(&h, 4), le32(&h, 4).saturating_add(1) & !1].contains(&size)
+                && size <= MAX_FRAME
+                && data + u64::from(size) <= at;
+            frames.push((data, if there { le32(&h, 4) } else { 0 }));
+        }
+        let last = frames.iter().rposition(|f| f.1 > 0);
+        frames.truncate(last.map_or(0, |n| n + 1));
+        return Ok(Some(frames));
+    }
+    Ok(None)
+}
+
+fn is_known_chunk(id: &[u8]) -> bool {
+    matches!(id, b"RIFF" | b"LIST" | b"JUNK" | b"idx1")
+        || matches!(id, [b'0'..=b'9', b'0'..=b'9', b'd', b'b' | b'c'])
+}
+
+/// Whether there is a chunk header with a frame behind it inside this frame.
+fn holds_other_frames(frame: &[u8]) -> bool {
+    frame
+        .windows(12)
+        .any(|w| w[..2].iter().all(u8::is_ascii_digit) && &w[2..4] == b"dc" && w[8..] == [0, 0, 0, 1])
 }
 
 fn read_chunk<R: Read>(file: &mut R, size: u32, needed: usize) -> Result<Vec<u8>, AppError> {
@@ -300,20 +393,15 @@ fn video_entry(sps: &[u8], pps: &[u8], width: u32, height: u32) -> Option<Vec<u8
 
 // ── Writing the MP4 ──
 
-/// Remember a setting, and refuse a clip that changes it halfway.
-fn keep_setting(slot: &mut Option<Vec<u8>>, unit: &[u8]) -> Result<(), AppError> {
-    match slot {
-        Some(known) if known != unit => Err(unsupported("its video format changes halfway")),
-        Some(_) => Ok(()),
-        None => {
-            *slot = Some(unit.to_vec());
-            Ok(())
-        }
-    }
+/// Remember a setting. False if it isn't the same as before.
+fn same_setting(slot: &mut Option<Vec<u8>>, unit: &[u8]) -> bool {
+    slot.get_or_insert_with(|| unit.to_vec()) == unit
 }
 
+/// If the video format changes, `avi` is shortened to the frames before that:
+/// an MP4 has one format, and the rest is most likely another recording.
 fn write_mp4<R: Read + Seek>(
-    avi: &Avi,
+    avi: &mut Avi,
     input: &mut R,
     hash: &[u8; 32],
     dst: &Path,
@@ -334,7 +422,8 @@ fn write_mp4<R: Read + Seek>(
     let (mut sps, mut pps) = (None, None);
     let mut samples: Vec<Sample> = Vec::new();
     let mut waiting = 0;
-    for &frame in &avi.frames {
+    for i in 0..avi.frames.len() {
+        let frame = avi.frames[i];
         if frame.1 == 0 {
             match samples.last_mut() {
                 Some(last) => last.delta += frame_ticks,
@@ -344,12 +433,20 @@ fn write_mp4<R: Read + Seek>(
         }
         let data = read_frame(input, frame)?;
         let units = units(&data).ok_or_else(|| unsupported("a frame isn't readable"))?;
+        let same_format = units.iter().all(|unit| match unit_type(unit) {
+            SPS => same_setting(&mut sps, unit),
+            PPS => same_setting(&mut pps, unit),
+            _ => true,
+        });
+        if !same_format {
+            avi.frames.truncate(i);
+            avi.incomplete = true;
+            break;
+        }
         let mut sample = Sample { offset, size: 0, delta: frame_ticks + waiting, keyframe: false };
         waiting = 0;
         for unit in units {
             match unit_type(unit) {
-                SPS => keep_setting(&mut sps, unit)?,
-                PPS => keep_setting(&mut pps, unit)?,
                 KEYFRAME => sample.keyframe = true,
                 SLICE if is_b_slice(unit) => {
                     return Err(unsupported("its frames aren't stored in order"));
@@ -440,9 +537,9 @@ pub fn convert(src: &Path, hash: &[u8; 32], dst: &Path) -> Result<Converted, App
         return Err(AppError::Internal(format!("{} already exists.", dst.display())));
     }
     let mut input = BufReader::new(File::open(src)?);
-    let avi = read_avi(&mut input)?;
+    let mut avi = read_avi(&mut input)?;
     let new = with_suffix(dst, ".converting");
-    let result = write_mp4(&avi, &mut input, hash, &new)
+    let result = write_mp4(&mut avi, &mut input, hash, &new)
         .and_then(|()| check(&avi, &mut input, &new))
         .and_then(|duration_s| {
             // Keep the recording's date.
@@ -453,7 +550,7 @@ pub fn convert(src: &Path, hash: &[u8; 32], dst: &Path) -> Result<Converted, App
                     .and_then(|f| f.set_modified(modified));
             }
             fs::rename(&new, dst)?;
-            Ok(Converted { duration_s, cut_off: avi.cut_off })
+            Ok(Converted { duration_s, incomplete: avi.incomplete })
         });
     if result.is_err() {
         let _ = fs::remove_file(&new);
@@ -558,7 +655,7 @@ pub(crate) mod tests {
         let (_dir, dst, result) = run(&clip);
         let made = result.unwrap();
         assert_eq!(source_hash(&dst), Some([7; 32]));
-        assert!(!made.cut_off);
+        assert!(!made.incomplete);
         assert!((made.duration_s - 7.0 / 30.0).abs() < 0.001);
         let meta = crate::metadata::mp4_probe::probe(&dst).unwrap();
         assert_eq!((meta.width, meta.height, meta.codec.as_str()), (960, 540, "h264"));
@@ -573,7 +670,7 @@ pub(crate) mod tests {
         let whole = avi(&[keyframe(), frame(&[P_SLICE]), frame(&[P_SLICE])]);
         let end = whole.windows(4).rposition(|w| w == b"00dc").unwrap() + 12;
         let made = run(&whole[..end]).2.unwrap();
-        assert!(made.cut_off);
+        assert!(made.incomplete);
         assert!((made.duration_s - 2.0 / 30.0).abs() < 0.001);
     }
 
@@ -582,7 +679,7 @@ pub(crate) mod tests {
         let mut clip = avi(&[keyframe(), frame(&[P_SLICE])]);
         let at = clip.windows(4).rposition(|w| w == b"idx1").unwrap() + 4;
         clip[at] += 8;
-        assert!(!run(&clip).2.unwrap().cut_off);
+        assert!(!run(&clip).2.unwrap().incomplete);
     }
 
     #[test]
@@ -596,13 +693,89 @@ pub(crate) mod tests {
         let other = avi_with(&[stream(b"vids", b"MJPG")], &[keyframe()]);
         assert!(refusal(&other).contains("H.264"));
         assert!(refusal(&avi(&[keyframe(), frame(&[B_SLICE])])).contains("order"));
-        let changed = frame(&[REAL_SPS, b"\x28\xfe\x1e\x2d", I_SLICE]);
-        assert!(refusal(&avi(&[keyframe(), changed])).contains("changes"));
         assert!(refusal(&avi(&[keyframe(), chunk(b"00dc", b"junk")])).contains("frame"));
         assert!(refusal(&avi(&[frame(&[P_SLICE])])).contains("picture"));
         assert!(refusal(&avi(&[])).contains("picture"));
         assert!(refusal(b"RIFF\0\0\0\0WAVEfmt ").contains("AVI"));
         assert!(refusal(b"").contains("short"));
+    }
+
+    #[test]
+    fn stops_where_the_video_format_changes() {
+        let changed = frame(&[REAL_SPS, b"\x28\xfe\x1e\x2d", I_SLICE]);
+        let clip = avi(&[keyframe(), frame(&[P_SLICE]), changed.clone(), keyframe()]);
+        let (_dir, dst, result) = run(&clip);
+        let made = result.unwrap();
+        assert!(made.incomplete);
+        assert!((made.duration_s - 2.0 / 30.0).abs() < 0.001);
+        let mp4 = mp4::read_mp4(File::open(&dst).unwrap()).unwrap();
+        assert_eq!(mp4.sample_count(1).unwrap(), 2);
+
+        // Two formats in the first frame leave nothing to keep.
+        let both = frame(&[REAL_SPS, REAL_PPS, I_SLICE, b"\x28\xfe\x1e\x2d", I_SLICE]);
+        assert!(refusal(&avi(&[both, keyframe()])).contains("picture"));
+    }
+
+    #[test]
+    fn leaves_out_the_frame_where_another_recording_starts() {
+        // The frame says how long it was meant to be, but another recording
+        // with the same format takes over inside it.
+        let spliced = |after: &[u8]| {
+            let mut clip = avi(&[keyframe(), frame(&[P_SLICE])]);
+            clip.truncate(clip.windows(4).rposition(|w| w == b"idx1").unwrap());
+            let inside = [frame(&[P_SLICE]), keyframe(), b"half a fra".to_vec()].concat();
+            clip.extend(chunk(b"00dc", &[b"\0\0\0\x01", P_SLICE, &inside[..]].concat()));
+            clip.extend(after);
+            clip
+        };
+        // What follows can look like a chunk by accident.
+        for after in [&b"\xa1Z*_me, and so on"[..], b"abcd\x04\0\0\0me, "] {
+            let made = run(&spliced(after)).2.unwrap();
+            assert!(made.incomplete);
+            assert!((made.duration_s - 2.0 / 30.0).abs() < 0.001);
+        }
+        // Good frames follow, so only this one is damaged.
+        let made = run(&spliced(&keyframe())).2.unwrap();
+        assert!(!made.incomplete);
+        assert!((made.duration_s - 4.0 / 30.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn the_index_finds_the_frames_after_a_damaged_part() {
+        let p = |n: u8| frame(&[&[P_SLICE, &[n]].concat()]);
+        let frames = [keyframe(), p(1), p(2), p(3), keyframe(), p(4)];
+        let mut index = Vec::new();
+        let mut offset = 4u32;
+        for f in &frames {
+            let size = le32(f, 4);
+            index.extend(b"00dc\0\0\0\0");
+            index.extend(offset.to_le_bytes());
+            index.extend((size + size % 2).to_le_bytes());
+            offset += f.len() as u32;
+        }
+        let mut clip = avi(&frames);
+        let movi = clip.windows(4).position(|w| w == b"movi").unwrap();
+        clip.truncate(movi + offset as usize);
+        clip.extend(chunk(b"idx1", &index));
+        assert!(!run(&clip).2.unwrap().incomplete);
+
+        // Garbage over the headers of the second and third frames.
+        let at = movi + 4 + frames[0].len();
+        clip[at + 4..at + frames[1].len() + 12].fill(0xa5);
+        for list_size_off_by in [0, 4] {
+            let mut clip = clip.clone();
+            let size = le32(&clip, movi - 4) + list_size_off_by;
+            clip[movi - 4..movi].copy_from_slice(&size.to_le_bytes());
+            let (_dir, dst, result) = run(&clip);
+            let made = result.unwrap();
+            assert!(made.incomplete);
+            assert!((made.duration_s - 6.0 / 30.0).abs() < 0.001);
+            let mut mp4 = mp4::read_mp4(File::open(&dst).unwrap()).unwrap();
+            let starts: Vec<_> = (1..=mp4.sample_count(1).unwrap())
+                .map(|n| mp4.read_sample(1, n).unwrap().unwrap().start_time)
+                .collect();
+            assert_eq!(starts, [0, 3000, 4000, 5000]);
+        }
     }
 
     #[test]
@@ -644,7 +817,8 @@ pub(crate) mod tests {
                 let dst = out.join(src.file_stem().unwrap()).with_extension("mp4");
                 let start = std::time::Instant::now();
                 let hash = crate::import::hasher::hash_file(&src).unwrap();
-                let made = convert(&src, &hash, &dst).unwrap();
+                // Damaged clips may be refused.
+                let made = convert(&src, &hash, &dst).map_err(|e| e.to_string());
                 println!("{} {made:?} in {:?}", dst.display(), start.elapsed());
             }
         }
