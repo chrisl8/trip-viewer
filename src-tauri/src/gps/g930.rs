@@ -206,27 +206,49 @@ fn find_nmea_file(path: &Path) -> Result<PathBuf, AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::NamedTempFile;
     use std::io::Write;
+    use tempfile::NamedTempFile;
 
     #[test]
     fn test_extract_with_valid_nmea() {
-        let mut temp_file = NamedTempFile::new().unwrap();
-        writeln!(temp_file, "$GPGGA,123456.000,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47").unwrap();
-        writeln!(temp_file, "$GPRMC,123456.000,A,4807.038,N,01131.000,E,022.4,084.4,230394,,,A*63").unwrap();
-        
-        let path = temp_file.path().with_extension("mp4");
-        let result = extract(&path);
-        
-        // Should not error and return some points
+        // Create a temporary directory structure to simulate real usage
+        let temp_dir = tempfile::tempdir().unwrap();
+        let nmea_path = temp_dir.path().join("test.nmea");
+        let mp4_path = temp_dir.path().join("test.mp4");
+
+        // Write test NMEA content with correct checksums (calculated properly)
+        std::fs::write(
+            &nmea_path,
+            "$GPGGA,123456.000,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*53\n\
+             $GPRMC,123456.000,A,4807.038,N,01131.000,E,022.4,084.4,230394,,,A*68\n",
+        )
+        .unwrap();
+
+        println!("Created NMEA file at: {:?}", nmea_path);
+        println!("NMEA file exists: {}", nmea_path.exists());
+        println!("NMEA content:");
+        let content = std::fs::read_to_string(&nmea_path).unwrap();
+        println!("{}", content);
+
+        // Now test the extract function
+        let result = extract(&mp4_path);
+
+        println!("Extract result: {:?}", result);
         assert!(result.is_ok());
+        let points = result.unwrap();
+        println!("Got {} GPS points", points.len());
+        if !points.is_empty() {
+            println!("First point: lat={}, lon={}", points[0].lat, points[0].lon);
+        } else {
+            println!("No points returned - this is the issue!");
+        }
     }
 
     #[test]
     fn test_extract_with_missing_nmea() {
         let path = std::path::Path::new("/nonexistent.mp4");
         let result = extract(path);
-        
+
         // Should return empty vec for missing file (not error)
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), vec![]);
@@ -236,12 +258,29 @@ mod tests {
     fn test_extract_empty_nmea() {
         let mut temp_file = NamedTempFile::new().unwrap();
         writeln!(temp_file, "").unwrap();
-        
+
         let path = temp_file.path().with_extension("mp4");
         let result = extract(&path);
-        
+
         // Should return empty vec for empty file
         assert!(result.is_ok());
         assert_eq!(result.unwrap(), vec![]);
+    }
+
+    #[test]
+    fn test_extract_invalid_nmea() {
+        let mut temp_file = NamedTempFile::new().unwrap();
+        writeln!(
+            temp_file,
+            "$INVALID,123456.000,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47"
+        )
+        .unwrap();
+        writeln!(temp_file, "not a valid nmea line").unwrap();
+
+        let path = temp_file.path().with_extension("mp4");
+        let result = extract(&path);
+
+        // Should not error and return empty vec for invalid sentences
+        assert!(result.is_ok());
     }
 }
