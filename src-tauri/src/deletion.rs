@@ -42,8 +42,12 @@ pub fn segment_files(
 
 /// Trash these files, recording failures. Returns whether none are left on
 /// disk; files that were already gone count as success.
+///
+/// The AVI that a video was made from goes with it, and goes first: the video
+/// is what leads to the AVI, so while the AVI can't go, the video stays too.
 pub fn trash_files(
     files: &[PathBuf],
+    archive_root: &Path,
     trash: TrashFn,
     trashed: &mut usize,
     failures: &mut Vec<DeleteFailure>,
@@ -52,7 +56,7 @@ pub fn trash_files(
     for file in files {
         let result = match file.try_exists() {
             Ok(false) => continue,
-            Ok(true) => trash(file),
+            Ok(true) => trash_avi_of(file, archive_root, trash, trashed).and_then(|()| trash(file)),
             Err(e) => Err(e.to_string()),
         };
         match result {
@@ -67,6 +71,22 @@ pub fn trash_files(
         }
     }
     all_gone
+}
+
+fn trash_avi_of(
+    video: &Path,
+    archive_root: &Path,
+    trash: TrashFn,
+    trashed: &mut usize,
+) -> Result<(), String> {
+    let result = match crate::avi_originals::original_of(video, archive_root) {
+        Ok(None) => return Ok(()),
+        Ok(Some(avi)) => trash(&avi),
+        Err(e) => Err(e.to_string()),
+    };
+    result.map_err(|e| format!("the AVI file it was made from couldn't be deleted: {e}"))?;
+    *trashed += 1;
+    Ok(())
 }
 
 /// With the archive unplugged every file looks already gone, which would
@@ -103,5 +123,45 @@ pub fn ensure_no_kept_clips(
         Ok(())
     } else {
         Err(AppError::KeptClips(kept))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::avi_originals::{
+        tests::{add, NAME},
+        AVI_FOLDER,
+    };
+
+    #[test]
+    fn a_video_and_its_avi_go_together_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        add(root, &format!("{NAME}.avi"), Some(&format!("{NAME}.mp4")), 1);
+        // Has the same name but isn't what the video was made from.
+        add(root, &format!("{NAME}_1.avi"), None, 2);
+        let avi = root.join(AVI_FOLDER).join(format!("{NAME}.avi"));
+        let video = root.join("Videos").join(format!("{NAME}.mp4"));
+        let run = |trash: TrashFn| {
+            let (mut trashed, mut failures) = (0, Vec::new());
+            let files = std::slice::from_ref(&video);
+            let gone = trash_files(files, root, trash, &mut trashed, &mut failures);
+            (gone, trashed, failures)
+        };
+
+        let (gone, trashed, failures) = run(&|p| {
+            assert_eq!(p, avi, "the video must stay");
+            Err("locked".into())
+        });
+        assert!(!gone && trashed == 0);
+        assert_eq!(failures[0].path, video.to_string_lossy());
+
+        let (gone, trashed, failures) =
+            run(&|p| std::fs::remove_file(p).map_err(|e| e.to_string()));
+        assert!(gone && failures.is_empty());
+        assert_eq!(trashed, 2);
+        assert!(!avi.exists() && !video.exists());
+        assert!(root.join(AVI_FOLDER).join(format!("{NAME}_1.avi")).exists());
     }
 }

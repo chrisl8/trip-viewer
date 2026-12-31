@@ -121,7 +121,8 @@ export function ImportSummary() {
               {src.avisKept > 0 && (
                 <p className="mt-2 text-xs text-neutral-400">
                   Trip Viewer plays the MP4 copies it made. Your AVI files are
-                  unchanged, in the "AVI originals" folder of your library.
+                  unchanged, in the "AVI originals" folder of your library. To
+                  free up space, you can remove them in the Manage tab.
                 </p>
               )}
 

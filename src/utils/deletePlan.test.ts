@@ -20,6 +20,7 @@ const facts = (extra: Partial<DeleteFacts> = {}): DeleteFacts => ({
   scans: [],
   keptIds: new Set(),
   eventIds: new Set(),
+  avis: [],
   library: [],
   ...extra,
 });
@@ -50,6 +51,18 @@ describe("planDelete", () => {
   it("blocks a trip without complete timelapses until accepted", () => {
     expect(planDelete("trips", [item("bad")], facts(), false).blocked).toBe(true);
     expect(planDelete("trips", [item("bad")], facts(), true).blocked).toBe(false);
+  });
+
+  it("counts the AVI files that go with their videos", () => {
+    const avi = (name: string, video: string | null) => ({ name, sizeBytes: 7, video });
+    const avis = [avi("a.avi", "a.mp4"), avi("b.avi", "b.mp4"), avi("c.avi", null)];
+    const ok = item("ok");
+    for (const filePath of ["/lib/Videos/a.mp4", "C:\\lib\\Videos\\a.mp4"]) {
+      ok.segments[0].channels = [{ filePath, label: "Front" }] as never;
+      const plan = planDelete("trips", [ok], facts({ avis }), false);
+      expect(plan.avis).toEqual({ count: 1, bytes: 7 });
+    }
+    expect(planDelete("trips", [item("x")], facts(), false).avis.count).toBe(0);
   });
 
   it("counts cameras without timelapses as a risk", () => {

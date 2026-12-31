@@ -173,7 +173,7 @@ fn delete_segments(
     // Phase 1: trash the files. A segment with any file left on disk keeps
     // its DB row.
     for (seg_id, files) in resolved {
-        if deletion::trash_files(&files, trash, &mut report.files_trashed, &mut report.failures) {
+        if deletion::trash_files(&files, archive_root, trash, &mut report.files_trashed, &mut report.failures) {
             report.removed_segment_ids.push(seg_id);
         }
     }

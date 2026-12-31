@@ -1,6 +1,8 @@
+import type { AviOriginal } from "../ipc/library";
 import type { TripScanCoverage } from "../ipc/scanner";
 import type { TripCoverage } from "../ipc/timelapse";
 import type { Segment, Trip } from "../types/model";
+import { avisOf, sumAvis } from "./aviOriginals";
 import { describeMissing, isComplete } from "./timelapseCoverage";
 import { plural, scanState, totalBytes } from "./tripSummary";
 
@@ -19,6 +21,7 @@ export interface DeleteFacts {
   scans: TripScanCoverage[];
   keptIds: Set<string>;
   eventIds: Set<string>;
+  avis: AviOriginal[];
   /** Every trip in the library, to notice when all of it would go. */
   library: Trip[];
 }
@@ -39,6 +42,8 @@ export interface DeletePlan {
   fileCount: number;
   /** Null if any size is unknown. */
   bytes: number | null;
+  /** AVI files that the segments' videos were made from. They go too. */
+  avis: { count: number; bytes: number };
 }
 
 /** Is nothing in the library left out? A library of one trip doesn't count,
@@ -139,5 +144,6 @@ export function planDelete(
     segmentCount: segments.filter((s) => !s.isTombstone).length,
     fileCount: segments.reduce((n, s) => n + s.channels.length, 0),
     bytes: totalBytes(segments),
+    avis: sumAvis(avisOf(segments, facts.avis)),
   };
 }

@@ -1,4 +1,5 @@
 use crate::avi;
+use crate::avi_originals::AVI_FOLDER;
 use crate::error::AppError;
 use crate::import::config::ImportConfig;
 use crate::import::hasher;
@@ -12,9 +13,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Emitter;
-
-/// Where the AVIs go, next to `Videos`. The app plays the MP4s made from them.
-pub(crate) const AVI_FOLDER: &str = "AVI originals";
 
 /// Distribute staged files to Videos/ and Photos/. Collect unknown files.
 /// `recovering` is for files that an interrupted import left behind.

@@ -643,7 +643,8 @@ pub(crate) mod tests {
             if src.extension().is_some_and(|e| e.eq_ignore_ascii_case("avi")) {
                 let dst = out.join(src.file_stem().unwrap()).with_extension("mp4");
                 let start = std::time::Instant::now();
-                let made = convert(&src, &[7; 32], &dst).unwrap();
+                let hash = crate::import::hasher::hash_file(&src).unwrap();
+                let made = convert(&src, &hash, &dst).unwrap();
                 println!("{} {made:?} in {:?}", dst.display(), start.elapsed());
             }
         }

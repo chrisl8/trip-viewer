@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
+import { listAviOriginals } from "../../ipc/library";
 import { listScanCoverage } from "../../ipc/scanner";
 import { getAllTags } from "../../ipc/tags";
 import { tripTimelapseCoverage } from "../../ipc/timelapse";
@@ -63,8 +64,9 @@ export function ConfirmDeleteDialog({
       getAllTags(),
       // Only used for a warning, so a failure here doesn't block.
       listScanCoverage().catch(() => []),
+      listAviOriginals(),
     ])
-      .then(([timelapses, tags, scans]) => {
+      .then(([timelapses, tags, scans, avis]) => {
         if (!active) return;
         const tagged = (name: string) =>
           new Set(
@@ -75,6 +77,7 @@ export function ConfirmDeleteDialog({
         setFacts({
           timelapses,
           scans,
+          avis,
           keptIds: tagged("keep"),
           eventIds: tagged("event"),
           library: useStore.getState().trips,
@@ -188,9 +191,18 @@ export function ConfirmDeleteDialog({
                   {plural(plan.segmentCount, "segment")}
                   {size(plan.bytes)}
                   <div className="text-xs text-neutral-500">
-                    {plural(plan.fileCount, "original video file")}
+                    {plural(plan.fileCount, plan.avis.count > 0 ? "video file" : "original video file")}
                     {plan.fileCount > plan.segmentCount &&
                       ", since each camera records its own"}
+                  </div>
+                </div>
+              )}
+              {plan.avis.count > 0 && (
+                <div>
+                  {plural(plan.avis.count, "original AVI file")}
+                  {size(plan.avis.bytes)}
+                  <div className="text-xs text-neutral-500">
+                    The recordings these videos were made from
                   </div>
                 </div>
               )}
