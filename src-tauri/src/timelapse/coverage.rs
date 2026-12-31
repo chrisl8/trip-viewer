@@ -78,7 +78,8 @@ pub fn assess_trips(
 /// How much of the trip's timeline a finished timelapse shows.
 struct Encoded {
     footage_s: f64,
-    end_s: f64,
+    /// The stretches of the timeline it shows, in order.
+    spans: Vec<(f64, f64)>,
 }
 
 fn assess_trip(
@@ -109,7 +110,7 @@ fn assess_trip(
                 key,
                 Encoded {
                     footage_s: curve.iter().map(|c| c.concat_end - c.concat_start).sum(),
-                    end_s: curve.last().map_or(0.0, |c| c.concat_end),
+                    spans: curve.iter().map(|c| (c.concat_start, c.concat_end)).collect(),
                 },
             );
         }
@@ -145,15 +146,15 @@ fn assess_trip(
                 Some(encoded) => {
                     // Already-deleted originals still count towards the
                     // timelapse's footage and could hide an addition, so
-                    // there also check the timeline's overall length.
-                    // Any channel may end early because its camera was
-                    // off, hence the longest one.
+                    // there also check that the timelapses together show
+                    // the timeline's whole length. Any one channel may
+                    // have gaps because its camera was off.
                     let outgrown = deleted_s > 0.0 && {
-                        let end_s = done
+                        let spans = done
                             .iter()
                             .filter(|((t, _), _)| *t == key.0)
-                            .fold(0.0, |end: f64, (_, e)| end.max(e.end_s));
-                        timeline_s > end_s + DURATION_TOLERANCE_S
+                            .flat_map(|(_, e)| e.spans.iter().copied());
+                        timeline_s > shown_s(spans.collect()) + DURATION_TOLERANCE_S
                     };
                     if !outgrown && shows_all(encoded, &clips) {
                         continue;
@@ -170,6 +171,17 @@ fn assess_trip(
         missing,
         unsupported: unsupported_cameras(&originals, listings)?,
     })
+}
+
+/// How much of the timeline these stretches cover together.
+fn shown_s(mut spans: Vec<(f64, f64)>) -> f64 {
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut total, mut reached) = (0.0, 0.0_f64);
+    for (start, end) in spans {
+        total += (end - start.max(reached)).max(0.0);
+        reached = reached.max(end);
+    }
+    total
 }
 
 struct Clip {
@@ -708,6 +720,25 @@ mod tests {
         assert!(assess(&conn, &a, "t").is_complete());
 
         a.add_clip(&conn, "t", 2, &["2026_08_09_040200_00_F.MP4"]);
+        assert_eq!(outdated(&assess(&conn, &a, "t")), "F");
+    }
+
+    /// The curve then ends where the trip does, but skips the added clip.
+    #[test]
+    fn deleted_originals_do_not_hide_footage_added_before_them() {
+        let (db, a) = (open_in_memory().unwrap(), TestArchive::new());
+        let conn = db.lock().unwrap();
+        a.add_trip(&conn, "t", 4, "F");
+        a.add_clip(&conn, "t", 1, &["2026_08_09_040100_00_F.MP4"]);
+        a.add_all_done(&conn, "t", "F");
+        a.set_shown(&conn, "t", "F", &[(0.0, 120.0)]);
+        conn.execute(
+            "UPDATE segments SET is_tombstone = 1, master_path = '' WHERE id = 'seg-t'",
+            [],
+        )
+        .unwrap();
+        a.add_clip(&conn, "t", 2, &["2026_08_09_035900_00_F.MP4"]);
+        a.set_shown(&conn, "t", "F", &[(60.0, 180.0)]);
         assert_eq!(outdated(&assess(&conn, &a, "t")), "F");
     }
 

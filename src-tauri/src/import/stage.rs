@@ -26,6 +26,9 @@ pub(crate) struct Staged {
     /// Files and folders that couldn't be read, with the reason. They are not
     /// in `manifest`.
     pub unreadable: Vec<String>,
+    /// Clips and photos that an events-only import leaves on the card.
+    pub clips_left: u32,
+    pub photos_left: u32,
 }
 
 /// List the files to copy from `source_path`, and count the ones left out.
@@ -96,7 +99,7 @@ fn build_manifest(
         });
     }
 
-    Ok(Staged { manifest, left_out, unreadable })
+    Ok(Staged { manifest, left_out, unreadable, clips_left: 0, photos_left: 0 })
 }
 
 /// Copy files from source to `.staging/<label>/`, computing and verifying
@@ -109,6 +112,7 @@ pub(crate) fn stage_source(
     root_path: &Path,
     footage_only: bool,
     cancel_flag: &AtomicBool,
+    events_only: bool,
     app: &tauri::AppHandle,
     logger: &mut ImportLogger,
 ) -> Result<Staged, AppError> {
@@ -125,6 +129,14 @@ pub(crate) fn stage_source(
     let source_path = Path::new(&source.path);
 
     let mut staged = build_manifest(source_path, footage_only, cancel_flag)?;
+    if footage_only && events_only {
+        // Filter before checking disk space and copying. The same reduced
+        // manifest is used later for wiping, so unselected files remain on the card.
+        let events = super::events::select_events(staged.manifest, logger);
+        staged.manifest = events.selected;
+        staged.clips_left = events.clips_left;
+        staged.photos_left = events.photos_left;
+    }
     let manifest = &staged.manifest;
     let left_out = staged.left_out;
     for file in &staged.unreadable {
@@ -311,6 +323,25 @@ fn copy_files(
 /// card can leave an empty folder behind.
 fn is_gone(source_path: &Path) -> bool {
     !fs::read_dir(source_path).is_ok_and(|mut entries| entries.any(|e| e.is_ok()))
+}
+
+// Test helpers let event-selection tests use the actual SD listing and copying steps.
+#[cfg(test)]
+pub(super) fn list_for_event_tests(source: &Path) -> Vec<FileEntry> {
+    build_manifest(source, true, &AtomicBool::new(false)).unwrap().manifest
+}
+
+#[cfg(test)]
+pub(super) fn copy_for_event_tests(
+    source: &Path,
+    staging: &Path,
+    manifest: Vec<FileEntry>,
+    logger: &mut ImportLogger,
+) -> Vec<FileEntry> {
+    let (copied, unreadable) =
+        copy_files(source, staging, manifest, &AtomicBool::new(false), logger, |_, _| {}).unwrap();
+    assert!(unreadable.is_empty());
+    copied
 }
 
 #[cfg(test)]

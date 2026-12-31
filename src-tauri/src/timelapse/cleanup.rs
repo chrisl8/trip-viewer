@@ -612,6 +612,34 @@ fn build_old_absolute(old_root: &str, rel_path: &str) -> String {
     format!("{trimmed}{sep}{rel_with_native}")
 }
 
+/// What in `Timelapses/` is still in use.
+struct ReferencedTimelapses {
+    trip_ids: std::collections::HashSet<String>,
+    /// A trip that took over another's timelapses uses files named after the
+    /// other trip (see `db/trip_changes.rs`).
+    files: std::collections::HashSet<String>,
+}
+
+impl ReferencedTimelapses {
+    fn load(conn: &rusqlite::Connection) -> Result<Self, AppError> {
+        let mut found = Self { trip_ids: Default::default(), files: Default::default() };
+        let mut stmt = conn.prepare("SELECT trip_id, output_path FROM timelapse_jobs")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?)))?;
+        for row in rows {
+            let (trip_id, path) = row?;
+            found.trip_ids.insert(trip_id);
+            if let Some(name) = path.as_deref().and_then(|p| p.rsplit(['/', '\\']).next()) {
+                found.files.insert(name.to_string());
+            }
+        }
+        Ok(found)
+    }
+
+    fn contains(&self, trip_id: &str, filename: &str) -> bool {
+        self.trip_ids.contains(trip_id) || self.files.contains(filename)
+    }
+}
+
 /// Summary returned by `prune_orphan_timelapse_files` so the caller can
 /// surface what was reclaimed without re-walking the directory.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -635,17 +663,11 @@ pub fn count_orphan_timelapse_files(db: &DbHandle) -> Result<u64, AppError> {
     if !timelapses_dir.is_dir() {
         return Ok(0);
     }
-    let referenced: std::collections::HashSet<String> = {
+    let referenced = {
         let conn = db
             .lock()
             .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
-        let mut stmt = conn.prepare("SELECT DISTINCT trip_id FROM timelapse_jobs")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-        let mut s = std::collections::HashSet::new();
-        for r in rows {
-            s.insert(r?);
-        }
-        s
+        ReferencedTimelapses::load(&conn)?
     };
     let entries = match std::fs::read_dir(&timelapses_dir) {
         Ok(e) => e,
@@ -670,7 +692,7 @@ pub fn count_orphan_timelapse_files(db: &DbHandle) -> Result<u64, AppError> {
         if !is_uuid_shape(trip_id) {
             continue;
         }
-        if !referenced.contains(trip_id) {
+        if !referenced.contains(trip_id, filename) {
             count += 1;
         }
     }
@@ -735,17 +757,11 @@ fn sweep_orphan_files(
     // intentionally include pending/failed rows too — a row in any
     // state means the trip is still tracked and its file (if present)
     // should be left alone.
-    let referenced: std::collections::HashSet<String> = {
+    let referenced = {
         let conn = db
             .lock()
             .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
-        let mut stmt = conn.prepare("SELECT DISTINCT trip_id FROM timelapse_jobs")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-        let mut s = std::collections::HashSet::new();
-        for r in rows {
-            s.insert(r?);
-        }
-        s
+        ReferencedTimelapses::load(&conn)?
     };
 
     let mut summary = PruneSummary {
@@ -793,7 +809,7 @@ fn sweep_orphan_files(
                 continue;
             }
         }
-        if referenced.contains(trip_id) {
+        if referenced.contains(trip_id, filename) {
             continue;
         }
         let size = std::fs::metadata(&path).ok().map(|m| m.len()).unwrap_or(0);

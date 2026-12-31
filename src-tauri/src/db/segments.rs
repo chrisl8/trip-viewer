@@ -4,6 +4,7 @@ use std::path::Path;
 use rusqlite::{params, Connection};
 use uuid::Uuid;
 
+use crate::db::trip_changes;
 use crate::error::AppError;
 use crate::model::{Segment, Trip};
 use crate::paths;
@@ -447,6 +448,8 @@ pub fn persist_and_gc(
 ) -> Result<Vec<Trip>, AppError> {
     let tx = conn.transaction()?;
     let previous_gps_members = gps_memberships(&tx)?;
+    let before = trip_changes::Before::load(&tx)?;
+    trip_changes::keep_ids(&tx, &before, trips, scan_started_ms)?;
 
     // Apply user merges before persisting. A merge directive says
     // "fold absorbed_trip_id into primary_trip_id"; we relabel and
@@ -462,6 +465,8 @@ pub fn persist_and_gc(
             upsert_segment(&tx, seg, &trip.id.to_string(), scan_started_ms, archive_root)?;
         }
     }
+
+    let absorbed = trip_changes::absorb_joined_trips(&tx, &before, &coalesced)?;
 
     // Path-derived ids change after a move. Recognize only an unambiguous
     // replacement in this scan, so the old row does not become a ghost.
@@ -602,6 +607,7 @@ pub fn persist_and_gc(
             )?;
         }
     }
+    trip_changes::realign(&tx, &before, absorbed, &coalesced)?;
     tx.commit()?;
     Ok(coalesced)
 }

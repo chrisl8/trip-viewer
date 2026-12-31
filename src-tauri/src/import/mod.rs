@@ -3,6 +3,8 @@ pub(crate) mod config;
 pub(crate) mod discovery;
 pub(crate) mod diskspace;
 pub(crate) mod distribute;
+// Event selection for optional events-only SD card imports.
+pub(crate) mod events;
 pub(crate) mod hasher;
 pub(crate) mod logger;
 pub(crate) mod stage;
@@ -30,8 +32,9 @@ enum ImportKind {
     /// Every file is offered, and the folder is never changed.
     Folder,
     /// Only footage is copied. `delete` is the user's choice to delete it from
-    /// the card once it is safely copied.
-    Card { delete: bool },
+    /// the card once it is safely copied. `events_only` leaves everything but
+    /// events, and the clips around them, on the card.
+    Card { delete: bool, events_only: bool },
 }
 
 /// Managed state for the import pipeline.
@@ -88,6 +91,7 @@ pub async fn start_import(
     root_path: String,
     sources: Vec<ImportSource>,
     delete_from_card: bool,
+    events_only: bool,
 ) -> Result<(), AppError> {
     if state.running.swap(true, Ordering::SeqCst) {
         return Err(AppError::ImportAlreadyRunning);
@@ -96,7 +100,9 @@ pub async fn start_import(
     // SD-card import deletes copied files from the source. Check every source
     // before the pipeline starts, so an overlap can't delete files that are
     // already in the library or let one card be wiped before another is refused.
-    if let Err(e) = guard_sd_sources(&root_path, &sources) {
+    let checked = guard_sd_sources(&root_path, &sources)
+        .and_then(|()| if events_only { guard_events_only(&sources) } else { Ok(()) });
+    if let Err(e) = checked {
         // Release the running flag so the user can choose another library and retry.
         state.running.store(false, Ordering::SeqCst);
         return Err(e);
@@ -121,13 +127,27 @@ pub async fn start_import(
             &unknown_receiver,
             &root_path,
             &sources,
-            ImportKind::Card { delete: delete_from_card },
+            ImportKind::Card { delete: delete_from_card, events_only },
         );
         let _ = app.emit("import:complete", &result);
         running.store(false, Ordering::SeqCst);
     });
 
     Ok(())
+}
+
+/// Refuse an events-only import from a camera that doesn't mark its events. It
+/// would import nothing, and look as if there was nothing to import. The app
+/// doesn't offer it, so this is only a second check.
+fn guard_events_only(sources: &[ImportSource]) -> Result<(), AppError> {
+    match sources.iter().find(|s| !s.detected_kind.is_some_and(|k| k.marks_events())) {
+        None => Ok(()),
+        Some(source) => Err(AppError::Internal(format!(
+            "Trip Viewer can't tell which clips on {} are events, so it can't import only \
+             those. Nothing was imported.",
+            source.label
+        ))),
+    }
 }
 
 /// Cancel a running import.
@@ -196,6 +216,7 @@ pub async fn start_folder_import(
         file_count: 0,
         total_bytes: 0,
         detected_kind: None,
+        marks_events: false,
     };
 
     let cancel_flag = state.cancel_flag.clone();
@@ -443,6 +464,9 @@ fn process_source(
         kept_on_card: false,
         not_removed: vec![],
         files_left: 0,
+        events_only: false,
+        clips_left: 0,
+        photos_left: 0,
         unreadable: vec![],
         read_only: source.read_only,
         videos_moved: 0,
@@ -462,12 +486,14 @@ fn process_source(
     // An SD card's settings and other files stay on the card, so only
     // footage is copied. A folder import offers every file.
     let is_card = matches!(kind, ImportKind::Card { .. });
+    let events_only = matches!(kind, ImportKind::Card { events_only: true, .. });
     let footage_only = is_card;
-    let stage::Staged { manifest, left_out: files_left, unreadable } = match stage::stage_source(
+    let staged = match stage::stage_source(
         source,
         root_path,
         footage_only,
         cancel_flag,
+        events_only,
         app,
         logger,
     ) {
@@ -482,10 +508,14 @@ fn process_source(
             return result;
         }
     };
-    result.unreadable = unreadable;
+    result.unreadable = staged.unreadable;
+    result.events_only = events_only;
+    result.clips_left = staged.clips_left;
+    result.photos_left = staged.photos_left;
+    let manifest = staged.manifest;
 
     if is_card {
-        result.files_left = files_left;
+        result.files_left = staged.left_out;
     }
 
     // Before anything is deleted, and even without new clips: the camera
@@ -526,7 +556,7 @@ fn process_source(
                     .push(format!("Removing imported files from the card failed: {e}"));
             }
         }
-    } else if kind == (ImportKind::Card { delete: false }) {
+    } else if matches!(kind, ImportKind::Card { delete: false, .. }) {
         result.kept_on_card = true;
         logger.info("Nothing was removed from the card: the user chose to keep the files");
     } else if is_card && !result.unreadable.is_empty() {
@@ -552,8 +582,10 @@ fn process_source(
                 // Only for SD cards: a folder import may hold clips someone
                 // is keeping on purpose.
                 // Not after a failed read either: the card's last clip may be
-                // one that was skipped.
+                // one that was skipped. Nor after importing only events, when it
+                // may have stayed on the card.
                 if is_card
+                    && !events_only
                     && result.unreadable.is_empty()
                     && !cancel_flag.load(Ordering::Relaxed)
                 {
@@ -599,7 +631,7 @@ fn may_delete(
     gps_saved: bool,
     cancelled: bool,
 ) -> bool {
-    kind == (ImportKind::Card { delete: true })
+    matches!(kind, ImportKind::Card { delete: true, .. })
         && manifest.iter().all(|e| e.verified)
         && unreadable.is_empty()
         && gps_saved
@@ -769,6 +801,9 @@ fn error_result(msg: String, log_path: Option<String>) -> ImportResult {
             kept_on_card: false,
             not_removed: vec![],
             files_left: 0,
+            events_only: false,
+            clips_left: 0,
+            photos_left: 0,
             unreadable: vec![],
             read_only: false,
             videos_moved: 0,
@@ -797,6 +832,9 @@ fn cancelled_result(source: &ImportSource) -> SourceResult {
         kept_on_card: false,
         not_removed: vec![],
         files_left: 0,
+        events_only: false,
+        clips_left: 0,
+        photos_left: 0,
         unreadable: vec![],
         read_only: source.read_only,
         videos_moved: 0,
@@ -882,12 +920,23 @@ mod folder_import_tests {
             file_count: 1,
             total_bytes: 4,
             detected_kind: None,
+            marks_events: false,
         }
     }
 
     #[test]
+    fn events_only_is_refused_for_a_camera_that_does_not_mark_events() {
+        use crate::scan::naming::CameraKind;
+        let card = |kind| ImportSource { detected_kind: kind, ..sd_source(Path::new("/card")) };
+        let wolf = card(Some(CameraKind::WolfBox));
+        assert!(guard_events_only(std::slice::from_ref(&wolf)).is_ok());
+        assert!(guard_events_only(&[wolf.clone(), card(Some(CameraKind::Miltona))]).is_err());
+        assert!(guard_events_only(&[wolf, card(None)]).is_err());
+    }
+
+    #[test]
     fn deletes_only_from_a_card_when_chosen_and_everything_is_safe() {
-        let delete = ImportKind::Card { delete: true };
+        let delete = ImportKind::Card { delete: true, events_only: false };
         let card = sd_source(Path::new("/card"));
         let read_only = ImportSource { read_only: true, ..card.clone() };
         let entry = |verified| types::FileEntry {
@@ -902,7 +951,8 @@ mod folder_import_tests {
 
         assert!(may_delete(delete, &card, &good, &[], true, false));
 
-        assert!(!may_delete(ImportKind::Card { delete: false }, &card, &good, &[], true, false));
+        let keep = ImportKind::Card { delete: false, events_only: true };
+        assert!(!may_delete(keep, &card, &good, &[], true, false));
         assert!(!may_delete(ImportKind::Folder, &card, &good, &[], true, false));
         assert!(!may_delete(delete, &read_only, &good, &[], true, false));
         assert!(!may_delete(delete, &card, &[entry(true), entry(false)], &[], true, false));
