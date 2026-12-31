@@ -10,6 +10,12 @@ import { ConfirmDeleteDialog } from "../manage/ConfirmDeleteDialog";
 import { formatBytes, formatTripStart } from "../../utils/format";
 import { channelsFor } from "../../utils/timelapseChannels";
 import { keepVisible } from "../../utils/tripSelection";
+import {
+  availableRecordingModes,
+  filterTripsByRecordingMode,
+  MODE_LABELS,
+  type RecordingModeFilter,
+} from "../../utils/recordingMode";
 
 function formatDuration(trip: Trip): string {
   const total = trip.segments.reduce((sum, s) => sum + s.durationS, 0);
@@ -84,6 +90,21 @@ export function TripList() {
     (s) => s.librarySummary?.reclaimableTripIds ?? null,
   );
   const libraryFirstLoadDone = useStore((s) => s.libraryFirstLoadDone);
+  const archiveRoot = useStore((s) => s.currentArchive?.root);
+  // Session-only filter: every library initially shows all of its trips.
+  const [modeFilter, setModeFilter] = useState<RecordingModeFilter>("all");
+  const [filterArchive, setFilterArchive] = useState(archiveRoot);
+  const presentModes = useMemo(() => availableRecordingModes(trips), [trips]);
+
+  // Reset when switching libraries or when deletion removes the selected mode,
+  // so the sidebar can't remain filtered by a control that is no longer visible.
+  if (
+    filterArchive !== archiveRoot ||
+    (modeFilter !== "all" && !presentModes.includes(modeFilter))
+  ) {
+    setFilterArchive(archiveRoot);
+    setModeFilter("all");
+  }
   const [showMergeDialog, setShowMergeDialog] = useState(false);
   const [deleting, setDeleting] = useState<{
     kind: "trips" | "originals";
@@ -94,11 +115,20 @@ export function TripList() {
   const canMerge = selectedTrips.length >= 2;
   const originalsSelectable = selectedTrips.filter((t) => !t.archiveOnly);
 
+  const activeModeFilter: RecordingModeFilter =
+    filterArchive === archiveRoot &&
+    (modeFilter === "all" || presentModes.includes(modeFilter))
+      ? modeFilter
+      : "all";
+
   const visibleTrips = useMemo(() => {
-    if (!reclaimableFilter || !reclaimableIds) return trips;
+    // Apply both filters together; the existing selection effect then removes
+    // hidden trips from selection, keeping bulk merge and delete actions safe.
+    const filtered = filterTripsByRecordingMode(trips, activeModeFilter);
+    if (!reclaimableFilter || !reclaimableIds) return filtered;
     const allow = new Set(reclaimableIds);
-    return trips.filter((t) => allow.has(t.id));
-  }, [trips, reclaimableFilter, reclaimableIds]);
+    return filtered.filter((t) => allow.has(t.id));
+  }, [trips, reclaimableFilter, reclaimableIds, activeModeFilter]);
 
   // Never leave hidden trips selected: merge and delete act on the whole
   // selection, so the user must be able to see all of it.
@@ -157,6 +187,42 @@ export function TripList() {
 
   return (
     <>
+      {/* A filter is useful only when the library has more than one recording mode. */}
+      {presentModes.length > 1 && (
+        <div
+          role="group"
+          aria-label="Filter trips by recording mode"
+          className="flex flex-wrap gap-1 border-b border-neutral-800 px-2 py-2"
+        >
+          {(["all", ...presentModes] as RecordingModeFilter[]).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              aria-pressed={activeModeFilter === mode}
+              onClick={() => setModeFilter(mode)}
+              title={
+                mode === "all"
+                  ? "Show all trips"
+                  : `Show trips containing ${MODE_LABELS[mode].toLowerCase()} recordings`
+              }
+              className={clsx(
+                "rounded px-2 py-0.5 text-xs font-medium",
+                activeModeFilter === mode
+                  ? "bg-blue-600 text-white"
+                  : "bg-neutral-800 text-neutral-300 hover:bg-neutral-700",
+              )}
+            >
+              {MODE_LABELS[mode]}
+            </button>
+          ))}
+        </div>
+      )}
+      {/* Explain an empty result without changing the existing library-empty message. */}
+      {activeModeFilter !== "all" && visibleTrips.length === 0 && (
+        <p className="px-3 py-4 text-sm text-neutral-500">
+          No matching {MODE_LABELS[activeModeFilter].toLowerCase()} recordings.
+        </p>
+      )}
       {reclaimableFilter && (
         <div className="mx-2 mt-2 flex items-center gap-2 rounded-md border border-emerald-800 bg-emerald-950/60 px-2 py-1.5 text-xs text-emerald-200">
           <span className="flex-1">
