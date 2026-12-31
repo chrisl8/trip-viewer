@@ -69,7 +69,16 @@ struct Log {
 }
 
 /// `NO20261218-092259-008512F` → its key and the time in it.
+/// The A810 writes the full filename (`…B.MP4`), while the A410 leaves the
+/// extension out. Removing it here lets both reading and importing use the
+/// same key for the front and rear clips of a recording.
 fn clip_key(name: &str) -> Option<(&str, NaiveDateTime)> {
+    // Accept only the two MP4 spellings the A810 logs use; the checks below
+    // still reject other extensions and malformed names.
+    let name = name
+        .strip_suffix(".MP4")
+        .or_else(|| name.strip_suffix(".mp4"))
+        .unwrap_or(name);
     let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
     if !name.is_ascii() || name.len() < 20 {
         return None;
@@ -228,6 +237,21 @@ pub(super) fn points_for_clip(clip: &Path) -> Result<Vec<GpsPoint>, AppError> {
             let points = read_cached(&path)?.points(key);
             if points.len() > best.len() {
                 best = points;
+            }
+        }
+    }
+    // Older imports into some fork libraries treated GPS logs as unknown files
+    // and moved them to `Other/`. Look there only if the usual places had no
+    // route, so normal lookups don't read those folders.
+    if best.is_empty() {
+        for dir in clip.ancestors().skip(1).take(MAX_PARENTS) {
+            // `logs_in` still checks the GPSData name and header, ignoring
+            // unrelated files that may also be stored in `Other/`.
+            for path in logs_in(&dir.join("Other")) {
+                let points = read_cached(&path)?.points(key);
+                if points.len() > best.len() {
+                    best = points;
+                }
             }
         }
     }
@@ -478,5 +502,62 @@ mod tests {
             let points = points_for_clip(&videos.join(format!("{name}.MP4"))).unwrap();
             assert_eq!(points.len(), count, "{name}");
         }
+    }
+
+    #[test]
+    fn a810_logs_with_video_extensions_are_read_and_imported() {
+        let card = tempfile::tempdir().unwrap();
+        let archive = tempfile::tempdir().unwrap();
+        // The A810 reference log includes the video extension. Cover both
+        // spellings and a void fix, which must still be skipped.
+        let text = concat!(
+            "$V02\n",
+            "1779158456,A,40.759531,29.932674,20500,0,-85,1,44,NO20260519-134050-000000B.MP4,0,0,0\n",
+            "1779158457,A,40.759531,29.932674,20500,0,-92,2,43,NO20260519-134050-000000B.MP4,0,0,0\n",
+            "1779158459,A,40.759531,29.932674,20500,0,-80,4,37,NO20260519-134050-000000B.mp4,0,0,0\n",
+            "1779158460,V,0.000000,0.000000,0,0,0,0,0,NO20260519-134050-000000B.MP4,0,0,0\n",
+        );
+        fs::write(card.path().join("GPSData000001.txt"), text).unwrap();
+        let videos = card.path().join("Normal/Front");
+        fs::create_dir_all(&videos).unwrap();
+        // Front and rear clips of the same recording share the route.
+        for name in ["NO20260519-134050-000000F.MP4", "NO20260519-134050-000000B.MP4"] {
+            let points = points_for_clip(&videos.join(name)).unwrap();
+            assert_eq!(points.len(), 3);
+            assert_eq!((points[0].lat, points[0].lon), (40.759531, 29.932674));
+            assert_eq!(points[2].t_offset_s, 3.0);
+        }
+        // Import keeps the rows before anything is deleted, without
+        // duplicating them when the same card is imported again.
+        assert_eq!(save_logs(card.path(), archive.path()).unwrap(), Some(4));
+        assert_eq!(save_logs(card.path(), archive.path()).unwrap(), Some(0));
+        let imported = archive.path().join("Videos/NO20260519-134050-000000F.MP4");
+        assert_eq!(points_for_clip(&imported).unwrap().len(), 3);
+
+        // Existing A410 logs and clips are unchanged; other extensions or a
+        // repeated extension remain invalid.
+        assert_eq!(clip_key("NO20260519-134050-000000B"), clip_key("NO20260519-134050-000000B.MP4"));
+        assert!(clip_key("NO20260519-134050-000000B.txt").is_none());
+        assert!(clip_key("NO20260519-134050-000000B.MP4.MP4").is_none());
+    }
+
+    #[test]
+    fn reads_legacy_gps_logs_from_other_folder() {
+        let archive = tempfile::tempdir().unwrap();
+        let other = archive.path().join("Other");
+        fs::create_dir_all(&other).unwrap();
+        // An unrelated file must not become a GPS log just by being named
+        // like one; the valid log beside it is what older imports misplaced.
+        fs::write(other.join("GPSData000000.txt"), "not a GPS log").unwrap();
+        let name = clip(0);
+        fs::write(other.join("GPSData000001.txt"), format!("$V02\n{}", rows(&format!("{name}.MP4"), 0, 2))).unwrap();
+        let video = archive.path().join("Videos").join(format!("{name}.MP4"));
+        assert_eq!(points_for_clip(&video).unwrap().len(), 2);
+
+        // A route in the usual location still wins over the legacy fallback.
+        let saved = archive.path().join("GPS");
+        fs::create_dir_all(&saved).unwrap();
+        fs::write(saved.join(month_file(clip_key(&name).unwrap().1)), format!("$V02\n{}", rows(&name, 0, 3))).unwrap();
+        assert_eq!(points_for_clip(&video).unwrap().len(), 3);
     }
 }

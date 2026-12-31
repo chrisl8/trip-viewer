@@ -50,9 +50,11 @@ pub fn load(conn: &Connection, trip_id: &str) -> Result<Option<Vec<GpsPoint>>, A
 /// read again. This also replaces routes that v0.7.0 saved 4.5 s late. A
 /// refresh keeps the saved row if the originals are gone.
 pub fn mark_mai70_stale(conn: &Connection) -> Result<usize, AppError> {
+    // Include the legacy fork identifier: importing a 70mai log must also
+    // refresh saved routes of trips recorded by those older libraries.
     Ok(conn.execute(
         "UPDATE trip_gps SET parser_version = 0
-         WHERE trip_id IN (SELECT id FROM trips WHERE camera_kind = 'mai70')",
+         WHERE trip_id IN (SELECT id FROM trips WHERE camera_kind IN ('mai70', 'seventyMai'))",
         [],
     )?)
 }
@@ -297,4 +299,16 @@ mod tests {
         assert!(has_current(&conn, "trip", 2).unwrap());
     }
 
+    #[test]
+    fn a_new_log_also_makes_legacy_70mai_routes_stale() {
+        let db = open_in_memory().unwrap();
+        insert_trip(&db, "legacy");
+        let conn = db.lock().unwrap();
+        // Older fork libraries saved this identifier directly in the database.
+        conn.execute("UPDATE trips SET camera_kind = 'seventyMai' WHERE id = 'legacy'", [])
+            .unwrap();
+        upsert(&conn, "legacy", &[], 2).unwrap();
+        assert_eq!(mark_mai70_stale(&conn).unwrap(), 1);
+        assert!(!has_current(&conn, "legacy", 2).unwrap());
+    }
 }
