@@ -67,6 +67,7 @@ pub(crate) fn distribute_files(
         warnings: Vec::new(),
     };
     let mut unknowns: Vec<UnknownFile> = Vec::new();
+    let mut cut_short: Vec<String> = Vec::new();
     let total = manifest.len() as u32;
 
     for (i, entry) in manifest.iter().enumerate() {
@@ -111,8 +112,12 @@ pub(crate) fn distribute_files(
             let placed = place_avi(entry, &filename, root_path, recovering)?;
             result.avis_kept += u32::from(placed.kept);
             match placed.mp4 {
-                Mp4::Made(path) => {
+                Mp4::Made { path, incomplete } => {
                     logger.info(&format!("Made {} from {filename}", path.display()));
+                    if incomplete {
+                        logger.warn(&format!("{filename} was cut short or is damaged, so a part is missing from its MP4"));
+                        cut_short.push(filename);
+                    }
                     result.videos_moved += 1;
                     let day = parsed.start_time.format("%Y-%m-%d").to_string();
                     note_date(&mut result, day);
@@ -181,6 +186,8 @@ pub(crate) fn distribute_files(
         }
     }
 
+    result.warnings.extend(cut_short_warning(&cut_short));
+
     logger.info(&format!(
         "Distributed: {} videos, {} photos, {} duplicates skipped",
         result.videos_moved, result.photos_moved, result.dups_skipped
@@ -199,6 +206,20 @@ fn note_date(result: &mut DistributeResult, date: String) {
     }
 }
 
+/// One message for all of them: every time the car is switched off can cut
+/// short a clip of each camera.
+fn cut_short_warning(files: &[String]) -> Option<String> {
+    let what = match files.len() {
+        0 => return None,
+        1 => "1 recording was cut short or is damaged, so a part is missing from its video.".to_string(),
+        n => format!("{n} recordings were cut short or are damaged, so parts are missing from their videos."),
+    };
+    Some(format!(
+        "{what} This can happen when the camera loses power. The unchanged AVI files are in the \"{AVI_FOLDER}\" folder: {}",
+        files.join(", ")
+    ))
+}
+
 struct PlacedAvi {
     /// The AVI is new in the archive.
     kept: bool,
@@ -206,7 +227,8 @@ struct PlacedAvi {
 }
 
 enum Mp4 {
-    Made(PathBuf),
+    /// `incomplete` as in `avi::Converted`.
+    Made { path: PathBuf, incomplete: bool },
     /// An earlier import made it.
     Known,
     Failed(AppError),
@@ -240,7 +262,7 @@ fn place_avi(
         Mp4::Known
     } else {
         match avi::convert(&entry.staged_path, &entry.source_hash, &path) {
-            Ok(_) => Mp4::Made(path),
+            Ok(made) => Mp4::Made { path, incomplete: made.incomplete },
             Err(e) => Mp4::Failed(e),
         }
     };
@@ -524,7 +546,7 @@ mod avi_tests {
     fn keeps_the_avi_unchanged_and_makes_an_mp4_once() {
         let a = Archive::new();
         let first = a.import(&sample(1), false);
-        assert!(first.kept && matches!(first.mp4, Mp4::Made(p) if p == a.mp4("")));
+        assert!(first.kept && matches!(first.mp4, Mp4::Made { path, incomplete: false } if path == a.mp4("")));
         assert_eq!(fs::read(a.avi("")).unwrap(), sample(1));
 
         let again = a.import(&sample(1), false);
@@ -532,7 +554,7 @@ mod avi_tests {
 
         // Another recording with the same name.
         let other = a.import(&sample(2), false);
-        assert!(other.kept && matches!(other.mp4, Mp4::Made(p) if p == a.mp4("_1")));
+        assert!(other.kept && matches!(other.mp4, Mp4::Made { path, .. } if path == a.mp4("_1")));
         assert_eq!(fs::read(a.avi("_1")).unwrap(), sample(2));
         assert!(matches!(a.import(&sample(2), false).mp4, Mp4::Known));
         assert_eq!(fs::read_dir(a.0.path().join("Videos")).unwrap().count(), 2);
@@ -554,7 +576,7 @@ mod avi_tests {
         let a = Archive::new();
         a.import(&sample(1), false);
         fs::remove_file(a.mp4("")).unwrap();
-        assert!(matches!(a.import(&sample(1), false).mp4, Mp4::Made(_)));
+        assert!(matches!(a.import(&sample(1), false).mp4, Mp4::Made { .. }));
     }
 
     #[test]
@@ -564,6 +586,22 @@ mod avi_tests {
         assert!(a.import(&sample(1), false).kept);
         assert_eq!(fs::read(a.mp4("")).unwrap(), b"made with ffmpeg");
         assert!(a.mp4("_1").exists());
+    }
+
+    #[test]
+    fn a_recording_that_was_cut_short_is_kept_and_reported() {
+        let a = Archive::new();
+        let whole = sample(1);
+        let cut = &whole[..whole.len() - 20];
+        let placed = a.import(cut, false);
+        assert!(placed.kept && matches!(placed.mp4, Mp4::Made { incomplete: true, .. }));
+        assert_eq!(fs::read(a.avi("")).unwrap(), cut);
+
+        assert_eq!(cut_short_warning(&[]), None);
+        let one = cut_short_warning(&["a.avi".into()]).unwrap();
+        assert!(one.starts_with("1 recording was") && one.ends_with(": a.avi"));
+        let two = cut_short_warning(&["a.avi".into(), "b.avi".into()]).unwrap();
+        assert!(two.starts_with("2 recordings were") && two.ends_with(": a.avi, b.avi"));
     }
 
     #[test]

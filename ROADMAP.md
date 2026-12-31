@@ -66,3 +66,7 @@ An experiment, not a decision to switch. It asks whether the web engines are the
 **Go on only if** HEVC plays on every platform we support, and playback is clearly better than in the current app on the same computer and footage. If it's about the same, we stay with what we have.
 
 mpv comes before the other native options because it is a complete player made for embedding. WebKitGTK already uses GStreamer on Linux, and shipping it on Windows and macOS is more work. Precise sync between cameras is likely harder with LibVLC. FFmpeg only decodes, so we would have to write the player. `DESIGN.md` rejects an experimental Tauri plugin for mpv, not mpv itself.
+
+## Surround view export
+
+Asked for in [issue #7](https://github.com/chrisl8/trip-viewer/issues/7). Clip export will be able to save all four GM Surround Vision cameras in one video, arranged like the surround view in the player: front above rear, with the mirrors turned beside them. It adds a layout to the existing export, and comes after the encoding and sidebar pull requests that are waiting for review.

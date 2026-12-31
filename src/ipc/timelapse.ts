@@ -11,6 +11,8 @@ export type TimelapseJobScope = "newOnly" | "failedOnly" | "rebuildAll";
 export interface FfmpegCapabilities {
   version: string;
   nvencHevc: boolean;
+  /** ffmpeg's name for the AMD or Intel encoder that passed its test. */
+  hardwareEncoder: string | null;
 }
 
 export interface TimelapseSettings {
@@ -55,6 +57,8 @@ export interface TimelapseProgressEvent {
   total: number;
   done: number;
   failed: number;
+  /** See `TimelapseDoneEvent`. */
+  cpuRetries: number;
   /** How much of the running jobs is finished, counted in jobs. */
   inProgress: number;
   currentTripId: string | null;
@@ -66,6 +70,8 @@ export interface TimelapseDoneEvent {
   total: number;
   done: number;
   failed: number;
+  /** Part of `done`: the graphics card failed and the CPU made it instead. */
+  cpuRetries: number;
   cancelled: boolean;
 }
 
@@ -105,7 +111,7 @@ export function clearFfmpegQuarantine(path: string): Promise<void> {
   return invoke<void>("clear_ffmpeg_quarantine", { path });
 }
 
-/** `gpuFellBack`: NVENC worked when ffmpeg was set up but not now, so
+/** `gpuFellBack`: the graphics card worked when ffmpeg was set up but not now, so
  *  this run uses the much slower CPU encoder. */
 export function startTimelapse(
   args: StartTimelapseArgs,

@@ -234,6 +234,7 @@ function App() {
             total: e.total,
             done: 0,
             failed: 0,
+            cpuRetries: 0,
             inProgress: 0,
             currentTripId: null,
             currentTier: null,
