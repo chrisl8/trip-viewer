@@ -75,6 +75,16 @@ const REANCHOR_DRIFT_S = 0.5;
 const REANCHOR_COOLDOWN_MS = 2000;
 const ENABLE_DRIFT_REANCHOR = SKIP_DRIFT_CORRECTION;
 
+// Clips of one moment differ in length, by up to a second or by a lot when one
+// was cut off. play() on a video at its end starts it again from 0:00, so a
+// slave whose footage has run out must be left on its last frame. A seek past
+// the end can land a frame short of it.
+const END_MARGIN_S = 0.1;
+
+function isPastEnd(v: HTMLVideoElement, t: number): boolean {
+  return Number.isFinite(v.duration) && t >= v.duration - END_MARGIN_S;
+}
+
 interface WatchdogEntry {
   /** Last sampled `currentTime` for this video. */
   lastTime: number;
@@ -182,6 +192,7 @@ export class SyncEngine {
         // the master, so `currentTime = masterT` would be wrong. They're
         // kept in sync by free-run + the gap-check hold/resume instead.
         if (this.slaveGappy[i]) continue;
+        if (this.isFinished(slave, masterT)) continue;
         const drift = slave.currentTime - masterT;
         drifts.push({
           label: this.slaveLabels[i],
@@ -296,7 +307,32 @@ export class SyncEngine {
     this.gapPaused.delete(slave);
     if (Number.isFinite(fileTime)) slave.currentTime = fileTime;
     useStore.getState().setChannelGapped(this.slaveLabels[i], false);
-    if (playing && slave.paused) slave.play().catch(() => {});
+    if (playing && slave.paused) this.resumeSlave(slave, fileTime);
+  }
+
+  /** Play a slave from where it is, unless its footage has run out at `t`,
+   *  the position in its own file that matches the master's. */
+  private resumeSlave(slave: HTMLVideoElement, t: number): void {
+    if (isPastEnd(slave, t)) return;
+    // It ran slightly ahead and ended: without a seek it would start at 0:00.
+    if (isPastEnd(slave, slave.currentTime)) slave.currentTime = t;
+    slave.play().catch(() => {});
+  }
+
+  /** Out of footage at `t`, and already on its last frame. If it isn't there,
+   *  it still needs a seek: WebKitGTK sometimes restarts a video at 0:00 by
+   *  itself when it is played near its end. */
+  private isFinished(slave: HTMLVideoElement, t: number): boolean {
+    return isPastEnd(slave, t) && isPastEnd(slave, slave.currentTime);
+  }
+
+  /** Where slave `i` should be in its own file when the master is at
+   *  `masterT`. In a coverage gap, that is the edge of the gap. */
+  private slaveTime(i: number, masterT: number): number {
+    const curve = this.slaveCurves[i];
+    if (!curve?.length || !this.masterCurve?.length) return masterT;
+    const { fileTime } = coverageAt(fileToConcat(masterT, this.masterCurve), curve);
+    return Number.isFinite(fileTime) ? fileTime : masterT;
   }
 
   private attachPauseGuard(): void {
@@ -345,6 +381,8 @@ export class SyncEngine {
       if (!useStore.getState().isPlaying) return;
       this.checkOne(this.master, "master");
       for (let i = 0; i < this.slaves.length; i++) {
+        // Kicking one that is out of footage would restart it at 0:00.
+        if (isPastEnd(this.slaves[i], this.slaves[i].currentTime)) continue;
         this.checkOne(this.slaves[i], this.slaveLabels[i]);
       }
     }, WATCHDOG_INTERVAL_MS);
@@ -467,6 +505,7 @@ export class SyncEngine {
           target = cov.fileTime;
         }
 
+        if (this.isFinished(slave, target)) continue;
         const drift = Math.abs(slave.currentTime - target);
         const needsResume = slave.paused;
         if (!needsResume && drift <= REANCHOR_DRIFT_S) continue;
@@ -477,7 +516,7 @@ export class SyncEngine {
           continue;
         lastActionAt.set(slave, now);
         if (drift > REANCHOR_DRIFT_S) slave.currentTime = target;
-        if (needsResume) slave.play().catch(() => {});
+        if (needsResume) this.resumeSlave(slave, target);
       }
     }, REANCHOR_INTERVAL_MS);
     this.cleanups.push(() => clearInterval(handle));
@@ -514,6 +553,13 @@ export class SyncEngine {
     // Pause must remain available while a decoder's play Promise is pending.
     useStore.getState().setIsPlaying(true);
     try {
+      // Playing again after the end starts over. Send every camera back, or a
+      // longer clip stays at its end. It may still be running, so hold it
+      // until all of them can start together.
+      if (this.master.ended) {
+        this.slaves.forEach((s) => s.pause());
+        this.seek(0);
+      }
       const speed = useStore.getState().speed;
       this.master.playbackRate = speed;
       this.slaves.forEach((s) => (s.playbackRate = speed));
@@ -527,11 +573,10 @@ export class SyncEngine {
       // Start every live pipeline in the same turn; waiting for the master
       // first lets a slow decoder leave the other cameras behind.
       const masterStart = this.master.play();
-      void Promise.allSettled(
-        this.slaves.map((s, i) =>
-          this.slaveInGap[i] || s.seeking ? Promise.resolve() : s.play(),
-        ),
-      );
+      this.slaves.forEach((s, i) => {
+        if (this.slaveInGap[i] || s.seeking) return;
+        this.resumeSlave(s, this.slaveTime(i, this.master.currentTime));
+      });
       await masterStart;
       if (this.disposed || generation !== this.transportGeneration) return;
       this.startPending = false;
@@ -575,8 +620,15 @@ export class SyncEngine {
 
     if (!this.masterCurve || this.masterCurve.length === 0) {
       // Original mode: all channels share the segment-local axis.
-      this.slaves.forEach((s) => (s.currentTime = clamped));
-      useStore.getState().setCurrentTime(clamped);
+      const { isPlaying, setCurrentTime } = useStore.getState();
+      this.slaves.forEach((s) => {
+        s.currentTime = clamped;
+        // A clip that had ended is paused, and doesn't start by itself.
+        if (isPlaying && s.paused && !this.pauseIntentional) {
+          this.resumeSlave(s, clamped);
+        }
+      });
+      setCurrentTime(clamped);
       return;
     }
 
@@ -598,7 +650,7 @@ export class SyncEngine {
       if (cov.covered) {
         this.gapPaused.delete(slave);
         if (playing && slave.paused && !this.pauseIntentional) {
-          slave.play().catch(() => {});
+          this.resumeSlave(slave, cov.fileTime);
         }
       } else {
         this.gapPaused.add(slave);

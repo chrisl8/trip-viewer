@@ -341,3 +341,99 @@ describe("SyncEngine playback lifecycle", () => {
   });
 
 });
+
+describe("SyncEngine with a camera whose clip is shorter", () => {
+  // Like a browser: playing from the end starts again at 0:00.
+  function shortClip(duration: number) {
+    const video = new FakeVideo();
+    video.duration = duration;
+    let time = 0;
+    Object.defineProperty(video, "currentTime", {
+      get: () => time,
+      set: (t: number) => {
+        time = Math.min(t, duration);
+        video.ended = time >= duration;
+      },
+    });
+    video.play = vi.fn(() => {
+      if (video.ended) video.currentTime = 0;
+      video.paused = false;
+      return Promise.resolve();
+    });
+    return video;
+  }
+
+  it("leaves it on its last frame when playing past its end", async () => {
+    const master = new FakeVideo();
+    const rear = shortClip(15);
+    const engine = engineFor(master, [rear]);
+    engine.seek(30);
+    await engine.play();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(master.paused).toBe(false);
+    expect(rear.play).not.toHaveBeenCalled();
+    expect(rear.currentTime).toBe(15);
+  });
+
+  it("leaves it there when a seek stops a frame short of the end", async () => {
+    const master = new FakeVideo();
+    const rear = shortClip(15);
+    const engine = engineFor(master, [rear]);
+    engine.seek(30);
+    rear.currentTime = 14.97;
+    await engine.play();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(rear.play).not.toHaveBeenCalled();
+  });
+
+  it("starts it again right away when jumping back into its clip", async () => {
+    const master = new FakeVideo();
+    const rear = shortClip(15);
+    const engine = engineFor(master, [rear]);
+    engine.seek(30);
+    await engine.play();
+    engine.seek(5);
+    expect(rear.paused).toBe(false);
+    expect(rear.currentTime).toBe(5);
+  });
+
+  it("puts it back on its last frame if the browser restarts it", async () => {
+    const master = new FakeVideo();
+    const rear = shortClip(15);
+    const engine = engineFor(master, [rear]);
+    engine.seek(30);
+    await engine.play();
+    rear.currentTime = 0.4;
+    rear.paused = false;
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(rear.currentTime).toBe(15);
+  });
+
+  it("rejoins the master if it ended slightly early", async () => {
+    const master = new FakeVideo();
+    const rear = shortClip(15);
+    const engine = engineFor(master, [rear]);
+    master.currentTime = 14.5;
+    rear.currentTime = 15;
+    await engine.play();
+    expect(rear.paused).toBe(false);
+    expect(rear.currentTime).toBe(14.5);
+  });
+
+  it("sends every camera to the start when playing again after the end", async () => {
+    const master = shortClip(20);
+    const longer = shortClip(21);
+    const shorter = shortClip(19);
+    const engine = engineFor(master, [longer, shorter]);
+    master.currentTime = 20;
+    longer.currentTime = 20.5;
+    longer.paused = false; // still running
+    shorter.currentTime = 19;
+    await engine.play();
+    for (const video of [master, longer, shorter]) {
+      expect(video.currentTime).toBe(0);
+      expect(video.paused).toBe(false);
+    }
+    expect(longer.pause).toHaveBeenCalledOnce();
+  });
+});
