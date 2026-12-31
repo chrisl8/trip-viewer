@@ -18,6 +18,9 @@ pub struct ImportSource {
     /// folder manually and we haven't probed its shape yet.
     #[serde(default)]
     pub detected_kind: Option<CameraKind>,
+    /// Whether the user can choose to import only events from it.
+    #[serde(default)]
+    pub marks_events: bool,
 }
 
 // ── Progress Events (Rust → Frontend) ──
@@ -104,6 +107,11 @@ pub struct SourceResult {
     pub not_removed: Vec<String>,
     /// Files that aren't footage, left on an SD card.
     pub files_left: u32,
+    /// Only events were imported, and this many other clips and photos are
+    /// still on the card.
+    pub events_only: bool,
+    pub clips_left: u32,
+    pub photos_left: u32,
     /// Files that couldn't be read, with the reason. If there are any, nothing
     /// is deleted from the card.
     pub unreadable: Vec<String>,

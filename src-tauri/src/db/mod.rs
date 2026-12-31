@@ -12,6 +12,7 @@ pub mod segments;
 pub mod settings;
 pub mod tags;
 pub mod timelapse_jobs;
+mod trip_changes;
 pub mod trip_gps;
 
 /// Bundles a per-archive SQLite connection with the archive root path it

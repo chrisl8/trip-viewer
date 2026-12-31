@@ -18,8 +18,14 @@ export function startImport(
   rootPath: string,
   sources: ImportSource[],
   deleteFromCard: boolean,
+  eventsOnly: boolean,
 ): Promise<void> {
-  return invoke("start_import", { rootPath, sources, deleteFromCard });
+  return invoke("start_import", {
+    rootPath,
+    sources,
+    deleteFromCard,
+    eventsOnly,
+  });
 }
 
 /** The last choice in the SD card import dialog. */

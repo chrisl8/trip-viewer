@@ -93,6 +93,7 @@ pub fn find_sd_cards() -> Result<Vec<ImportSource>, AppError> {
             file_count,
             total_bytes,
             detected_kind: Some(detected_kind),
+            marks_events: detected_kind.marks_events(),
         });
     }
 
@@ -185,6 +186,7 @@ fn scan_linux_mount_roots(roots: &[std::path::PathBuf]) -> Vec<ImportSource> {
                 file_count,
                 total_bytes,
                 detected_kind: Some(kind),
+                marks_events: kind.marks_events(),
             });
         }
     }

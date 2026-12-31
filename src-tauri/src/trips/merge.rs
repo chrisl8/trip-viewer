@@ -1264,7 +1264,7 @@ fn merge_speed_curves(inputs: &[&JobRow]) -> String {
     crate::timelapse::speed_curve::serialize_curve(&merged)
 }
 
-fn rewrite_trip_id_columns(
+pub(crate) fn rewrite_trip_id_columns(
     tx: &Connection,
     primary: &str,
     absorbed: &[String],
@@ -1355,7 +1355,7 @@ fn rebuild_primary_trip_row(tx: &Connection, primary: &str) -> Result<(), AppErr
     Ok(())
 }
 
-fn delete_absorbed_trip_rows(tx: &Connection, absorbed: &[String]) -> Result<(), AppError> {
+pub(crate) fn delete_absorbed_trip_rows(tx: &Connection, absorbed: &[String]) -> Result<(), AppError> {
     if absorbed.is_empty() {
         return Ok(());
     }

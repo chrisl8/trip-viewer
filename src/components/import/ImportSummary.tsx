@@ -1,6 +1,26 @@
 import { useStore } from "../../state/store";
 import { scanFolder } from "../../ipc/scanner";
 import { formatBytes } from "../../utils/format";
+import { plural } from "../../utils/tripSummary";
+import type { SourceResult } from "../../types/import";
+
+/** After an events-only import, what someone would lose by clearing the card. */
+function LeftOnCard({ source }: { source: SourceResult }) {
+  const left = [
+    source.clipsLeft > 0 && plural(source.clipsLeft, "clip"),
+    source.photosLeft > 0 && plural(source.photosLeft, "photo"),
+  ].filter(Boolean);
+  if (left.length === 0) return null;
+  const one = source.clipsLeft + source.photosLeft === 1;
+  return (
+    <p className="mt-2 text-xs text-yellow-400">
+      {left.join(" and ")} {one ? "is" : "are"} still on the card and not in your
+      library, because you chose to import only events. To keep{" "}
+      {one ? "it" : "them"}, import again without that option before you format
+      the card or the camera records over {one ? "it" : "them"}.
+    </p>
+  );
+}
 
 export function ImportSummary() {
   const importStatus = useStore((s) => s.importStatus);
@@ -41,7 +61,9 @@ export function ImportSummary() {
             ? "Import Didn't Finish"
             : result.sources.some((src) => src.unreadable.length > 0)
               ? "Import Finished With Problems"
-              : "Import Complete"}
+              : result.sources.some((src) => src.eventsOnly)
+                ? "Events Imported"
+                : "Import Complete"}
         </h2>
 
         <div className="space-y-3">
@@ -64,7 +86,11 @@ export function ImportSummary() {
               {src.error ? (
                 <div className="text-red-400">{src.error}</div>
               ) : src.noFiles ? (
-                <div className="text-neutral-500">No files found</div>
+                <div className="text-neutral-500">
+                  {src.eventsOnly && src.clipsLeft > 0
+                    ? "No events found, so nothing was imported"
+                    : "No files found"}
+                </div>
               ) : (
                 <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
                   <span className="text-neutral-400">Files staged</span>
@@ -125,6 +151,8 @@ export function ImportSummary() {
                   )}
                 </div>
               )}
+
+              {!src.error && src.eventsOnly && <LeftOnCard source={src} />}
 
               {src.avisKept > 0 && (
                 <p className="mt-2 text-xs text-neutral-400">
