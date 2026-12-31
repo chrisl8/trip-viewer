@@ -83,7 +83,7 @@ It downloads that branch from GitHub into a temporary folder, runs clippy and al
 
 Nothing starts them for a pull request, so run them before merging one, with `refs/pull/<number>/merge` in place of `main`. That runs its code under your account on the Mac that holds the signing secrets, so read a stranger's pull request first.
 
-**Playback** isn't covered by any of the above: none of them opens the app. If you have the private test footage, run this on Linux before tagging. It plays a real trip in a virtual display and takes about a minute:
+**Playback** isn't covered by any of the above: none of them opens the app. If you have the private test footage, run this on Linux before tagging. It plays a real trip in a virtual display, at full speed and from a pretend slow drive, and takes 2-3 minutes:
 
 ```bash
 python3 scripts/playback-test.py

@@ -25,6 +25,8 @@ mod scans;
 mod startup;
 mod storage;
 mod tags;
+#[cfg(all(debug_assertions, not(target_os = "windows")))]
+mod test_disk;
 mod timelapse;
 mod trips;
 mod repair;
