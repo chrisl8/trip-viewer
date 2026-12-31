@@ -30,6 +30,8 @@ mod video_display;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod video_server;
 mod window_fit;
+#[cfg(target_os = "linux")]
+mod window_size;
 
 /// Tauri state wrapping the loopback video server port.
 /// On Windows this is always 0 and the frontend falls back to Tauri's
@@ -90,9 +92,15 @@ fn install_panic_hook(log_dir: std::path::PathBuf) {
 
 /// Persist window size/position across runs. Skip VISIBLE so a window
 /// closed while hidden (e.g., after a crash) doesn't come back invisible.
+/// On Linux, `window_size` handles the size.
 fn window_state_flags() -> tauri_plugin_window_state::StateFlags {
     use tauri_plugin_window_state::StateFlags;
-    StateFlags::all() - StateFlags::VISIBLE
+    let flags = StateFlags::all() - StateFlags::VISIBLE;
+    if cfg!(target_os = "linux") {
+        flags - StateFlags::SIZE
+    } else {
+        flags
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -111,7 +119,10 @@ pub fn run() {
 
     let window_state_flags = window_state_flags();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "linux")]
+    let builder = builder.plugin(window_size::plugin());
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -231,6 +242,15 @@ pub fn run() {
             let startup_state = startup::new_state();
             app.manage(startup_state.clone());
             if let Some(window) = app.get_webview_window("main") {
+                // 0. On Linux the size comes first, so that un-maximizing later
+                //    returns to it.
+                #[cfg(target_os = "linux")]
+                let sized = window_size::restore(&window).unwrap_or_else(|e| {
+                    eprintln!("[window-size] failed to restore: {e}");
+                    false
+                });
+                #[cfg(not(target_os = "linux"))]
+                let sized = false;
                 // 1. Restore saved position/size/maximized first so the fit
                 //    clamp runs against the real geometry the user expects.
                 if let Err(e) = window.restore_state(window_state_flags) {
@@ -238,8 +258,10 @@ pub fn run() {
                 }
                 // 2. Clamp to the current monitor's work area if the restored
                 //    (or default) size is too large. A no-op when maximized.
-                if let Err(e) = window_fit::fit_to_work_area(&window) {
-                    eprintln!("[window-fit] failed to clamp window: {e}");
+                if !sized {
+                    if let Err(e) = window_fit::fit_to_work_area(&window) {
+                        eprintln!("[window-fit] failed to clamp window: {e}");
+                    }
                 }
                 // 3. Show last, so the user never sees an intermediate state.
                 if let Err(e) = window.show() {

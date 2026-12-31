@@ -69,6 +69,7 @@ Trip Viewer is a **Tauri v2** desktop app: Rust backend (`src-tauri/src/`) commu
 - **`repair.rs`** — makes a Wolf Box clip playable that was cut off by pulled power or card, by writing the missing MP4 index. The unfinished file format is described at the top. After changing it, run the ignored tests (`cargo test --manifest-path src-tauri/Cargo.toml repair:: -- --include-ignored`), which compare against real clips.
 - **`avi.rs`** — makes an MP4 of a GM Surround Vision Recorder's AVI (H.264) without re-encoding or ffmpeg, compares every frame, and stores the AVI's SHA-256 in the MP4. After changing it, run the ignored test on the real clips (`AVI_CLIPS` and `AVI_OUT`, see the test).
 - **`avi_originals.rs`** — lists and removes the kept AVIs. An AVI belongs to a video only if its SHA-256 matches the one in the MP4, never by name alone. `deletion::trash_files` trashes a video's AVI first, so deletes need no second step.
+- **`window_size.rs`** — saves and restores the window's size on Linux. The window-state plugin does it elsewhere; on Wayland its size includes the title bar and shadow, so the window grew at every launch.
 - **`speed_unit.rs`** — km/h or mph. "Automatic" follows the region in the system's locale, not its language, and stays with mph when there is no region.
 - **`flatpak.rs`** — what differs inside a Flatpak (built by `flatpak/build.sh`): no self-update, ffmpeg from the runtime, trash through the desktop. Always delete with `flatpak::move_to_trash`, never `trash::delete`.
 - **`error.rs`** — `AppError` enum with `thiserror`; implements `Serialize` for automatic JSON conversion to the frontend.
@@ -115,6 +116,7 @@ The SD card import pipeline in `src-tauri/src/import/` has strict safety guarant
 3. Audio follows `isMaster` prop (which tracks `primaryChannel`); sync timing is always driven by the master ref (front when the dashcam has one, otherwise the first channel).
 4. On trip/segment change, `primaryChannel` resets to `null` in the store action; `VideoGrid` then sets it to the new segment's master channel.
 5. GM's four surround cameras start in their own layout (`surroundLayout.ts`): front above rear, with the mirrors turned beside them. Clicking one switches to the normal layout. Only the placement and CSS change, so the `<video>` elements stay mounted.
+6. `ChannelPanel` sets a video's `src` itself, not through JSX, so it can first copy the old picture to a canvas. That canvas covers the `<video>` until the new clip has a picture; without it, every clip change is black for about a second on Linux. A picture is never held when the trip changes.
 
 ## Event system (Rust → frontend)
 

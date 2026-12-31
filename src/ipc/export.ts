@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { save } from "@tauri-apps/plugin-dialog";
+import { oneFileWindow } from "../utils/oneFileWindow";
 import type { CameraKind } from "../types/model";
 
 export type ExportLayout = "side" | "pip";
@@ -103,10 +104,12 @@ export function onExportDone(
 export async function pickExportPath(
   defaultName: string,
 ): Promise<string | null> {
-  const selected = await save({
-    title: "Export clip",
-    defaultPath: defaultName,
-    filters: [{ name: "MP4 video", extensions: ["mp4"] }],
-  });
+  const selected = await oneFileWindow(() =>
+    save({
+      title: "Export clip",
+      defaultPath: defaultName,
+      filters: [{ name: "MP4 video", extensions: ["mp4"] }],
+    }),
+  );
   return selected ?? null;
 }

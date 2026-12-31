@@ -354,6 +354,7 @@ fn restart(app: &tauri::AppHandle) -> Result<(), AppError> {
     if let Err(e) = app.save_window_state(crate::window_state_flags()) {
         eprintln!("[video-display] could not save window state: {e}");
     }
+    crate::window_size::save(app);
     let mut args = std::env::args_os();
     let arg0 = args.next().unwrap_or_default();
     // `--safe-video` was for getting here; keeping it would ignore the

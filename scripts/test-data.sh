@@ -35,6 +35,7 @@ MASTER=$ROOT/master
 WORK=$ROOT/work
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 SETTINGS=${XDG_DATA_HOME:-$HOME/.local/share}/com.tripviewer.app/settings.json
+CONFIG=${XDG_CONFIG_HOME:-$HOME/.config}/com.tripviewer.app
 ME=$(id -un)
 
 die() { echo "test-data: $*" >&2; exit 1; }
@@ -249,7 +250,11 @@ run_app() {
   else
     [[ -d $a ]] || die "no archive called '$name'"
   fi
-  mkdir -p "$profile"/{data/com.tripviewer.app,cache}
+  mkdir -p "$profile"/{data/com.tripviewer.app,cache,config}
+  # The app saves its window size here. Only this folder is replaced, so the
+  # desktop's own settings still apply.
+  mkdir -p "$CONFIG"
+  box+=(--bind "$profile/config" "$CONFIG")
   while IFS= read -r real; do
     [[ ! -d $real ]] || box+=(--tmpfs "$real")
   done < <(python3 -I - "$SETTINGS" "$profile/data/com.tripviewer.app/settings.json" "$a" <<'PY'
