@@ -221,7 +221,7 @@ fn run_inner(
         // `ctx` borrow stays live for every reader.
         let next_index = AtomicUsize::new(0);
         let ctx_ref: &TripEncodeContext = &ctx;
-        let jobs = group_shared_decodes(chunk, encoder.uses_gpu());
+        let jobs = group_shared_decodes(chunk, encoder.uses_nvenc());
         thread::scope(|s| {
             for worker in 0..pool_size {
                 let (progress, jobs) = (&progress, &jobs);
@@ -506,14 +506,36 @@ fn process_job(
 
     for ((item, p), args) in prepared.iter().zip(&args) {
         let started = Instant::now();
-        let result = if cancel.load(Ordering::Relaxed) {
-            Err(AppError::Internal("cancelled".into()))
-        } else {
-            ffmpeg::encode_trip_channel(args, cancel)
-        };
-        outcomes.push(finish_item(db, item, p, encoder, caps, started.elapsed(), result));
+        let (used_encoder, result) = encode_with_cpu_retry(args, cancel);
+        outcomes.push(finish_item(db, item, p, used_encoder, caps, started.elapsed(), result));
     }
     outcomes
+}
+
+fn encode_with_cpu_retry(
+    args: &EncodeArgs<'_>,
+    cancel: &CancelFlag,
+) -> (Encoder, Result<PathBuf, AppError>) {
+    if cancel.load(Ordering::Relaxed) {
+        return (args.encoder, Err(AppError::Internal("cancelled".into())));
+    }
+    let result = ffmpeg::encode_trip_channel(args, cancel);
+    if args.encoder.has_cpu_retry() && result.is_err() && !cancel.load(Ordering::Relaxed) {
+        if let Err(error) = &result {
+            eprintln!(
+                "[timelapse] {} encode failed for {} {}; retrying with libx265: {error}",
+                args.encoder.as_str(), args.tier.as_str(), args.channel.as_str(),
+            );
+        }
+        (args.progress)(0.0);
+        let fallback = EncodeArgs {
+            encoder: Encoder::LibX265,
+            cpu_pool_threads: Some(1),
+            ..*args
+        };
+        return (fallback.encoder, ffmpeg::encode_trip_channel(&fallback, cancel));
+    }
+    (args.encoder, result)
 }
 
 /// Everything one encode needs, worked out from the trip.
@@ -1422,6 +1444,49 @@ mod tests {
             altitude_m: 0.0,
             fix_ok: true,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_encoder_retries_on_cpu_but_does_not_retry_after_cancel() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("mock-ffmpeg");
+        std::fs::write(&executable, r#"#!/bin/sh
+for arg do
+    [ "$arg" != hevc_vaapi ] || exit 1
+    case "$arg" in *.mp4) output=$arg;; esac
+done
+printf 'software output' > "$output"
+"#).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let sources = [dir.path().join("source.mp4").to_string_lossy().into_owned()];
+        let output = dir.path().join("output.mp4");
+        let gate = GpuGate::new(|_| {});
+        let cancel = new_cancel_flag();
+        let args = EncodeArgs {
+            ffmpeg_path: executable.to_str().unwrap(),
+            source_paths: &sources,
+            output_path: &output,
+            tier: Tier::Tier8x,
+            channel: Channel::Front,
+            encoder: Encoder::HevcVaapi { node: 128 },
+            curve: &[],
+            scratch_dir: &dir.path().join("scratch"),
+            cpu_pool_threads: None,
+            software_input: false,
+            gpu_gate: &gate,
+            progress: &|_| {},
+        };
+        let (used, result) = encode_with_cpu_retry(&args, &cancel);
+        assert!(matches!(used, Encoder::LibX265));
+        assert_eq!(result.unwrap(), output);
+        assert_eq!(std::fs::read(&output).unwrap(), b"software output");
+        cancel.store(true, Ordering::Relaxed);
+        let (used, result) = encode_with_cpu_retry(&args, &cancel);
+        assert!(matches!(used, Encoder::HevcVaapi { .. }));
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&output).unwrap(), b"software output");
     }
 
     #[test]

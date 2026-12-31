@@ -11,6 +11,7 @@ export type TimelapseJobScope = "newOnly" | "failedOnly" | "rebuildAll";
 export interface FfmpegCapabilities {
   version: string;
   nvencHevc: boolean;
+  hardwareEncoder?: string | null;
 }
 
 export interface TimelapseSettings {

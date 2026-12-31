@@ -41,6 +41,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub nvenc_hevc: Option<bool>,
     #[serde(default)]
+    pub ffmpeg_hardware_encoder: Option<String>,
+    #[serde(default)]
     pub timelapse_max_concurrent_jobs: Option<u32>,
     #[serde(default)]
     pub recent_archives: Vec<RecentArchive>,
