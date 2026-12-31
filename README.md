@@ -115,7 +115,7 @@ If your dashcam uses a different naming convention, [open an issue](https://gith
 
 Trip Viewer is better because of the people who have given their time and code to it. Thank you!
 
-- **[@Marcus-P](https://github.com/Marcus-P)** — VIOFO camera support, clicking the route to jump there, zooming in on paused video, more reliable playback, safer saved GPS routes, clearer event clips, and checking that an NVIDIA card can really encode before using it
+- **[@Marcus-P](https://github.com/Marcus-P)** — VIOFO camera support, clicking the route to jump there, smoother jumps between clips, faster library scans, zooming in on paused video, more reliable playback, safer saved GPS routes, clearer event clips, and checking that an NVIDIA card can really encode before using it
 - **[@Gbilato](https://github.com/Gbilato)** — exporting a clip as one video with all its cameras, and 70mai T800 support, including GPS
 - **[@gubiq](https://github.com/gubiq)** — smoother video in the Linux AppImage, by using the computer's own video drivers
 - **[@alinnastac](https://github.com/alinnastac)** — the first version of VIOFO support, and testing it with an A129 Duo
