@@ -355,7 +355,8 @@ fn run_pipeline(
 
     // Release lock
     release_lock(&lock_path);
-    logger.info("Import complete");
+    let stopped = results.iter().any(|r| r.error.is_some());
+    logger.info(if stopped { "Import ended with errors" } else { "Import complete" });
 
     ImportResult {
         sources: results,
@@ -385,6 +386,7 @@ fn process_source(
         bytes_staged: 0,
         source_wiped: false,
         files_left: 0,
+        unreadable: vec![],
         read_only: source.read_only,
         videos_moved: 0,
         photos_moved: 0,
@@ -403,7 +405,7 @@ fn process_source(
     // An SD card's settings and other files stay on the card, so only
     // footage is copied. A folder import offers every file.
     let footage_only = wipe_eligible;
-    let (manifest, files_left) = match stage::stage_source(
+    let stage::Staged { manifest, left_out: files_left, unreadable } = match stage::stage_source(
         source,
         root_path,
         footage_only,
@@ -413,10 +415,16 @@ fn process_source(
     ) {
         Ok(m) => m,
         Err(e) => {
-            result.error = Some(e.to_string());
+            let e = match e {
+                AppError::Internal(why) => why,
+                e => e.to_string(),
+            };
+            logger.error(&format!("Import of {} stopped: {e}", source.label));
+            result.error = Some(e);
             return result;
         }
     };
+    result.unreadable = unreadable;
 
     if wipe_eligible {
         result.files_left = files_left;
@@ -434,17 +442,24 @@ fn process_source(
     }
 
     if manifest.is_empty() {
-        result.no_files = true;
+        if result.unreadable.is_empty() {
+            result.no_files = true;
+        } else {
+            result.error = Some("None of the files could be read.".into());
+        }
         return result;
     }
 
     result.files_staged = manifest.len() as u32;
     result.bytes_staged = manifest.iter().map(|e| e.size).sum();
 
-    // Phase 3: Wipe (only if eligible, all verified, not cancelled, not read-only)
+    // Phase 3: Wipe (only if eligible, all verified, nothing unreadable, not
+    // cancelled, not read-only). A card with a file that can't be read may be
+    // failing, so all of it stays.
     let all_verified = manifest.iter().all(|e| e.verified);
     if wipe_eligible
         && all_verified
+        && result.unreadable.is_empty()
         && gps_saved.is_ok()
         && !cancel_flag.load(Ordering::Relaxed)
         && !source.read_only
@@ -461,6 +476,8 @@ fn process_source(
                     .push(format!("Removing imported files from the card failed: {e}"));
             }
         }
+    } else if wipe_eligible && !result.unreadable.is_empty() {
+        logger.info("Nothing was removed from the card: some files couldn't be read");
     } else if wipe_eligible && source.read_only {
         logger.info("Skipping wipe: source is read-only");
     } else if !wipe_eligible {
@@ -485,7 +502,12 @@ fn process_source(
 
                 // Only for SD cards: a folder import may hold clips someone
                 // is keeping on purpose.
-                if wipe_eligible && !cancel_flag.load(Ordering::Relaxed) {
+                // Not after a failed read either: the card's last clip may be
+                // one that was skipped.
+                if wipe_eligible
+                    && result.unreadable.is_empty()
+                    && !cancel_flag.load(Ordering::Relaxed)
+                {
                     trash_unfinished(&manifest, &dr.placed_videos, app, logger, &mut result);
                 }
 
@@ -495,6 +517,7 @@ fn process_source(
                 }
             }
             Err(e) => {
+                logger.error(&format!("Distribute failed: {e}"));
                 result.error = Some(format!("Distribute failed: {e}"));
                 return result;
             }
@@ -675,6 +698,7 @@ fn error_result(msg: String, log_path: Option<String>) -> ImportResult {
             bytes_staged: 0,
             source_wiped: false,
             files_left: 0,
+            unreadable: vec![],
             read_only: false,
             videos_moved: 0,
             photos_moved: 0,
@@ -700,6 +724,7 @@ fn cancelled_result(source: &ImportSource) -> SourceResult {
         bytes_staged: 0,
         source_wiped: false,
         files_left: 0,
+        unreadable: vec![],
         read_only: source.read_only,
         videos_moved: 0,
         photos_moved: 0,

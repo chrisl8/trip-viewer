@@ -3,6 +3,7 @@ use crate::import::config::ImportConfig;
 use crate::import::discovery::is_skipped_dir;
 use crate::import::hasher;
 use crate::import::logger::ImportLogger;
+use crate::import::stage::PARTIAL_SUFFIX;
 use crate::import::types::{FileEntry, ImportPhase};
 use std::fs;
 use std::path::Path;
@@ -159,6 +160,12 @@ fn build_manifest_from_staging(
         if !entry.file_type().is_file() {
             continue;
         }
+        // The copy never finished, so the original is still on the card.
+        if entry.file_name().to_string_lossy().ends_with(PARTIAL_SUFFIX) {
+            let _ = fs::remove_file(entry.path());
+            logger.info(&format!("Removed an unfinished copy: {}", entry.path().display()));
+            continue;
+        }
 
         let rel_path = entry
             .path()
@@ -255,4 +262,23 @@ fn count_files(root: &Path) -> u32 {
     }
 
     count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unfinished_copy_is_removed_not_recovered() {
+        let staging = tempfile::tempdir().unwrap();
+        let logs = tempfile::tempdir().unwrap();
+        let mut logger = ImportLogger::new(logs.path()).unwrap();
+        let partial = staging.path().join(format!("b.MP4{PARTIAL_SUFFIX}"));
+        fs::write(staging.path().join("a.MP4"), b"whole").unwrap();
+        fs::write(&partial, b"ha").unwrap();
+        let found = build_manifest_from_staging(staging.path(), &mut logger).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].rel_path, "a.MP4");
+        assert!(!partial.exists());
+    }
 }
