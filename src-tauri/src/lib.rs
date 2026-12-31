@@ -1,5 +1,7 @@
 mod app_settings;
 mod archive;
+pub mod avi;
+mod avi_originals;
 mod db;
 mod deletion;
 mod error;
@@ -317,6 +319,8 @@ pub fn run() {
             places::commands::update_place,
             places::commands::delete_place,
             storage::get_library_storage_summary,
+            avi_originals::list_avi_originals,
+            avi_originals::remove_avi_original,
             startup::get_startup_status,
             get_video_port,
             speed_unit::get_speed_unit,

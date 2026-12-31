@@ -1,12 +1,14 @@
 //! Filename parsing with auto-detection across multiple dashcam formats.
 //!
-//! We try each parser in order (Wolf Box → Thinkware → Miltona → 70mai → VIOFO → Wolfcam → Generic4Channel)
+//! We try each parser in order (Wolf Box → Thinkware → Miltona → 70mai → VIOFO → Wolfcam → GM → Generic4Channel)
 //! and use the first one that recognizes the filename. This lets the app
 //! accept footage from any supported dashcam without the user having to
 //! configure anything or rename files.
 
 use crate::error::AppError;
-use crate::model::{LABEL_FRONT, LABEL_INTERIOR, LABEL_REAR};
+use crate::model::{
+    LABEL_FRONT, LABEL_INTERIOR, LABEL_LEFT_MIRROR, LABEL_REAR, LABEL_RIGHT_MIRROR,
+};
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +36,8 @@ pub enum CameraKind {
     Mai70,
     /// VIOFO / Novatek files, serialized as `"viofo"`.
     Viofo,
+    /// GM Surround Vision Recorder, serialized as `"gm"`.
+    Gm,
     Generic,
 }
 
@@ -52,6 +56,8 @@ impl CameraKind {
             // (see `gps/mai70.rs`).
             CameraKind::Mai70 => true,
             CameraKind::Viofo => true,
+            // No GPS in the files (checked on a 2023 Escalade).
+            CameraKind::Gm => false,
             // Unknown cameras: optimistically try — we'll get empty points
             // if there's nothing to extract and the UI will show "No GPS data"
             // (which correctly reflects our uncertainty).
@@ -135,6 +141,7 @@ fn parsers() -> Vec<Box<dyn FilenameParser>> {
         Box::new(Mai70Parser),
         Box::new(ViofoParser),
         Box::new(WolfcamParser),
+        Box::new(GmParser),
         Box::new(Generic4ChannelParser),
     ]
 }
@@ -488,6 +495,83 @@ impl FilenameParser for WolfcamParser {
     }
 }
 
+// ── GM Surround Vision Recorder ─────────────────────────────────────────────
+//
+// Format: `NNNNN_YYYYMMDDTHHMMSS_CC_MMMM_PP.avi`
+// Example: `19068_20261230T102353_FR_NRML_NP.avi` (2023 Escalade, issue #7)
+//   NNNNN = counter shared by the four cameras
+//   CC    = camera (FR = front, RR = rear, ML / MR = left / right mirror)
+//   MMMM  = NRML (normal), SECY (security) or THFT (theft)
+//   PP    = PR if the camera protected the clip from being overwritten, or NP
+//
+// Without a clock, the camera writes 19800000T000000, which is no date.
+//
+// Browsers can't play AVI, so an import makes an MP4 with the same name (see
+// `avi.rs`), and that is what the scanner finds.
+
+struct GmParser;
+
+impl FilenameParser for GmParser {
+    fn parse(&self, filename: &str) -> Option<ParsedName> {
+        let stem = strip_video_ext(filename)?;
+        let parts: Vec<&str> = stem.split('_').collect();
+        let [serial, stamp, camera, mode, tail] = parts.as_slice() else {
+            return None;
+        };
+        let capitals = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_uppercase());
+        if serial.is_empty()
+            || !serial.bytes().all(|b| b.is_ascii_digit())
+            || stamp.len() != 15
+            || !capitals(mode)
+            || !capitals(tail)
+        {
+            return None;
+        }
+        let start_time = NaiveDateTime::parse_from_str(stamp, "%Y%m%dT%H%M%S")
+            .ok()
+            .or_else(|| gm_time_without_clock(serial, stamp))?;
+        let channel_label = match *camera {
+            "FR" => LABEL_FRONT,
+            "RR" => LABEL_REAR,
+            "ML" => LABEL_LEFT_MIRROR,
+            "MR" => LABEL_RIGHT_MIRROR,
+            _ => return None,
+        };
+        Some(ParsedName {
+            start_time,
+            event_mode: match (*mode, *tail) {
+                ("SECY" | "THFT", "PR") => EventMode::ParkingEvent,
+                ("SECY" | "THFT", _) => EventMode::Parking,
+                (_, "PR") => EventMode::Event,
+                _ => EventMode::Normal,
+            },
+            channel_label: channel_label.to_string(),
+            group_key: format!("gm:{serial}_{stamp}_{mode}_{tail}"),
+            camera_kind: CameraKind::Gm,
+        })
+    }
+}
+
+/// Clips recorded without a clock all have the same time, so space them by the
+/// camera's counter. That keeps them apart and in order. Clips are 5 minutes
+/// long at most, and the counter's 5 digits stay within the year.
+fn gm_time_without_clock(serial: &str, stamp: &str) -> Option<NaiveDateTime> {
+    let year = stamp.strip_suffix("0000T000000")?.parse().ok()?;
+    let start = chrono::NaiveDate::from_ymd_opt(year, 1, 1)?.and_hms_opt(0, 0, 0)?;
+    let serial: u32 = serial.parse().ok()?;
+    start.checked_add_signed(chrono::Duration::minutes(5 * i64::from(serial)))
+}
+
+/// An AVI from a camera we know. Other AVIs are left to the user.
+pub(crate) fn parse_avi(filename: &str) -> Option<ParsedName> {
+    let (stem, ext) = filename.rsplit_once('.')?;
+    if !ext.eq_ignore_ascii_case("avi") {
+        return None;
+    }
+    let parsed = parse(&format!("{stem}.mp4")).ok()?;
+    (parsed.camera_kind == CameraKind::Gm).then_some(parsed)
+}
+
 // ── Generic 4-channel fallback ──────────────────────────────────────────────
 //
 // Best-effort catch-all for 4-channel dashcams. Looks for a timestamp anywhere
@@ -636,6 +720,56 @@ mod viofo_integration_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gm_surround_vision_cameras_share_a_recording() {
+        let names = ["FR", "ML", "MR", "RR"].map(|c| format!("19068_20261230T102353_{c}_NRML_NP"));
+        let parsed = names.clone().map(|n| parse(&format!("{n}.mp4")).unwrap());
+        let labels = parsed.clone().map(|p| p.channel_label);
+        assert_eq!(labels, ["Front", "Left mirror", "Right mirror", "Rear"]);
+        for p in &parsed {
+            assert_eq!(p.camera_kind, CameraKind::Gm);
+            assert_eq!(p.group_key, parsed[0].group_key);
+            assert_eq!(p.start_time.to_string(), "2026-12-30 10:23:53");
+        }
+
+        // The AVI itself can't be played, so scans must not list it.
+        let avi = format!("{}.avi", names[0]);
+        assert!(parse(&avi).is_err());
+        assert_eq!(parse_avi(&avi).as_ref(), Some(&parsed[0]));
+        assert!(parse_avi("00015_20250422T123240_FR_NRML_PR.AVI").is_some());
+        assert!(parse_avi("19068_20261230T102353_FR_NRML_NP_1.avi").is_some());
+        assert!(parse_avi("holiday.avi").is_none());
+        assert!(parse_avi("2026_03_15_173951_02_F.avi").is_none());
+        assert!(parse_avi(&format!("{}.mp4", names[0])).is_none());
+
+        for (kind, mode) in [
+            ("NRML_NP", EventMode::Normal),
+            ("NRML_PR", EventMode::Event),
+            ("SECY_NP", EventMode::Parking),
+            ("SECY_PR", EventMode::ParkingEvent),
+            ("THFT_PR", EventMode::ParkingEvent),
+        ] {
+            let clip = parse(&format!("01085_20250603T144213_FR_{kind}.mp4")).unwrap();
+            assert_eq!(clip.event_mode, mode, "{kind}");
+        }
+        assert!(parse("00001_20260101T000000_XX_NRML_NP.mp4").is_err());
+        assert!(parse("00001_20261301T000000_FR_NRML_NP.mp4").is_err());
+    }
+
+    #[test]
+    fn gm_clips_without_a_clock_stay_apart_and_in_order() {
+        let clip = |name: &str| parse_avi(&format!("{name}.avi")).unwrap();
+        let front = clip("02463_19800000T000000_FR_SECY_PR");
+        let mirror = clip("02463_19800000T000000_ML_SECY_PR");
+        assert_eq!(front.group_key, mirror.group_key);
+        assert_eq!(front.start_time, mirror.start_time);
+        assert_eq!(front.start_time.to_string(), "1980-01-09 13:15:00");
+        let next = clip("02464_19800000T000000_FR_SECY_PR");
+        assert_eq!((next.start_time - front.start_time).num_minutes(), 5);
+        let last = clip("99999_19800000T000000_FR_NRML_NP");
+        assert!(last.start_time.to_string().starts_with("1980-"));
+    }
     use chrono::NaiveDate;
 
     // ── Wolf Box ────────────────────────────────────────────────────────────

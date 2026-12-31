@@ -389,6 +389,7 @@ fn process_source(
         videos_moved: 0,
         photos_moved: 0,
         dups_skipped: 0,
+        avis_kept: 0,
         unfinished_trashed: 0,
         unknown_files: 0,
         no_files: false,
@@ -470,11 +471,14 @@ fn process_source(
 
     // Phase 4+5: Distribute
     if !cancel_flag.load(Ordering::Relaxed) {
-        match distribute::distribute_files(&manifest, root_path, config, cancel_flag, app, logger) {
+        match distribute::distribute_files(
+            &manifest, root_path, config, false, cancel_flag, app, logger,
+        ) {
             Ok((dr, unknowns)) => {
                 result.videos_moved = dr.videos_moved;
                 result.photos_moved = dr.photos_moved;
                 result.dups_skipped = dr.dups_skipped;
+                result.avis_kept = dr.avis_kept;
                 result.earliest_date = dr.earliest_date;
                 result.latest_date = dr.latest_date;
                 result.warnings.extend(dr.warnings);
@@ -675,6 +679,7 @@ fn error_result(msg: String, log_path: Option<String>) -> ImportResult {
             videos_moved: 0,
             photos_moved: 0,
             dups_skipped: 0,
+            avis_kept: 0,
             unfinished_trashed: 0,
             unknown_files: 0,
             no_files: false,
@@ -699,6 +704,7 @@ fn cancelled_result(source: &ImportSource) -> SourceResult {
         videos_moved: 0,
         photos_moved: 0,
         dups_skipped: 0,
+        avis_kept: 0,
         unfinished_trashed: 0,
         unknown_files: 0,
         no_files: false,

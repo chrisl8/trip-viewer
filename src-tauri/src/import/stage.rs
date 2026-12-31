@@ -119,11 +119,17 @@ pub(crate) fn stage_source(
     let staging_dir = root_path.join(".staging").join(&source.label);
     fs::create_dir_all(&staging_dir)?;
 
+    // An AVI also gets an MP4 of about the same size.
+    let is_avi = |e: &&FileEntry| {
+        let name = Path::new(&e.rel_path).file_name().unwrap_or_default();
+        crate::scan::naming::parse_avi(&name.to_string_lossy()).is_some()
+    };
+    let needed = total_size + manifest.iter().filter(is_avi).map(|e| e.size).sum::<u64>();
     match diskspace::free_disk_space(&staging_dir) {
-        Ok(free) if free < total_size => {
+        Ok(free) if free < needed => {
             return Err(AppError::Internal(format!(
                 "insufficient disk space: need {} bytes, have {} bytes free",
-                total_size, free
+                needed, free
             )));
         }
         Err(e) => {

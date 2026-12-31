@@ -3,7 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 
 export type TimelapseTier = "8x" | "16x" | "60x";
-export type TimelapseChannel = "F" | "I" | "R";
+export type TimelapseChannel = "F" | "I" | "R" | "ML" | "MR";
 export type TimelapseJobStatus = "pending" | "running" | "done" | "failed";
 export type TimelapseJobScope = "newOnly" | "failedOnly" | "rebuildAll";
 
@@ -122,7 +122,8 @@ export function listTimelapseJobs(): Promise<TimelapseJobRow[]> {
 
 /** Timelapse completeness of one trip. `expected` covers every speed for
  *  every camera that recorded; `missing` is what isn't finished, whose
- *  file is gone from disk, or (`outdated`) lacks some of the footage. */
+ *  file is gone from disk, or (`outdated`) lacks some of the footage.
+ *  `unsupported` names cameras that timelapses can't show, like "Channel A". */
 export interface TripCoverage {
   tripId: string;
   expected: number;
@@ -131,6 +132,7 @@ export interface TripCoverage {
     channel: TimelapseChannel;
     outdated: boolean;
   }[];
+  unsupported: string[];
 }
 
 export function tripTimelapseCoverage(

@@ -31,6 +31,8 @@ pub fn derive_trip_id(first_segment_id: Uuid) -> Uuid {
 pub const LABEL_FRONT: &str = "Front";
 pub const LABEL_INTERIOR: &str = "Interior";
 pub const LABEL_REAR: &str = "Rear";
+pub const LABEL_LEFT_MIRROR: &str = "Left mirror";
+pub const LABEL_RIGHT_MIRROR: &str = "Right mirror";
 
 /// Canonical sort rank for a channel label. Lower = earlier in the list.
 /// Known Wolf Box / Thinkware layouts sort first; anything else goes after

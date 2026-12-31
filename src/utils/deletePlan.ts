@@ -1,7 +1,9 @@
+import type { AviOriginal } from "../ipc/library";
 import type { TripScanCoverage } from "../ipc/scanner";
 import type { TripCoverage } from "../ipc/timelapse";
 import type { Segment, Trip } from "../types/model";
-import { describeMissing } from "./timelapseCoverage";
+import { avisOf, sumAvis } from "./aviOriginals";
+import { describeMissing, isComplete } from "./timelapseCoverage";
 import { plural, scanState, totalBytes } from "./tripSummary";
 
 /** "trips": everything, timelapses included. "originals": all of a trip's
@@ -19,6 +21,7 @@ export interface DeleteFacts {
   scans: TripScanCoverage[];
   keptIds: Set<string>;
   eventIds: Set<string>;
+  avis: AviOriginal[];
   /** Every trip in the library, to notice when all of it would go. */
   library: Trip[];
 }
@@ -39,6 +42,8 @@ export interface DeletePlan {
   fileCount: number;
   /** Null if any size is unknown. */
   bytes: number | null;
+  /** AVI files that the segments' videos were made from. They go too. */
+  avis: { count: number; bytes: number };
 }
 
 /** Is nothing in the library left out? A library of one trip doesn't count,
@@ -64,7 +69,7 @@ export function planDelete(
 ): DeletePlan {
   const missing = new Map(
     facts.timelapses
-      .filter((c) => c.missing.length > 0)
+      .filter((c) => !isComplete(c))
       .map((c) => [c.tripId, c]),
   );
   const isKept = (s: Segment) => facts.keptIds.has(s.id);
@@ -93,7 +98,7 @@ export function planDelete(
         ? "This trip's timelapses are"
         : `${incomplete.length} of ${items.length} trips ${incomplete.length === 1 ? "has" : "have"} timelapses that are`;
     risks.push(
-      `${which} missing or out of date, so the originals are the only full copy.`,
+      `${which} incomplete or out of date, so the originals are the only full copy.`,
     );
     if (items.length === 1) {
       risks.push(...describeMissing(missing.get(incomplete[0].trip.id)!));
@@ -139,5 +144,6 @@ export function planDelete(
     segmentCount: segments.filter((s) => !s.isTombstone).length,
     fileCount: segments.reduce((n, s) => n + s.channels.length, 0),
     bytes: totalBytes(segments),
+    avis: sumAvis(avisOf(segments, facts.avis)),
   };
 }

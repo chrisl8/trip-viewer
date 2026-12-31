@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
+import { channelLabel } from "../../utils/timelapseChannels";
 import { useStore } from "../../state/store";
 import {
   type MergeReport,
@@ -218,7 +219,7 @@ export function MergeTripsDialog({ marked, onClose }: Props) {
                     className="border-t border-neutral-800"
                   >
                     <td className="px-2 py-1 text-neutral-300">{t.tier}</td>
-                    <td className="px-2 py-1 text-neutral-300">{t.channel}</td>
+                    <td className="px-2 py-1 text-neutral-300">{channelLabel(t.channel)}</td>
                     <td className="px-2 py-1">
                       {t.status === "concatenable" ? (
                         <span className="text-emerald-300">

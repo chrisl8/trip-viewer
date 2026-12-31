@@ -52,12 +52,14 @@ interface Props {
   positioning?: boolean;
   /** Cover the whole app window (Linux fullscreen, see useWindowFullscreen). */
   fillWindow?: boolean;
+  /** Show the picture turned. The size is the panel's, before turning. */
+  turned?: { degrees: -90 | 90; width: number; height: number };
   onClick?: () => void;
   onDoubleClick?: () => void;
 }
 
 export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
-  function ChannelPanel({ label, src, isMaster, positioning = false, fillWindow = false, onClick, onDoubleClick }, ref) {
+  function ChannelPanel({ label, src, isMaster, positioning = false, fillWindow = false, turned, onClick, onDoubleClick }, ref) {
     const [error, setError] = useState<string | null>(null);
     const [ready, setReady] = useState(false);
     // True while this channel is in a coverage gap (camera was off for
@@ -98,7 +100,7 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
 
     const isPlaying = useStore((s) => s.isPlaying);
     const canZoom = !isPlaying && ready && !error && !gapped;
-    const zoom = usePausedZoom(localRef, canZoom, src);
+    const zoom = usePausedZoom(localRef, canZoom, src, turned !== undefined);
 
     useEffect(() => {
       setError(null);
@@ -263,9 +265,25 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
           onPointerCancel={zoom.onPointerCancel}
           onLostPointerCapture={zoom.onLostPointerCapture}
           style={{
-            transform: zoom.view.scale > 1
-              ? `translate(${zoom.view.x}px, ${zoom.view.y}px) scale(${zoom.view.scale})`
-              : undefined,
+            // Turned first and moved last, so zooming and dragging follow the
+            // screen.
+            transform:
+              [
+                turned && "translate(-50%, -50%)",
+                zoom.view.scale > 1 &&
+                  `translate(${zoom.view.x}px, ${zoom.view.y}px) scale(${zoom.view.scale})`,
+                turned && `rotate(${turned.degrees}deg)`,
+              ]
+                .filter(Boolean)
+                .join(" ") || undefined,
+            ...(turned && {
+              position: "absolute",
+              left: "50%",
+              top: "50%",
+              maxWidth: "none",
+              width: turned.width,
+              height: turned.height,
+            }),
             touchAction: canZoom && zoom.view.scale > 1 ? "none" : "auto",
             cursor: canZoom && zoom.view.scale > 1 ? "grab" : undefined,
           }}

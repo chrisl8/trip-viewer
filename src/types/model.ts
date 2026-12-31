@@ -2,6 +2,8 @@
 export const LABEL_FRONT = "Front";
 export const LABEL_INTERIOR = "Interior";
 export const LABEL_REAR = "Rear";
+export const LABEL_LEFT_MIRROR = "Left mirror";
+export const LABEL_RIGHT_MIRROR = "Right mirror";
 
 /**
  * Which dashcam produced a file/segment. Serialized as lowercase camelCase
@@ -13,6 +15,7 @@ export type CameraKind =
   | "miltona"
   | "mai70"
   | "viofo"
+  | "gm"
   | "generic";
 
 export interface Channel {

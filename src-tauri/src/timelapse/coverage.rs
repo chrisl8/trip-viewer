@@ -25,7 +25,6 @@ use crate::timelapse::types::{Channel, Tier};
 use crate::timelapse::worker::is_covering_sibling;
 
 const TIERS: [Tier; 3] = [Tier::Tier8x, Tier::Tier16x, Tier::Tier60x];
-const CHANNELS: [Channel; 3] = [Channel::Front, Channel::Interior, Channel::Rear];
 
 /// Slack when comparing summed durations. Only absorbs rounding; an
 /// encode's curve otherwise matches its footage exactly.
@@ -49,11 +48,14 @@ pub struct TripCoverage {
     /// Expected timelapses that aren't finished, whose file is gone, or
     /// that lack some of the footage.
     pub missing: Vec<MissingTimelapse>,
+    /// Cameras that recorded but that no timelapse can show, such as "Channel
+    /// A". Their originals are always the only copy.
+    pub unsupported: Vec<String>,
 }
 
 impl TripCoverage {
     pub fn is_complete(&self) -> bool {
-        self.missing.is_empty()
+        self.missing.is_empty() && self.unsupported.is_empty()
     }
 }
 
@@ -166,6 +168,7 @@ fn assess_trip(
         trip_id: trip_id.to_string(),
         expected,
         missing,
+        unsupported: unsupported_cameras(&originals, listings)?,
     })
 }
 
@@ -211,7 +214,7 @@ fn recorded_clips(
 ) -> Result<Vec<(Channel, Vec<CameraClip>)>, AppError> {
     let reachable = originals.iter().any(|c| c.master.exists());
     let mut out: Vec<(Channel, Vec<CameraClip>)> =
-        CHANNELS.iter().map(|c| (*c, Vec::new())).collect();
+        Channel::ALL.iter().map(|c| (*c, Vec::new())).collect();
     for clip in originals {
         let nearby = nearby_files(&clip.master, listings);
         let mut claimed = false;
@@ -226,10 +229,31 @@ fn recorded_clips(
             out[0].1.push(CameraClip { file: None, duration_s: clip.duration_s });
         }
     }
-    if reachable {
-        out.retain(|(_, clips)| !clips.is_empty());
-    }
+    // Only one kind of camera has mirror channels, so don't guess those.
+    let mirror = |c: Channel| matches!(c, Channel::LeftMirror | Channel::RightMirror);
+    out.retain(|(channel, clips)| !clips.is_empty() || (!reachable && !mirror(*channel)));
     Ok(out)
+}
+
+/// Labels of the cameras that recorded but aren't in `Channel::ALL`.
+fn unsupported_cameras(
+    originals: &[Clip],
+    listings: &mut Listings,
+) -> Result<Vec<String>, AppError> {
+    let mut found = BTreeSet::new();
+    for clip in originals {
+        let nearby = nearby_files(&clip.master, listings);
+        for file in nearby {
+            let label = &file.parsed.channel_label;
+            if Channel::ALL.iter().any(|c| c.label() == label) || found.contains(label) {
+                continue;
+            }
+            if find_sibling_in_listing(&clip.master, label, nearby)?.is_some() {
+                found.insert(label.clone());
+            }
+        }
+    }
+    Ok(found.into_iter().collect())
 }
 
 /// Files in the clip's camera folders that start close enough to belong to it.
@@ -304,7 +328,16 @@ pub fn ensure_originals_deletable(
     let incomplete: Vec<String> = assess_trips(conn, archive_root, &trip_ids)?
         .iter()
         .filter(|c| !c.is_complete())
-        .map(|c| format!("{} of {} missing or out of date", c.missing.len(), c.expected))
+        .map(|c| {
+            let mut why = Vec::new();
+            if !c.missing.is_empty() {
+                why.push(format!("{} of {} missing or out of date", c.missing.len(), c.expected));
+            }
+            if !c.unsupported.is_empty() {
+                why.push(format!("none can show: {}", c.unsupported.join(", ")));
+            }
+            why.join(", ")
+        })
         .collect();
     if incomplete.is_empty() {
         Ok(())
@@ -506,6 +539,46 @@ mod tests {
             assert_eq!(assess(&conn, &a, "t").missing.len(), 3, "{rear}");
             assert!(!check(&conn, &a, &["t"], false), "{rear}");
         }
+    }
+
+    #[test]
+    fn mirror_cameras_are_expected() {
+        let (db, a) = (open_in_memory().unwrap(), TestArchive::new());
+        let conn = db.lock().unwrap();
+        a.add_trip(&conn, "t", 4, "F");
+        std::fs::remove_file(a.0.join(TestArchive::video(4, 'F'))).unwrap();
+        let clip = |c: &str| format!("Videos/19068_20260809T040000_{c}_NRML_NP.mp4");
+        for c in ["FR", "RR", "ML", "MR"] {
+            std::fs::write(a.0.join(clip(c)), b"x").unwrap();
+        }
+        conn.execute("UPDATE segments SET master_path = ?1", [clip("FR")]).unwrap();
+        a.add_all_done(&conn, "t", "FR");
+        let c = assess(&conn, &a, "t");
+        assert_eq!((c.expected, c.missing.len()), (12, 6));
+        assert!(!check(&conn, &a, &["t"], false));
+
+        for (tier, c) in TIERS.iter().flat_map(|t| [(t, "ML"), (t, "MR")]) {
+            a.add_done(&conn, "t", tier.as_str(), c);
+        }
+        assert!(check(&conn, &a, &["t"], false));
+    }
+
+    /// A 4-camera format whose labels no timelapse can show.
+    #[test]
+    fn cameras_without_timelapses_keep_the_originals() {
+        let (db, a) = (open_in_memory().unwrap(), TestArchive::new());
+        let conn = db.lock().unwrap();
+        a.add_trip(&conn, "t", 4, "F");
+        std::fs::remove_file(a.0.join(TestArchive::video(4, 'F'))).unwrap();
+        for c in ["A", "B"] {
+            std::fs::write(a.0.join(format!("Videos/2026_08_09_040000_{c}.MP4")), b"x").unwrap();
+        }
+        conn.execute("UPDATE segments SET master_path = 'Videos/2026_08_09_040000_A.MP4'", [])
+            .unwrap();
+        a.add_all_done(&conn, "t", "F");
+        assert_eq!(assess(&conn, &a, "t").unsupported, ["Channel A", "Channel B"]);
+        assert!(!check(&conn, &a, &["t"], false));
+        assert!(check(&conn, &a, &["t"], true));
     }
 
     #[test]

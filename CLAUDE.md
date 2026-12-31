@@ -67,6 +67,8 @@ Trip Viewer is a **Tauri v2** desktop app: Rust backend (`src-tauri/src/`) commu
 - **`video_server.rs`** — localhost HTTP Range server used for `<video>` on Linux/macOS (WebKitGTK/WKWebView can't play `asset://`). Windows uses Tauri's asset protocol.
 - **`video_display.rs`** — Linux video display settings. Turns saved choices into WebKit environment variables at the top of `main` (via `linux_media_env.rs`), so changes need a restart. A variable the user set always wins, and an unconfirmed change reverts on the next start. Don't tell users to set the WebKit variables themselves; extend this instead.
 - **`repair.rs`** — makes a Wolf Box clip playable that was cut off by pulled power or card, by writing the missing MP4 index. The unfinished file format is described at the top. After changing it, run the ignored tests (`cargo test --manifest-path src-tauri/Cargo.toml repair:: -- --include-ignored`), which compare against real clips.
+- **`avi.rs`** — makes an MP4 of a GM Surround Vision Recorder's AVI (H.264) without re-encoding or ffmpeg, compares every frame, and stores the AVI's SHA-256 in the MP4. After changing it, run the ignored test on the real clips (`AVI_CLIPS` and `AVI_OUT`, see the test).
+- **`avi_originals.rs`** — lists and removes the kept AVIs. An AVI belongs to a video only if its SHA-256 matches the one in the MP4, never by name alone. `deletion::trash_files` trashes a video's AVI first, so deletes need no second step.
 - **`speed_unit.rs`** — km/h or mph. "Automatic" follows the region in the system's locale, not its language, and stays with mph when there is no region.
 - **`flatpak.rs`** — what differs inside a Flatpak (built by `flatpak/build.sh`): no self-update, ffmpeg from the runtime, trash through the desktop. Always delete with `flatpak::move_to_trash`, never `trash::delete`.
 - **`error.rs`** — `AppError` enum with `thiserror`; implements `Serialize` for automatic JSON conversion to the frontend.
@@ -104,6 +106,7 @@ The SD card import pipeline in `src-tauri/src/import/` has strict safety guarant
 7. **PreAllocFiles are skipped and stay on the card** — a Wolf Box recreates about 300 of them if they're deleted.
 8. **Import root adjustment**: if the user-supplied `root_path` ends in `/Videos`, the parent is used as the import root. Videos/ and Photos/ are siblings at the root.
 9. **Unfinished last clip**: `import/unfinished.rs` can move the clip a Wolf Box was writing when its card was pulled to the trash. It is off by default, runs only on SD imports after files are in the library, and keeps everything if any check fails. Don't loosen the size limit: a real 253 MB unfinished clip held 64 seconds of recoverable video.
+10. **AVI recordings**: a known camera's AVI goes unchanged to `AVI originals/`, and `Videos/` gets an MP4 made from it (`distribute::place_avi`). The AVI is kept if the MP4 can't be made. An MP4 that names the AVI's hash means an earlier import made it, so an AVI the user removed isn't brought back, except when recovering an interrupted import.
 
 ## Video layout rules
 
@@ -111,6 +114,7 @@ The SD card import pipeline in `src-tauri/src/import/` has strict safety guarant
 2. Refs are **stable per channel kind**, never swapped. The sync engine depends on this.
 3. Audio follows `isMaster` prop (which tracks `primaryChannel`); sync timing is always driven by the master ref (front when the dashcam has one, otherwise the first channel).
 4. On trip/segment change, `primaryChannel` resets to `null` in the store action; `VideoGrid` then sets it to the new segment's master channel.
+5. GM's four surround cameras start in their own layout (`surroundLayout.ts`): front above rear, with the mirrors turned beside them. Clicking one switches to the normal layout. Only the placement and CSS change, so the `<video>` elements stay mounted.
 
 ## Event system (Rust → frontend)
 

@@ -77,6 +77,12 @@ export function ImportSummary() {
                       <span className="text-neutral-200">{src.dupsSkipped}</span>
                     </>
                   )}
+                  {src.avisKept > 0 && (
+                    <>
+                      <span className="text-neutral-400">Original AVI files kept</span>
+                      <span className="text-neutral-200">{src.avisKept}</span>
+                    </>
+                  )}
                   {src.unfinishedTrashed > 0 && (
                     <>
                       <span className="text-neutral-400">Unfinished clips moved to trash</span>
@@ -110,6 +116,14 @@ export function ImportSummary() {
                     </>
                   )}
                 </div>
+              )}
+
+              {src.avisKept > 0 && (
+                <p className="mt-2 text-xs text-neutral-400">
+                  Trip Viewer plays the MP4 copies it made. Your AVI files are
+                  unchanged, in the "AVI originals" folder of your library. To
+                  free up space, you can remove them in the Manage tab.
+                </p>
               )}
 
               {src.warnings.length > 0 && (

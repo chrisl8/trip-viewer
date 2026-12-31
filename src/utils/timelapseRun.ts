@@ -5,18 +5,8 @@ import type {
   TimelapseProgressEvent,
   TimelapseTier,
 } from "../ipc/timelapse";
-import {
-  LABEL_FRONT,
-  LABEL_INTERIOR,
-  LABEL_REAR,
-  type Trip,
-} from "../types/model";
-
-const CHANNEL_LABELS: Record<TimelapseChannel, string> = {
-  F: LABEL_FRONT,
-  I: LABEL_INTERIOR,
-  R: LABEL_REAR,
-};
+import type { Trip } from "../types/model";
+import { channelLabel, TIMELAPSE_CHANNELS } from "./timelapseChannels";
 
 export interface TripRunAction {
   label: string;
@@ -44,11 +34,10 @@ export function tripRunAction(
       scope: null,
     };
   }
-  const all: TimelapseChannel[] = ["F", "I", "R"];
   // Without any label we know, let the encoder find out.
-  const known = all.some((c) => labels.has(CHANNEL_LABELS[c]));
+  const known = TIMELAPSE_CHANNELS.some((c) => labels.has(c.label));
   const wanted = [...channels].filter(
-    (c) => !known || labels.has(CHANNEL_LABELS[c]),
+    (c) => !known || labels.has(channelLabel(c)),
   );
   if (wanted.length === 0) {
     return {

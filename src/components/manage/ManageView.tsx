@@ -7,6 +7,9 @@ import {
   type UserApplicableTag,
 } from "../../ipc/tags";
 import { type TripCoverage, tripTimelapseCoverage } from "../../ipc/timelapse";
+import { type AviOriginal, listAviOriginals } from "../../ipc/library";
+import { sumAvis } from "../../utils/aviOriginals";
+import { describeMissing, isComplete } from "../../utils/timelapseCoverage";
 import { useStore } from "../../state/store";
 import type { Segment, Tag, Trip } from "../../types/model";
 import type { DeleteItem, DeleteKind } from "../../utils/deletePlan";
@@ -30,6 +33,7 @@ import { plural } from "../../utils/tripSummary";
 import { ConfirmDeleteDialog } from "./ConfirmDeleteDialog";
 import { ConfirmTagDialog } from "./ConfirmTagDialog";
 import { planTagChange, type TagPlan } from "../../utils/tagPlan";
+import { RemoveAvisDialog } from "./RemoveAvisDialog";
 import { TagBadge } from "./TagBadge";
 
 const LENGTHS = [1, 2, 5, 10, 30];
@@ -84,6 +88,8 @@ export function ManageView() {
     kind: DeleteKind;
     items: DeleteItem[];
   } | null>(null);
+  const [avis, setAvis] = useState<AviOriginal[]>([]);
+  const [removingAvis, setRemovingAvis] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tagging, setTagging] = useState<{
     tag: UserApplicableTag;
@@ -117,6 +123,17 @@ export function ManageView() {
       clearTimeout(timer);
     };
   }, [trips, jobs]);
+
+  // Imports and deletes change the trips, and removing AVIs closes the dialog.
+  useEffect(() => {
+    let active = true;
+    listAviOriginals()
+      .then((all) => active && setAvis(all))
+      .catch((e) => console.error("listAviOriginals failed", e));
+    return () => {
+      active = false;
+    };
+  }, [trips, removingAvis]);
 
   const tagsBySegment = useMemo(() => {
     const map = new Map<string, Tag[]>();
@@ -299,6 +316,27 @@ export function ManageView() {
           confirm.
         </p>
       </header>
+
+      {avis.length > 0 && (
+        <div className="flex items-center gap-3 border-b border-neutral-800 px-4 py-2 text-xs text-neutral-400">
+          <span>
+            {plural(avis.length, "original AVI file")} from your camera{" "}
+            {avis.length === 1 ? "takes" : "take"} up{" "}
+            {formatBytes(sumAvis(avis).bytes)}.{" "}
+            {avis.some((a) => a.video)
+              ? "Trip Viewer plays the MP4 copies it made, so you can remove the AVI files without losing any trips."
+              : `Trip Viewer has no MP4 of ${avis.length === 1 ? "it, so it" : "them, so they"} can only be deleted by hand, from the "AVI originals" folder.`}
+          </span>
+          {avis.some((a) => a.video) && (
+            <button
+              onClick={() => setRemovingAvis(true)}
+              className="ml-auto shrink-0 rounded-md border border-neutral-700 px-3 py-1 text-neutral-300 hover:bg-neutral-800"
+            >
+              Remove AVI files…
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center gap-2 border-b border-neutral-800 px-4 py-2 text-xs">
         <input
@@ -549,6 +587,15 @@ export function ManageView() {
           onClose={() => setTagging(null)}
         />
       )}
+      {removingAvis && (
+        <RemoveAvisDialog
+          avis={avis}
+          onClose={() => {
+            setRemovingAvis(false);
+            void useStore.getState().refreshLibrarySummary();
+          }}
+        />
+      )}
       {deleting && (
         <ConfirmDeleteDialog
           kind={deleting.kind}
@@ -665,12 +712,14 @@ function TimelapseCell({
   return (
     <span
       className={
-        done === coverage.expected ? "text-emerald-300" : "text-neutral-400"
+        isComplete(coverage) ? "text-emerald-300" : "text-neutral-400"
       }
       title={
-        done === coverage.expected
+        isComplete(coverage)
           ? "Complete: the originals can go without losing the trip"
-          : "Missing or out of date: the originals are the only full copy"
+          : done === coverage.expected
+            ? `The originals are the only full copy. ${describeMissing(coverage).join(". ")}.`
+            : "Missing or out of date: the originals are the only full copy"
       }
     >
       {done}/{coverage.expected}
