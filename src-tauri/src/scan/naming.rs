@@ -44,6 +44,20 @@ pub enum CameraKind {
 }
 
 impl CameraKind {
+    /// Do this camera's filenames or folders tell which clips are events?
+    /// Spelled out for every camera, because an events-only import of a camera
+    /// that doesn't would import nothing.
+    pub fn marks_events(self) -> bool {
+        match self {
+            CameraKind::WolfBox
+            | CameraKind::Thinkware
+            | CameraKind::Mai70
+            | CameraKind::Viofo
+            | CameraKind::Gm => true,
+            CameraKind::Miltona | CameraKind::Generic => false,
+        }
+    }
+
     /// Does this camera record GPS data we know how to decode? Used to
     /// decide whether to render the map panel or collapse it with a caption.
     ///

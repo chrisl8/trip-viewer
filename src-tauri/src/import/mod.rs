@@ -100,7 +100,9 @@ pub async fn start_import(
     // SD-card import deletes copied files from the source. Check every source
     // before the pipeline starts, so an overlap can't delete files that are
     // already in the library or let one card be wiped before another is refused.
-    if let Err(e) = guard_sd_sources(&root_path, &sources) {
+    let checked = guard_sd_sources(&root_path, &sources)
+        .and_then(|()| if events_only { guard_events_only(&sources) } else { Ok(()) });
+    if let Err(e) = checked {
         // Release the running flag so the user can choose another library and retry.
         state.running.store(false, Ordering::SeqCst);
         return Err(e);
@@ -132,6 +134,20 @@ pub async fn start_import(
     });
 
     Ok(())
+}
+
+/// Refuse an events-only import from a camera that doesn't mark its events. It
+/// would import nothing, and look as if there was nothing to import. The app
+/// doesn't offer it, so this is only a second check.
+fn guard_events_only(sources: &[ImportSource]) -> Result<(), AppError> {
+    match sources.iter().find(|s| !s.detected_kind.is_some_and(|k| k.marks_events())) {
+        None => Ok(()),
+        Some(source) => Err(AppError::Internal(format!(
+            "Trip Viewer can't tell which clips on {} are events, so it can't import only \
+             those. Nothing was imported.",
+            source.label
+        ))),
+    }
 }
 
 /// Cancel a running import.
@@ -200,6 +216,7 @@ pub async fn start_folder_import(
         file_count: 0,
         total_bytes: 0,
         detected_kind: None,
+        marks_events: false,
     };
 
     let cancel_flag = state.cancel_flag.clone();
@@ -447,6 +464,9 @@ fn process_source(
         kept_on_card: false,
         not_removed: vec![],
         files_left: 0,
+        events_only: false,
+        clips_left: 0,
+        photos_left: 0,
         unreadable: vec![],
         read_only: source.read_only,
         videos_moved: 0,
@@ -468,7 +488,7 @@ fn process_source(
     let is_card = matches!(kind, ImportKind::Card { .. });
     let events_only = matches!(kind, ImportKind::Card { events_only: true, .. });
     let footage_only = is_card;
-    let stage::Staged { manifest, left_out: files_left, unreadable } = match stage::stage_source(
+    let staged = match stage::stage_source(
         source,
         root_path,
         footage_only,
@@ -488,10 +508,14 @@ fn process_source(
             return result;
         }
     };
-    result.unreadable = unreadable;
+    result.unreadable = staged.unreadable;
+    result.events_only = events_only;
+    result.clips_left = staged.clips_left;
+    result.photos_left = staged.photos_left;
+    let manifest = staged.manifest;
 
     if is_card {
-        result.files_left = files_left;
+        result.files_left = staged.left_out;
     }
 
     // Before anything is deleted, and even without new clips: the camera
@@ -508,13 +532,6 @@ fn process_source(
     if manifest.is_empty() {
         if result.unreadable.is_empty() {
             result.no_files = true;
-            if events_only {
-                // Explain that an empty filtered import left the card untouched.
-                result.warnings.push(
-                    "No event clips were found. Nothing was imported or removed from the card."
-                        .into(),
-                );
-            }
         } else {
             result.error = Some("None of the files could be read.".into());
         }
@@ -565,8 +582,10 @@ fn process_source(
                 // Only for SD cards: a folder import may hold clips someone
                 // is keeping on purpose.
                 // Not after a failed read either: the card's last clip may be
-                // one that was skipped.
+                // one that was skipped. Nor after importing only events, when it
+                // may have stayed on the card.
                 if is_card
+                    && !events_only
                     && result.unreadable.is_empty()
                     && !cancel_flag.load(Ordering::Relaxed)
                 {
@@ -782,6 +801,9 @@ fn error_result(msg: String, log_path: Option<String>) -> ImportResult {
             kept_on_card: false,
             not_removed: vec![],
             files_left: 0,
+            events_only: false,
+            clips_left: 0,
+            photos_left: 0,
             unreadable: vec![],
             read_only: false,
             videos_moved: 0,
@@ -810,6 +832,9 @@ fn cancelled_result(source: &ImportSource) -> SourceResult {
         kept_on_card: false,
         not_removed: vec![],
         files_left: 0,
+        events_only: false,
+        clips_left: 0,
+        photos_left: 0,
         unreadable: vec![],
         read_only: source.read_only,
         videos_moved: 0,
@@ -895,7 +920,18 @@ mod folder_import_tests {
             file_count: 1,
             total_bytes: 4,
             detected_kind: None,
+            marks_events: false,
         }
+    }
+
+    #[test]
+    fn events_only_is_refused_for_a_camera_that_does_not_mark_events() {
+        use crate::scan::naming::CameraKind;
+        let card = |kind| ImportSource { detected_kind: kind, ..sd_source(Path::new("/card")) };
+        let wolf = card(Some(CameraKind::WolfBox));
+        assert!(guard_events_only(std::slice::from_ref(&wolf)).is_ok());
+        assert!(guard_events_only(&[wolf.clone(), card(Some(CameraKind::Miltona))]).is_err());
+        assert!(guard_events_only(&[wolf, card(None)]).is_err());
     }
 
     #[test]

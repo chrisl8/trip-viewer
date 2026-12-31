@@ -21,7 +21,8 @@ export function ImportConfirmDialog() {
   const setImportStatus = useStore((s) => s.setImportStatus);
   const setImportError = useStore((s) => s.setImportError);
   const resetImport = useStore((s) => s.resetImport);
-  // The option applies only to the current import and starts unchecked.
+  // Never remembered: someone who forgets it was on could clear a card whose
+  // other clips were never imported.
   const [eventsOnly, setEventsOnly] = useState(false);
 
   useEffect(() => {
@@ -99,6 +100,8 @@ export function ImportConfirmDialog() {
   if (importStatus !== "confirming") return null;
 
   const allReadOnly = sources.every((src) => src.readOnly);
+  // Other cameras don't say which clips are events, so nothing would be imported.
+  const canPickEvents = sources.every((src) => src.marksEvents);
 
   async function handleStart() {
     if (deleteFromCard === null) return;
@@ -158,26 +161,30 @@ export function ImportConfirmDialog() {
           ))}
         </div>
 
-        <label className="mb-4 flex cursor-pointer items-start gap-2 rounded-md bg-neutral-800/60 px-3 py-2 text-sm text-neutral-300">
-          <input
-            type="checkbox"
-            checked={eventsOnly}
-            onChange={(e) => setEventsOnly(e.target.checked)}
-            className="mt-0.5 h-3.5 w-3.5 accent-blue-600"
-          />
-          <span>
-            Only import events
-            <span className="mt-0.5 block text-xs text-neutral-400">
-              Copies event clips and the normal clip before each event or group
-              of events. Works with 70mai, Wolf Box, Thinkware, VIOFO and GM.
+        {canPickEvents && (
+          <label className="mb-4 flex cursor-pointer items-start gap-2 rounded-md bg-neutral-800/60 px-3 py-2 text-sm text-neutral-300">
+            <input
+              type="checkbox"
+              checked={eventsOnly}
+              onChange={(e) => setEventsOnly(e.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5 accent-blue-600"
+            />
+            <span>
+              Only import events
+              <span className="mt-0.5 block text-xs text-neutral-400">
+                {eventsOnly
+                  ? "Copies the clips your camera marked as events, and the clips just before and after each one. All other clips and photos stay on the card and are not in your library."
+                  : "Leaves clips without an event, and photos, on the card."}
+              </span>
             </span>
-          </span>
-        </label>
+          </label>
+        )}
 
         {allReadOnly ? (
           <p className="mb-4 text-xs text-neutral-400">
-            Clips and photos are copied to your library and checked. Nothing is
-            deleted, because the card is read-only.
+            {eventsOnly ? "The chosen clips" : "Clips and photos"} are copied to
+            your library and checked. Nothing is deleted, because the card is
+            read-only.
           </p>
         ) : (
           <label className="mb-4 flex cursor-pointer items-start gap-2 rounded-md bg-neutral-800/60 px-3 py-2 text-sm text-neutral-300">
@@ -193,8 +200,12 @@ export function ImportConfirmDialog() {
               {deleteFromCard !== null && (
                 <span className="mt-0.5 block text-xs text-neutral-400">
                   {deleteFromCard
-                    ? "Clips and photos are deleted only after they are copied to your library and checked. Everything else on the card stays."
-                    : "Clips and photos are copied to your library and stay on the card. If they are still there at your next import, they are all copied again. Ones already in your library aren't added twice, but ones you have deleted from it come back."}
+                    ? eventsOnly
+                      ? "Only the clips that are imported are deleted, after they are copied to your library and checked. Everything else on the card stays."
+                      : "Clips and photos are deleted only after they are copied to your library and checked. Everything else on the card stays."
+                    : eventsOnly
+                      ? "The imported clips stay on the card. If they are still there at your next import, they are copied again. Ones already in your library aren't added twice, but ones you have deleted from it come back."
+                      : "Clips and photos are copied to your library and stay on the card. If they are still there at your next import, they are all copied again. Ones already in your library aren't added twice, but ones you have deleted from it come back."}
                 </span>
               )}
             </span>

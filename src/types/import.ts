@@ -8,6 +8,8 @@ export interface ImportSource {
   totalBytes: number;
   /** Camera the card was recognized as, or null. */
   detectedKind?: CameraKind | null;
+  /** Whether "Only import events" can be used with this camera. */
+  marksEvents: boolean;
 }
 
 export type ImportPhase =
@@ -66,6 +68,10 @@ export interface SourceResult {
   keptOnCard: boolean;
   notRemoved: string[];
   filesLeft: number;
+  /** Only events were imported, and these clips and photos are still there. */
+  eventsOnly: boolean;
+  clipsLeft: number;
+  photosLeft: number;
   unreadable: string[];
   readOnly: boolean;
   videosMoved: number;

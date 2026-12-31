@@ -26,6 +26,9 @@ pub(crate) struct Staged {
     /// Files and folders that couldn't be read, with the reason. They are not
     /// in `manifest`.
     pub unreadable: Vec<String>,
+    /// Clips and photos that an events-only import leaves on the card.
+    pub clips_left: u32,
+    pub photos_left: u32,
 }
 
 /// List the files to copy from `source_path`, and count the ones left out.
@@ -96,7 +99,7 @@ fn build_manifest(
         });
     }
 
-    Ok(Staged { manifest, left_out, unreadable })
+    Ok(Staged { manifest, left_out, unreadable, clips_left: 0, photos_left: 0 })
 }
 
 /// Copy files from source to `.staging/<label>/`, computing and verifying
@@ -129,7 +132,10 @@ pub(crate) fn stage_source(
     if footage_only && events_only {
         // Filter before checking disk space and copying. The same reduced
         // manifest is used later for wiping, so unselected files remain on the card.
-        staged.manifest = super::events::filter_to_events(staged.manifest, logger);
+        let events = super::events::select_events(staged.manifest, logger);
+        staged.manifest = events.selected;
+        staged.clips_left = events.clips_left;
+        staged.photos_left = events.photos_left;
     }
     let manifest = &staged.manifest;
     let left_out = staged.left_out;
