@@ -1,9 +1,11 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useStore } from "../../state/store";
 import { pickFolder } from "../../ipc/dialog";
 import { switchArchive } from "../../utils/switchArchive";
 import {
   startImport,
+  getKeepClipsOnCard,
+  setKeepClipsOnCard,
   onImportPhase,
   onImportProgress,
   onImportWarning,
@@ -19,6 +21,33 @@ export function ImportConfirmDialog() {
   const setImportStatus = useStore((s) => s.setImportStatus);
   const setImportError = useStore((s) => s.setImportError);
   const resetImport = useStore((s) => s.resetImport);
+
+  // null until the last choice has loaded. Starting has to wait for it, or a
+  // quick click could delete clips that someone always keeps.
+  const [deleteFromCard, setDeleteFromCard] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    if (importStatus !== "confirming") return;
+    let current = true;
+    setDeleteFromCard(null);
+    getKeepClipsOnCard()
+      .then((keep) => current && setDeleteFromCard(!keep))
+      .catch((e) => {
+        // Keep the clips if we can't tell what the user wanted.
+        console.error("Couldn't load the import setting:", e);
+        if (current) setDeleteFromCard(false);
+      });
+    return () => {
+      current = false;
+    };
+  }, [importStatus]);
+
+  function changeDeleteFromCard(next: boolean) {
+    setDeleteFromCard(next);
+    setKeepClipsOnCard(!next).catch((e) => {
+      console.error("Couldn't save the import setting:", e);
+    });
+  }
 
   // Set up event listeners when import starts
   useEffect(() => {
@@ -61,7 +90,10 @@ export function ImportConfirmDialog() {
 
   if (importStatus !== "confirming") return null;
 
+  const allReadOnly = sources.every((src) => src.readOnly);
+
   async function handleStart() {
+    if (deleteFromCard === null) return;
     let rootPath = useStore.getState().currentArchive?.root ?? null;
 
     // First-time user: no archive open yet — ask where to store files
@@ -81,7 +113,7 @@ export function ImportConfirmDialog() {
     useStore.getState().setImportRootPath(rootPath);
     setImportStatus("running");
     try {
-      await startImport(rootPath, sources);
+      await startImport(rootPath, sources, deleteFromCard);
     } catch (e) {
       setImportError(e instanceof Error ? e.message : String(e));
     }
@@ -118,10 +150,32 @@ export function ImportConfirmDialog() {
           ))}
         </div>
 
-        <p className="mb-4 text-xs text-neutral-400">
-          Clips and photos are copied to your library, checked, and then deleted
-          from the card. Everything else on the card stays.
-        </p>
+        {allReadOnly ? (
+          <p className="mb-4 text-xs text-neutral-400">
+            Clips and photos are copied to your library and checked. Nothing is
+            deleted, because the card is read-only.
+          </p>
+        ) : (
+          <label className="mb-4 flex cursor-pointer items-start gap-2 rounded-md bg-neutral-800/60 px-3 py-2 text-sm text-neutral-300">
+            <input
+              type="checkbox"
+              checked={deleteFromCard ?? false}
+              disabled={deleteFromCard === null}
+              onChange={(e) => changeDeleteFromCard(e.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5 accent-blue-600"
+            />
+            <span>
+              Delete from card after import
+              {deleteFromCard !== null && (
+                <span className="mt-0.5 block text-xs text-neutral-400">
+                  {deleteFromCard
+                    ? "Clips and photos are deleted only after they are copied to your library and checked. Everything else on the card stays."
+                    : "Clips and photos are copied to your library and stay on the card. If they are still there at your next import, they are all copied again. Ones already in your library aren't added twice, but ones you have deleted from it come back."}
+                </span>
+              )}
+            </span>
+          </label>
+        )}
 
         {sources.some((src) => src.detectedKind === "gm") && (
           <p className="mb-4 rounded-md bg-neutral-800 px-3 py-2 text-xs text-neutral-300">
@@ -141,7 +195,8 @@ export function ImportConfirmDialog() {
           </button>
           <button
             onClick={handleStart}
-            className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500"
+            disabled={deleteFromCard === null}
+            className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-50"
           >
             Start Import
           </button>

@@ -304,6 +304,8 @@ pub fn run() {
             gps::load_trip_gps,
             import::discover_sources,
             import::start_import,
+            import::get_keep_clips_on_card,
+            import::set_keep_clips_on_card,
             import::start_folder_import,
             import::cancel_import,
             import::resolve_unknowns,

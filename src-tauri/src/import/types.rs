@@ -98,6 +98,10 @@ pub struct SourceResult {
     pub bytes_staged: u64,
     /// Every imported file was deleted from the source.
     pub source_wiped: bool,
+    /// The user chose to keep the imported files on the card.
+    pub kept_on_card: bool,
+    /// Imported files that couldn't be deleted from the card, with the reason.
+    pub not_removed: Vec<String>,
     /// Files that aren't footage, left on an SD card.
     pub files_left: u32,
     /// Files that couldn't be read, with the reason. If there are any, nothing

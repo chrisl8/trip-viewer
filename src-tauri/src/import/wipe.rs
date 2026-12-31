@@ -14,15 +14,15 @@ const PROGRESS_THROTTLE_MS: u128 = 66;
 ///
 /// Folders, settings and the camera's own files stay, so the camera doesn't
 /// have to set the card up again. Only called when every file was verified
-/// and the source is not read-only. Returns how many files couldn't be
-/// deleted.
+/// and the source is not read-only. Returns the files that couldn't be
+/// deleted, with the reason.
 pub(crate) fn wipe_source(
     source: &ImportSource,
     manifest: &[FileEntry],
     cancel_flag: &AtomicBool,
     app: &tauri::AppHandle,
     logger: &mut ImportLogger,
-) -> Result<u32, AppError> {
+) -> Result<Vec<String>, AppError> {
     logger.info(&format!(
         "Phase 3: Removing imported files from {} ({})",
         source.label, source.path
@@ -35,7 +35,7 @@ pub(crate) fn wipe_source(
 
     let total = manifest.len() as u32;
     let mut last_emit = Instant::now();
-    let failed = delete_imported(
+    let not_removed = delete_imported(
         Path::new(&source.path),
         manifest,
         cancel_flag,
@@ -60,10 +60,10 @@ pub(crate) fn wipe_source(
 
     logger.info(&format!(
         "Removed {} imported files from {}",
-        total - failed,
+        total as usize - not_removed.len(),
         source.label
     ));
-    Ok(failed)
+    Ok(not_removed)
 }
 
 /// Delete exactly the files in `manifest` from `source_path`. A file that
@@ -74,8 +74,8 @@ fn delete_imported(
     cancel_flag: &AtomicBool,
     logger: &mut ImportLogger,
     mut on_progress: impl FnMut(u32, &str),
-) -> Result<u32, AppError> {
-    let mut failed = 0u32;
+) -> Result<Vec<String>, AppError> {
+    let mut not_removed = Vec::new();
     for (i, entry) in manifest.iter().enumerate() {
         if cancel_flag.load(Ordering::Relaxed) {
             return Err(AppError::Internal("interrupted by user".into()));
@@ -85,20 +85,18 @@ fn delete_imported(
         let unchanged = fs::symlink_metadata(&path)
             .is_ok_and(|m| m.is_file() && m.len() == entry.size);
         if !entry.verified || !unchanged {
-            failed += 1;
-            logger.warn(&format!(
-                "Kept {}: it is missing, or not the file that was copied",
-                path.display()
-            ));
+            let why = "it is missing, or not the file that was copied";
+            logger.warn(&format!("Kept {}: {why}", path.display()));
+            not_removed.push(format!("{}: {why}", entry.rel_path));
         } else if let Err(e) = fs::remove_file(&path) {
-            failed += 1;
             logger.warn(&format!("Failed to delete file {}: {e}", path.display()));
+            not_removed.push(format!("{}: {e}", entry.rel_path));
         } else {
             logger.info(&format!("Deleted file: {}", path.display()));
         }
         on_progress((i + 1) as u32, &entry.rel_path);
     }
-    Ok(failed)
+    Ok(not_removed)
 }
 
 #[cfg(test)]
@@ -125,7 +123,7 @@ mod tests {
         dir
     }
 
-    fn delete(card: &Path, manifest: &[FileEntry], cancel: bool) -> Result<u32, AppError> {
+    fn delete(card: &Path, manifest: &[FileEntry], cancel: bool) -> Result<Vec<String>, AppError> {
         let logs = tempfile::tempdir().unwrap();
         let mut logger = ImportLogger::new(logs.path()).unwrap();
         delete_imported(card, manifest, &AtomicBool::new(cancel), &mut logger, |_, _| {})
@@ -143,7 +141,7 @@ mod tests {
         let card = card(&[&kept[..], &["front_norm/a.MP4", "rear_norm/b.MP4"]].concat());
         let manifest = [entry("front_norm/a.MP4", 4, true), entry("rear_norm/b.MP4", 4, true)];
 
-        assert_eq!(delete(card.path(), &manifest, false).unwrap(), 0);
+        assert!(delete(card.path(), &manifest, false).unwrap().is_empty());
         assert!(!card.path().join("front_norm/a.MP4").exists());
         assert!(!card.path().join("rear_norm/b.MP4").exists());
         assert!(card.path().join("rear_norm").is_dir(), "empty folders stay");
@@ -160,9 +158,35 @@ mod tests {
             entry("grew.MP4", 3, true),
             entry("gone.MP4", 4, true),
         ];
-        assert_eq!(delete(card.path(), &manifest, false).unwrap(), 3);
+        let kept = delete(card.path(), &manifest, false).unwrap();
+        assert_eq!(kept.len(), 3);
+        for (line, name) in kept.iter().zip(["unverified.MP4", "grew.MP4", "gone.MP4"]) {
+            assert!(line.starts_with(name), "{line}");
+        }
         assert!(card.path().join("unverified.MP4").exists());
         assert!(card.path().join("grew.MP4").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_deleted_is_named_and_the_rest_still_go() {
+        use std::os::unix::fs::PermissionsExt;
+        let card = card(&["locked/a.MP4", "open/b.MP4"]);
+        let locked = card.path().join("locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        // Root can delete it anyway.
+        let can_test = fs::write(locked.join("probe"), b"").is_err();
+
+        let manifest = [entry("locked/a.MP4", 4, true), entry("open/b.MP4", 4, true)];
+        let kept = delete(card.path(), &manifest, false).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+        if can_test {
+            assert_eq!(kept.len(), 1);
+            assert!(kept[0].starts_with("locked/a.MP4: "), "{}", kept[0]);
+            assert!(card.path().join("locked/a.MP4").exists());
+        }
+        assert!(!card.path().join("open/b.MP4").exists());
     }
 
     #[test]

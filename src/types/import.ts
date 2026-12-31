@@ -63,6 +63,8 @@ export interface SourceResult {
   filesStaged: number;
   bytesStaged: number;
   sourceWiped: boolean;
+  keptOnCard: boolean;
+  notRemoved: string[];
   filesLeft: number;
   unreadable: string[];
   readOnly: boolean;

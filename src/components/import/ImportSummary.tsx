@@ -110,9 +110,13 @@ export function ImportSummary() {
                     </>
                   )}
                   <span className="text-neutral-400">Removed from source</span>
-                  <span className={src.sourceWiped ? "text-green-400" : "text-yellow-400"}>
-                    {src.sourceWiped ? "Yes" : "No"}
-                  </span>
+                  {src.keptOnCard ? (
+                    <span className="text-neutral-200">No, kept as you chose</span>
+                  ) : (
+                    <span className={src.sourceWiped ? "text-green-400" : "text-yellow-400"}>
+                      {src.sourceWiped ? "Yes" : src.notRemoved.length > 0 ? "Not all" : "No"}
+                    </span>
+                  )}
                   {src.filesLeft > 0 && (
                     <>
                       <span className="text-neutral-400">Other files left on card</span>
@@ -142,6 +146,23 @@ export function ImportSummary() {
                   </p>
                   <ul className="mt-1 max-h-32 space-y-0.5 overflow-y-auto break-all text-neutral-400">
                     {src.unreadable.map((file) => (
+                      <li key={file}>{file}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {src.notRemoved.length > 0 && (
+                <div className="mt-2 text-xs text-yellow-400">
+                  <p>
+                    {src.notRemoved.length === 1
+                      ? "1 imported file couldn't be deleted from the card."
+                      : `${src.notRemoved.length} imported files couldn't be deleted from the card.`}{" "}
+                    Nothing is lost: everything was copied and checked first.
+                    You can delete what is still on the card yourself.
+                  </p>
+                  <ul className="mt-1 max-h-32 space-y-0.5 overflow-y-auto break-all text-neutral-400">
+                    {src.notRemoved.map((file) => (
                       <li key={file}>{file}</li>
                     ))}
                   </ul>
