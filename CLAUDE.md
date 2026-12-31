@@ -33,6 +33,17 @@ cargo clippy --manifest-path src-tauri/Cargo.toml -- -W clippy::all
 
 `.github/workflows/ci.yml` runs these checks on Windows and Linux for every push to `main` and every PR, with clippy warnings as errors. macOS isn't in CI. `npm run release` runs `scripts/mac-test.sh` on the maintainer's own Mac. Maintainers should also run it before merging a PR, if `git config tripviewer.mac` is set or this is a Mac. Contributors don't need a Mac: skip it and say macOS wasn't tested.
 
+## Testing playback in the real app
+
+`cargo test` and `npm test` never open the app or play a video. After changing anything playback depends on (`src/engine/`, `src/components/video/`, `video_server.rs`, `hidden_tracks.rs`), and before a release, run this on the maintainer's machine:
+
+```bash
+python3 scripts/playback-test.py                  # build this checkout and test it, about a minute
+python3 scripts/playback-test.py --app <binary>   # test a finished build
+```
+
+It plays a real Wolf Box trip in a virtual display, jumps around in it, switches to the timelapses, and fails if a camera plays too slowly or the cameras drift apart. If it fails, it prints the app's playback details. It doesn't cover Windows, macOS, integrated graphics or other cameras. Contributors can't run it, so they should say that playback wasn't tested.
+
 ## Testing with real footage
 
 The maintainer's machine has a private set of real footage. Before asking the maintainer to test something by hand, test it yourself with `scripts/test-data.sh` (Linux only; contributors won't have the footage). It builds fake SD cards and archives, and runs the app on them in a sandbox that hides real archives and settings:
@@ -65,6 +76,7 @@ Trip Viewer is a **Tauri v2** desktop app: Rust backend (`src-tauri/src/`) commu
 - **`scans/`** — post-import video analysis. Each `Scan` (audio RMS, stationary GPS, place matching, coverage…) emits descriptive tags persisted via `tags/` and shown in timeline bands and the Manage tab. Distinct from `scan/` (folder scanner).
 - **`trips/`** — manual trip merge (`merge.rs`). Merges are recorded in `manual_trip_merges` so they survive a rescan; it hard-blocks merges that would lose archive-only data. Also see `places/` and `tags/`.
 - **`video_server.rs`** — localhost HTTP Range server used for `<video>` on Linux/macOS (WebKitGTK/WKWebView can't play `asset://`). Windows uses Tauri's asset protocol.
+- **`hidden_tracks.rs`** — hides tracks that aren't video or sound from the player, in the bytes `video_server.rs` sends and never on disk. A Wolf Box stamps its GPS entries with the wrong times, which made playback crawl after a seek on Linux.
 - **`video_display.rs`** — Linux video display settings. Turns saved choices into WebKit environment variables at the top of `main` (via `linux_media_env.rs`), so changes need a restart. A variable the user set always wins, and an unconfirmed change reverts on the next start. Don't tell users to set the WebKit variables themselves; extend this instead.
 - **`repair.rs`** — makes a Wolf Box clip playable that was cut off by pulled power or card, by writing the missing MP4 index. The unfinished file format is described at the top. After changing it, run the ignored tests (`cargo test --manifest-path src-tauri/Cargo.toml repair:: -- --include-ignored`), which compare against real clips.
 - **`avi.rs`** — makes an MP4 of a GM Surround Vision Recorder's AVI (H.264) without re-encoding or ffmpeg, compares every frame, and stores the AVI's SHA-256 in the MP4. After changing it, run the ignored test on the real clips (`AVI_CLIPS` and `AVI_OUT`, see the test).

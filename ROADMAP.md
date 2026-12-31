@@ -33,10 +33,18 @@ Covers `SyncEngine.ts`, `useSyncEngine.ts`, `ChannelPanel.tsx` and the source sw
 - Should only one place write the playback time? Today both `requestVideoFrameCallback` and `timeupdate` do.
 - Can one function work out where each camera should be? Several places do it now.
 - Should drift correction leave the other cameras alone while the master is stalled?
+- Why does a camera sometimes stop for data just after a jump on Linux, and then stay up to 0.5 s behind? Corrections only start above that.
 - Which parts of play, pause and seek should have a single owner? See [issue #45](https://github.com/chrisl8/trip-viewer/issues/45).
 - Does `DESIGN.md` still describe how playback works?
 
 **Done when** the findings are written down and the agreed ones are fixed in small changes with tests. This is not a rewrite.
+
+### Tests that play video
+
+`scripts/playback-test.py` plays a real Wolf Box trip on Linux and catches cameras that fall behind. It needs private footage, so it only runs on the maintainer's computer. Still to do:
+
+- Run it on GitHub for every pull request, with made-up clips that have the same faults as real ones, such as Wolf Box's wrong GPS times.
+- Cover Windows, macOS and other cameras.
 
 ### 4. Clear advice for Linux
 
