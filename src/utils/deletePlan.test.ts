@@ -54,7 +54,7 @@ describe("planDelete", () => {
   });
 
   it("counts the AVI files that go with their videos", () => {
-    const avi = (name: string, video: string | null) => ({ name, sizeBytes: 7, video });
+    const avi = (name: string, video: string | null) => ({ name, sizeBytes: 7, video, tooShort: false });
     const avis = [avi("a.avi", "a.mp4"), avi("b.avi", "b.mp4"), avi("c.avi", null)];
     const ok = item("ok");
     for (const filePath of ["/lib/Videos/a.mp4", "C:\\lib\\Videos\\a.mp4"]) {

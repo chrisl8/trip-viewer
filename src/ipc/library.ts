@@ -19,13 +19,22 @@ export interface AviOriginal {
   sizeBytes: number;
   /** File name of that MP4. Null if the library doesn't have it. */
   video: string | null;
+  /** An older version made that MP4 and probably left a part out. */
+  tooShort: boolean;
 }
 
 export function listAviOriginals(): Promise<AviOriginal[]> {
   return invoke<AviOriginal[]>("list_avi_originals");
 }
 
-/** False if the file stayed because no working video was made from it. */
+/** False if the file stayed because no working video holds all of it. */
 export function removeAviOriginal(name: string): Promise<boolean> {
   return invoke<boolean>("remove_avi_original", { name });
+}
+
+/** Make the MP4 of one AVI again, or for the first time. */
+export function remakeAviVideo(
+  name: string,
+): Promise<"made" | "notNeeded" | "unusable"> {
+  return invoke("remake_avi_video", { name });
 }

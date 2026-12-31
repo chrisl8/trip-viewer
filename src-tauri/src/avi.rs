@@ -24,7 +24,10 @@ use std::path::Path;
 
 const FTYP: &[u8] = b"\0\0\0\x20ftypisom\0\0\x02\0isomiso2avc1mp41";
 /// After `FTYP`, followed by the SHA-256 of the AVI. Players skip a `free` box.
-const SOURCE: &[u8] = b"\0\0\0\x38freetripviewer-avi-1";
+const SOURCE: &[u8] = b"\0\0\0\x38freetripviewer-avi-2";
+/// The same in videos made by v0.9.1, which stopped at the first damaged spot
+/// without saying so.
+const OLD_SOURCE: &[u8] = b"\0\0\0\x38freetripviewer-avi-1";
 const MDAT: usize = FTYP.len() + SOURCE.len() + 32;
 /// Far above any dashcam picture.
 const MAX_FRAME: u32 = 32_000_000;
@@ -521,13 +524,36 @@ fn check<R: Read + Seek>(avi: &Avi, input: &mut R, mp4: &Path) -> Result<f64, Ap
     Ok(duration_s)
 }
 
-/// The SHA-256 of the AVI that `convert` made this file from. `None` for any
-/// other file, also an MP4 that someone made of the same AVI.
-pub fn source_hash(mp4: &Path) -> Option<[u8; 32]> {
+pub struct Source {
+    /// The SHA-256 of the AVI.
+    pub hash: [u8; 32],
+    /// Made by v0.9.1, so it may stop at a damaged spot.
+    pub old: bool,
+}
+
+/// What `convert` made this file from. `None` for any other file, also an MP4
+/// that someone made of the same AVI.
+pub fn source(mp4: &Path) -> Option<Source> {
     let mut head = [0u8; MDAT];
     File::open(mp4).ok()?.read_exact(&mut head).ok()?;
-    let hash = head.strip_prefix(FTYP)?.strip_prefix(SOURCE)?;
-    hash.try_into().ok()
+    let rest = head.strip_prefix(FTYP)?;
+    let old = rest.starts_with(OLD_SOURCE);
+    let hash = rest.strip_prefix(if old { OLD_SOURCE } else { SOURCE })?;
+    Some(Source { hash: hash.try_into().ok()?, old })
+}
+
+pub fn source_hash(mp4: &Path) -> Option<[u8; 32]> {
+    source(mp4).map(|s| s.hash)
+}
+
+/// Whether the MP4 has every picture of the AVI, so that nothing is lost
+/// without the AVI. Counts them; `convert` already compared them.
+pub fn holds_everything(mp4: &Path, avi: &Path) -> Result<bool, AppError> {
+    let avi = read_avi(&mut BufReader::new(File::open(avi)?))?;
+    let frames = avi.frames.iter().filter(|f| f.1 > 0).count();
+    let mp4 = mp4::read_mp4(File::open(mp4)?).map_err(|e| AppError::Parse(e.to_string()))?;
+    let samples = mp4.tracks().values().next().map_or(0, |t| t.sample_count());
+    Ok(!avi.incomplete && frames == samples as usize)
 }
 
 /// Make an MP4 of `src` at `dst`, which must not exist yet. `src` is only read.
@@ -624,6 +650,20 @@ pub(crate) mod tests {
         avi(&[keyframe(), frame(&[&[P_SLICE, &[n + 1]].concat()])])
     }
 
+    /// A longer clip. Two of them start the same way.
+    pub(crate) fn long_sample(frames: usize) -> Vec<u8> {
+        let more = std::iter::repeat_n(frame(&[P_SLICE]), frames - 1);
+        avi(&std::iter::once(keyframe()).chain(more).collect::<Vec<_>>())
+    }
+
+    /// Make a video look as if v0.9.1 had made it.
+    pub(crate) fn mark_old(mp4: &Path) {
+        let mut bytes = fs::read(mp4).unwrap();
+        bytes[FTYP.len()..][..OLD_SOURCE.len()].copy_from_slice(OLD_SOURCE);
+        fs::write(mp4, bytes).unwrap();
+        assert!(source(mp4).unwrap().old);
+    }
+
     fn run(bytes: &[u8]) -> (tempfile::TempDir, PathBuf, Result<Converted, AppError>) {
         let dir = tempfile::tempdir().unwrap();
         let (src, dst) = (dir.path().join("a.avi"), dir.path().join("a.mp4"));
@@ -672,6 +712,21 @@ pub(crate) mod tests {
         let made = run(&whole[..end]).2.unwrap();
         assert!(made.incomplete);
         assert!((made.duration_s - 2.0 / 30.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn knows_whether_the_mp4_holds_everything() {
+        let dir = tempfile::tempdir().unwrap();
+        let [whole, cut, mp4, short] = ["a.avi", "b.avi", "a.mp4", "b.mp4"].map(|n| dir.path().join(n));
+        let clip = long_sample(5);
+        fs::write(&whole, &clip).unwrap();
+        fs::write(&cut, &clip[..clip.len() - 40]).unwrap();
+        convert(&whole, &[7; 32], &mp4).unwrap();
+        convert(&cut, &[7; 32], &short).unwrap();
+        assert!(holds_everything(&mp4, &whole).unwrap());
+        assert!(!holds_everything(&short, &whole).unwrap());
+        // As good as it gets, but the AVI ends with a part of a frame.
+        assert!(!holds_everything(&short, &cut).unwrap());
     }
 
     #[test]

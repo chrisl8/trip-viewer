@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { type AviOriginal, removeAviOriginal } from "../../ipc/library";
-import { sumAvis } from "../../utils/aviOriginals";
+import { removableAvis, sumAvis } from "../../utils/aviOriginals";
 import { formatBytes } from "../../utils/format";
 import { plural } from "../../utils/tripSummary";
 
@@ -14,8 +14,9 @@ interface Props {
  *  compares each file with its video before it goes. */
 export function RemoveAvisDialog({ avis, onClose }: Props) {
   // Fixed at open, so the numbers don't change while files disappear.
-  const [removable] = useState(() => avis.filter((a) => a.video !== null));
+  const [removable] = useState(() => removableAvis(avis));
   const [unmatched] = useState(() => avis.filter((a) => a.video === null));
+  const [tooShort] = useState(() => avis.filter((a) => a.tooShort));
   const [done, setDone] = useState<number | null>(null);
   const [result, setResult] = useState<string | null>(null);
   const stop = useRef(false);
@@ -51,7 +52,7 @@ export function RemoveAvisDialog({ avis, onClose }: Props) {
         `${plural(removed, "AVI file")} moved to the trash.`,
         stop.current && "You stopped before the rest.",
         different > 0 &&
-          `${plural(different, "file")} stayed, because no working video in your library was made from exactly that file.`,
+          `${plural(different, "file")} stayed, because no working video in your library holds everything that is in the file. That is normal for damaged recordings.`,
         errors.length > 0 &&
           `${plural(errors.length, "file")} couldn't be moved to the trash: ${errors[0]}`,
       ]
@@ -91,6 +92,12 @@ export function RemoveAvisDialog({ avis, onClose }: Props) {
               <div className="text-xs text-neutral-500">
                 Also {plural(unmatched.length, "AVI file")} without an MP4 in
                 your library, in the &quot;AVI originals&quot; folder
+              </div>
+            )}
+            {tooShort.length > 0 && (
+              <div className="text-xs text-neutral-500">
+                Also {plural(tooShort.length, "AVI file")} whose video is too
+                short
               </div>
             )}
           </dd>

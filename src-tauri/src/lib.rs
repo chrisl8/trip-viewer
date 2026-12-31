@@ -350,6 +350,7 @@ pub fn run() {
             storage::get_library_storage_summary,
             avi_originals::list_avi_originals,
             avi_originals::remove_avi_original,
+            avi_originals::remake_avi_video,
             startup::get_startup_status,
             get_video_port,
             playback_details::get_system_details,

@@ -8,7 +8,7 @@ import {
 } from "../../ipc/tags";
 import { type TripCoverage, tripTimelapseCoverage } from "../../ipc/timelapse";
 import { type AviOriginal, listAviOriginals } from "../../ipc/library";
-import { sumAvis } from "../../utils/aviOriginals";
+import { avisToRemake, removableAvis, sumAvis } from "../../utils/aviOriginals";
 import { describeMissing, isComplete } from "../../utils/timelapseCoverage";
 import { useStore } from "../../state/store";
 import type { Segment, Tag, Trip } from "../../types/model";
@@ -33,6 +33,7 @@ import { plural } from "../../utils/tripSummary";
 import { ConfirmDeleteDialog } from "./ConfirmDeleteDialog";
 import { ConfirmTagDialog } from "./ConfirmTagDialog";
 import { planTagChange, type TagPlan } from "../../utils/tagPlan";
+import { RemakeVideosDialog } from "./RemakeVideosDialog";
 import { RemoveAvisDialog } from "./RemoveAvisDialog";
 import { TagBadge } from "./TagBadge";
 
@@ -90,6 +91,7 @@ export function ManageView() {
   } | null>(null);
   const [avis, setAvis] = useState<AviOriginal[]>([]);
   const [removingAvis, setRemovingAvis] = useState(false);
+  const [remaking, setRemaking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tagging, setTagging] = useState<{
     tag: UserApplicableTag;
@@ -124,7 +126,7 @@ export function ManageView() {
     };
   }, [trips, jobs]);
 
-  // Imports and deletes change the trips, and removing AVIs closes the dialog.
+  // Imports and deletes change the trips, and the AVI dialogs close when done.
   useEffect(() => {
     let active = true;
     listAviOriginals()
@@ -133,7 +135,7 @@ export function ManageView() {
     return () => {
       active = false;
     };
-  }, [trips, removingAvis]);
+  }, [trips, removingAvis, remaking]);
 
   const tagsBySegment = useMemo(() => {
     const map = new Map<string, Tag[]>();
@@ -317,17 +319,38 @@ export function ManageView() {
         </p>
       </header>
 
+      {avis.some((a) => a.tooShort) && (
+        <div className="flex items-center gap-3 border-b border-amber-900 bg-amber-950/60 px-4 py-2 text-xs text-amber-200">
+          <span>
+            {plural(avis.filter((a) => a.tooShort).length, "video")} in your
+            library {avis.filter((a) => a.tooShort).length === 1 ? "is" : "are"}{" "}
+            probably too short. An older version of Trip Viewer stopped at the
+            first damaged spot in a recording. The AVI files still have the
+            rest, so Trip Viewer can make the videos again. Don&apos;t delete
+            these trips before that, because the AVI files would go too.
+          </span>
+          <button
+            onClick={() => setRemaking(true)}
+            className="ml-auto shrink-0 rounded-md bg-amber-700 px-3 py-1 text-white hover:bg-amber-600"
+          >
+            Make videos again…
+          </button>
+        </div>
+      )}
+
       {avis.length > 0 && (
         <div className="flex items-center gap-3 border-b border-neutral-800 px-4 py-2 text-xs text-neutral-400">
           <span>
             {plural(avis.length, "original AVI file")} from your camera{" "}
             {avis.length === 1 ? "takes" : "take"} up{" "}
             {formatBytes(sumAvis(avis).bytes)}.{" "}
-            {avis.some((a) => a.video)
+            {removableAvis(avis).length > 0
               ? "Trip Viewer plays the MP4 copies it made, so you can remove the AVI files without losing any trips."
-              : `Trip Viewer has no MP4 of ${avis.length === 1 ? "it, so it" : "them, so they"} can only be deleted by hand, from the "AVI originals" folder.`}
+              : avis.some((a) => a.video)
+                ? "Keep them until Trip Viewer has made the videos again."
+                : `Trip Viewer has no MP4 of ${avis.length === 1 ? "it, so it" : "them, so they"} can only be deleted by hand, from the "AVI originals" folder.`}
           </span>
-          {avis.some((a) => a.video) && (
+          {removableAvis(avis).length > 0 && (
             <button
               onClick={() => setRemovingAvis(true)}
               className="ml-auto shrink-0 rounded-md border border-neutral-700 px-3 py-1 text-neutral-300 hover:bg-neutral-800"
@@ -585,6 +608,12 @@ export function ManageView() {
           {...tagging}
           onConfirm={changeTag}
           onClose={() => setTagging(null)}
+        />
+      )}
+      {remaking && (
+        <RemakeVideosDialog
+          avis={avisToRemake(avis)}
+          onClose={() => setRemaking(false)}
         />
       )}
       {removingAvis && (
