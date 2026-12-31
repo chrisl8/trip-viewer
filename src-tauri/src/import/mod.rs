@@ -221,10 +221,14 @@ fn guard_sd_sources(root_path: &str, sources: &[ImportSource]) -> Result<(), App
         // Reuse the folder-import rule so both entry points reject the same,
         // nested, and parent paths, including symlinks that point to them.
         // Its messages are about picking a folder, which nobody did here.
-        guard_against_self_import(Path::new(&source.path), &resolved_root).map_err(|_| {
-            AppError::CardOverlapsLibrary {
-                card: source.label.clone(),
-                path: source.path.clone(),
+        let path = Path::new(&source.path);
+        guard_against_self_import(path, &resolved_root).map_err(|_| {
+            let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+            let card = source.label.clone();
+            if real(&resolved_root).starts_with(real(path)) {
+                AppError::LibraryOnCard { card }
+            } else {
+                AppError::CardInLibrary { card }
             }
         })?;
     }
@@ -856,8 +860,10 @@ mod folder_import_tests {
         for opened in [root.clone(), root.join("Videos")] {
             // The source may be the library, a folder inside it, or its parent.
             for source in [root.as_path(), inner.as_path(), tmp.path()] {
-                let result = guard_sd_sources(&opened.to_string_lossy(), &[sd_source(source)]);
-                assert!(result.is_err(), "must refuse {source:?} for {opened:?}");
+                let e = guard_sd_sources(&opened.to_string_lossy(), &[sd_source(source)])
+                    .expect_err(&format!("must refuse {source:?} for {opened:?}"));
+                // The message says which of the two is inside the other.
+                assert_eq!(matches!(e, AppError::CardInLibrary { .. }), source == inner, "{e}");
             }
         }
         // Rejecting the import is read-only: the library's footage stays put.
@@ -879,9 +885,11 @@ mod folder_import_tests {
         // Separate removable cards must remain importable, including several at once.
         assert!(guard_sd_sources(&root_str, &[sd_source(&card), sd_source(&sibling)]).is_ok());
         // A safe first card must not hide an unsafe later one.
-        let e = guard_sd_sources(&root_str, &[sd_source(&card), sd_source(&root)]).unwrap_err();
+        let mut on_library = sd_source(&root);
+        on_library.label = "second-card".into();
+        let e = guard_sd_sources(&root_str, &[sd_source(&card), on_library]).unwrap_err();
         // The message says which card it is.
-        assert!(e.to_string().contains(&*root_str), "{e}");
+        assert!(e.to_string().contains("second-card"), "{e}");
     }
 
     #[cfg(unix)]
