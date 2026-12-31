@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
+import { oneFileWindow } from "../utils/oneFileWindow";
 
 export type TimelapseTier = "8x" | "16x" | "60x";
 export type TimelapseChannel = "F" | "I" | "R" | "ML" | "MR";
@@ -167,14 +168,16 @@ export function countOrphanTimelapseFiles(): Promise<number> {
  */
 export async function pickFfmpegBinary(): Promise<string | null> {
   const isWindows = navigator.userAgent.toLowerCase().includes("windows");
-  const selected = await open({
-    multiple: false,
-    directory: false,
-    title: "Locate your ffmpeg executable",
-    filters: isWindows
-      ? [{ name: "Executable", extensions: ["exe"] }]
-      : undefined,
-  });
+  const selected = await oneFileWindow(() =>
+    open({
+      multiple: false,
+      directory: false,
+      title: "Locate your ffmpeg executable",
+      filters: isWindows
+        ? [{ name: "Executable", extensions: ["exe"] }]
+        : undefined,
+    }),
+  );
   if (typeof selected === "string") return selected;
   return null;
 }
