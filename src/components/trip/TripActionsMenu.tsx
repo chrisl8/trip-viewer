@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import type { Trip } from "../../types/model";
 import { ConfirmDeleteDialog } from "../manage/ConfirmDeleteDialog";
@@ -23,10 +23,9 @@ export function TripActionsMenu({ trip, variant = "kebab" }: Props) {
   const [open, setOpen] = useState(false);
   const [deleting, setDeleting] = useState<"originals" | "trips" | null>(null);
   const [showExport, setShowExport] = useState(false);
-  // When the trip row sits near the bottom of the viewport, dropping the
-  // popover down would paint it below the window. Flip it above the button
-  // in that case (decided on open from the button's measured position).
-  const [dropUp, setDropUp] = useState(false);
+  // Below the button, or above it when the row sits near the bottom of the
+  // window (decided on open from the button's measured position).
+  const [place, setPlace] = useState<CSSProperties>({});
   const menuRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
 
@@ -44,16 +43,34 @@ export function TripActionsMenu({ trip, variant = "kebab" }: Props) {
     return () => document.removeEventListener("pointerdown", onPointer);
   }, [open]);
 
-  // Choose drop direction before paint so the menu never flashes in the
-  // wrong place. ~180px covers the tallest variant (three two-line items).
+  // Place the menu before paint so it never flashes in the wrong spot. It is
+  // fixed to the window, because the trip list cuts off whatever sticks out of
+  // it, and a short list has no room for the menu. ~180px covers the tallest
+  // variant (three two-line items).
   useLayoutEffect(() => {
     if (!open) return;
-    const btn = buttonRef.current;
-    if (!btn) return;
-    const rect = btn.getBoundingClientRect();
+    const rect = buttonRef.current?.getBoundingClientRect();
+    if (!rect) return;
     const estimatedMenuHeight = 180;
     const spaceBelow = window.innerHeight - rect.bottom;
-    setDropUp(spaceBelow < estimatedMenuHeight && rect.top > spaceBelow);
+    const dropUp = spaceBelow < estimatedMenuHeight && rect.top > spaceBelow;
+    setPlace({
+      right: document.documentElement.clientWidth - rect.right,
+      ...(dropUp
+        ? { bottom: window.innerHeight - rect.top + 4 }
+        : { top: rect.bottom + 4 }),
+    });
+    // It wouldn't move along with the button.
+    const close = () => setOpen(false);
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && e.target.contains(buttonRef.current)) close();
+    };
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", close);
+    };
   }, [open]);
 
   const archive = trip.archiveOnly === true;
@@ -78,10 +95,8 @@ export function TripActionsMenu({ trip, variant = "kebab" }: Props) {
         </button>
         {open && (
           <div
-            className={clsx(
-              "absolute right-0 z-20 min-w-[12rem] rounded-md border border-neutral-700 bg-neutral-900 py-1 shadow-lg",
-              dropUp ? "bottom-full mb-1" : "top-full mt-1",
-            )}
+            className="fixed z-20 min-w-[12rem] rounded-md border border-neutral-700 bg-neutral-900 py-1 shadow-lg"
+            style={place}
             onClick={(e) => e.stopPropagation()}
           >
             {!archive && (
