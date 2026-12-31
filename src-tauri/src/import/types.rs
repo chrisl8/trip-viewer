@@ -100,6 +100,9 @@ pub struct SourceResult {
     pub source_wiped: bool,
     /// Files that aren't footage, left on an SD card.
     pub files_left: u32,
+    /// Files that couldn't be read, with the reason. If there are any, nothing
+    /// is deleted from the card.
+    pub unreadable: Vec<String>,
     pub read_only: bool,
     pub videos_moved: u32,
     pub photos_moved: u32,

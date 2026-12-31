@@ -64,6 +64,7 @@ export interface SourceResult {
   bytesStaged: number;
   sourceWiped: boolean;
   filesLeft: number;
+  unreadable: string[];
   readOnly: boolean;
   videosMoved: number;
   photosMoved: number;

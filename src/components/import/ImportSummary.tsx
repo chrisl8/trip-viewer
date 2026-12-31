@@ -37,7 +37,11 @@ export function ImportSummary() {
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
       <div className="w-full max-w-md rounded-lg border border-neutral-700 bg-neutral-900 p-6">
         <h2 className="mb-4 text-lg font-semibold text-neutral-100">
-          Import Complete
+          {result.sources.some((src) => src.error)
+            ? "Import Didn't Finish"
+            : result.sources.some((src) => src.unreadable.length > 0)
+              ? "Import Finished With Problems"
+              : "Import Complete"}
         </h2>
 
         <div className="space-y-3">
@@ -124,6 +128,24 @@ export function ImportSummary() {
                   unchanged, in the "AVI originals" folder of your library. To
                   free up space, you can remove them in the Manage tab.
                 </p>
+              )}
+
+              {src.unreadable.length > 0 && (
+                <div className="mt-2 text-xs text-yellow-400">
+                  <p>
+                    {src.unreadable.length === 1
+                      ? "1 item couldn't be read, so it was skipped."
+                      : `${src.unreadable.length} items couldn't be read, so they were skipped.`}{" "}
+                    Nothing was deleted from the card or folder. The card, its
+                    reader or the drive may be failing, so copy anything you
+                    want to keep to another drive soon.
+                  </p>
+                  <ul className="mt-1 max-h-32 space-y-0.5 overflow-y-auto break-all text-neutral-400">
+                    {src.unreadable.map((file) => (
+                      <li key={file}>{file}</li>
+                    ))}
+                  </ul>
+                </div>
               )}
 
               {src.warnings.length > 0 && (
