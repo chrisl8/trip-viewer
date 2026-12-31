@@ -9,6 +9,8 @@ pub(crate) mod stage;
 pub(crate) mod types;
 pub(crate) mod unfinished;
 pub(crate) mod wipe;
+// Confirmation gate used before deleting imported files from an SD card.
+pub(crate) mod wipe_confirm;
 
 use crate::error::AppError;
 use config::ImportConfig;
@@ -30,6 +32,8 @@ pub struct ImportState {
     running: Arc<AtomicBool>,
     unknown_sender: Arc<Mutex<Option<mpsc::Sender<Vec<UnknownFileDecision>>>>>,
     unknown_receiver: Arc<Mutex<Option<mpsc::Receiver<Vec<UnknownFileDecision>>>>>,
+    // Pending pre-deletion confirmation, read by the wipe step through managed state.
+    pub(crate) wipe_confirmations: wipe_confirm::WipeConfirmations,
 }
 
 impl ImportState {
@@ -43,6 +47,8 @@ impl ImportState {
             running: Arc::new(AtomicBool::new(false)),
             unknown_sender: Arc::new(Mutex::new(None)),
             unknown_receiver: Arc::new(Mutex::new(None)),
+            // No confirmation exists until an SD card has been copied and verified.
+            wipe_confirmations: wipe_confirm::WipeConfirmations::default(),
         }
     }
 }
@@ -259,6 +265,26 @@ pub async fn resolve_unknowns(
     }
 }
 
+/// Answer the question asked before deleting imported files from an SD card.
+#[tauri::command]
+pub async fn resolve_wipe_confirm(
+    state: tauri::State<'_, ImportState>,
+    id: u64,
+    delete: bool,
+) -> Result<(), AppError> {
+    // Match the answer to the displayed request, so it applies only to that card.
+    state.wipe_confirmations.resolve(id, delete)
+}
+
+/// Return the current confirmation so the UI can restore it after reloading.
+#[tauri::command]
+pub async fn pending_wipe_confirm(
+    state: tauri::State<'_, ImportState>,
+) -> Result<Option<wipe_confirm::WipeConfirmRequest>, AppError> {
+    // Tauri doesn't replay events to newly mounted components.
+    state.wipe_confirmations.pending()
+}
+
 // ── Pipeline orchestration ──
 
 /// Run the full import pipeline against one or more sources.
@@ -464,17 +490,26 @@ fn process_source(
         && !cancel_flag.load(Ordering::Relaxed)
         && !source.read_only
     {
-        match wipe::wipe_source(source, &manifest, cancel_flag, app, logger) {
-            Ok(0) => result.source_wiped = true,
-            Ok(n) => result.warnings.push(format!(
+        // Ask only after verification and only when deleting is otherwise allowed.
+        // Declining leaves the card untouched and still distributes the copies below.
+        match wipe_confirm::wipe_after_confirmation(app, source, &result, cancel_flag, || {
+            wipe::wipe_source(source, &manifest, cancel_flag, app, logger)
+        }) {
+            Some(Ok(0)) => result.source_wiped = true,
+            Some(Ok(n)) => result.warnings.push(format!(
                 "{n} imported files couldn't be removed from the card. They were copied and checked first, so nothing is lost."
             )),
-            Err(e) => {
+            Some(Err(e)) => {
                 logger.warn(&format!("Removing imported files failed: {e}"));
                 result
                     .warnings
                     .push(format!("Removing imported files from the card failed: {e}"));
             }
+            // Keeping files is a normal choice, not a warning. source_wiped stays false.
+            None => logger.info(&format!(
+                "Nothing was removed from {}: deletion wasn't confirmed",
+                source.label
+            )),
         }
     } else if wipe_eligible && !result.unreadable.is_empty() {
         logger.info("Nothing was removed from the card: some files couldn't be read");

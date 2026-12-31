@@ -119,8 +119,9 @@ export function ImportConfirmDialog() {
         </div>
 
         <p className="mb-4 text-xs text-neutral-400">
-          Clips and photos are copied to your library, checked, and then deleted
-          from the card. Everything else on the card stays.
+          Clips and photos are copied to your library and checked. Before any
+          are deleted from the card, you'll be asked whether to keep or delete
+          them. Everything else on the card stays.
         </p>
 
         {sources.some((src) => src.detectedKind === "gm") && (

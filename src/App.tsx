@@ -13,6 +13,8 @@ import { ImportButton } from "./components/import/ImportButton";
 import { ImportConfirmDialog } from "./components/import/ImportConfirmDialog";
 import { ImportProgress } from "./components/import/ImportProgress";
 import { UnknownFilesDialog } from "./components/import/UnknownFilesDialog";
+// Always mounted so the pre-deletion question is received during every SD import.
+import { WipeConfirmDialog } from "./components/import/WipeConfirmDialog";
 import { ImportSummary } from "./components/import/ImportSummary";
 import { IssuesView } from "./components/issues/IssuesView";
 import { ScanView } from "./components/scan/ScanView";
@@ -429,6 +431,8 @@ function App() {
     )}
     <ImportConfirmDialog />
     <UnknownFilesDialog />
+    {/* Ask whether to keep or delete imported files on the SD card. */}
+    <WipeConfirmDialog />
     <ImportSummary />
     <UpdateChecker />
     </>

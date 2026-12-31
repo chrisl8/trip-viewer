@@ -8,6 +8,7 @@ import type {
   UnknownFile,
   UnknownFileDecision,
   ImportResult,
+  WipeConfirmRequest,
 } from "../types/import";
 
 export function discoverSources(): Promise<ImportSource[]> {
@@ -42,6 +43,23 @@ export function resolveUnknowns(
   decisions: UnknownFileDecision[],
 ): Promise<void> {
   return invoke("resolve_unknowns", { decisions });
+}
+
+// Approve deletion only for the specific card and request shown to the user.
+export function resolveWipeConfirm(id: number, deleteFiles: boolean): Promise<void> {
+  return invoke("resolve_wipe_confirm", { id, delete: deleteFiles });
+}
+
+// Restore a confirmation emitted before the frontend subscribed.
+export function pendingWipeConfirm(): Promise<WipeConfirmRequest | null> {
+  return invoke<WipeConfirmRequest | null>("pending_wipe_confirm");
+}
+
+export function onWipeConfirm(
+  cb: (e: WipeConfirmRequest) => void,
+): Promise<UnlistenFn> {
+  // The backend waits for this decision before deleting files from the card.
+  return listen<WipeConfirmRequest>("import:confirmWipe", (e) => cb(e.payload));
 }
 
 export function onImportPhase(

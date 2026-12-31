@@ -83,3 +83,12 @@ export interface ImportResult {
   sources: SourceResult[];
   logPath: string | null;
 }
+
+// Summary of the verified copy, shown before deleting anything from this card.
+export interface WipeConfirmRequest {
+  id: number;
+  sourceLabel: string;
+  sourcePath: string;
+  filesStaged: number;
+  bytesStaged: number;
+}

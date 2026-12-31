@@ -304,6 +304,9 @@ pub fn run() {
             import::start_folder_import,
             import::cancel_import,
             import::resolve_unknowns,
+            // Let the UI answer or restore the confirmation shown before an SD card wipe.
+            import::resolve_wipe_confirm,
+            import::pending_wipe_confirm,
             flatpak::running_in_flatpak,
             issues::issues_delete_to_trash,
             issues::issues_forget_deleted_segments,
