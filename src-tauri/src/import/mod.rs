@@ -3,6 +3,8 @@ pub(crate) mod config;
 pub(crate) mod discovery;
 pub(crate) mod diskspace;
 pub(crate) mod distribute;
+// Event selection for optional events-only SD card imports.
+pub(crate) mod events;
 pub(crate) mod hasher;
 pub(crate) mod logger;
 pub(crate) mod stage;
@@ -60,6 +62,8 @@ pub async fn start_import(
     state: tauri::State<'_, ImportState>,
     root_path: String,
     sources: Vec<ImportSource>,
+    // Optional for compatibility with callers that omit the new option.
+    events_only: Option<bool>,
 ) -> Result<(), AppError> {
     if state.running.swap(true, Ordering::SeqCst) {
         return Err(AppError::ImportAlreadyRunning);
@@ -86,6 +90,8 @@ pub async fn start_import(
             &root_path,
             &sources,
             true,
+            // Default to importing all footage, preserving existing behavior.
+            events_only.unwrap_or(false),
         );
         let _ = app.emit("import:complete", &result);
         running.store(false, Ordering::SeqCst);
@@ -175,6 +181,8 @@ pub async fn start_folder_import(
             &unknown_receiver,
             &root_path,
             &sources,
+            false,
+            // Folder imports always include all files.
             false,
         );
         let _ = app.emit("import:complete", &result);
@@ -277,6 +285,7 @@ fn run_pipeline(
     root_path: &str,
     sources: &[ImportSource],
     wipe_eligible: bool,
+    events_only: bool,
 ) -> ImportResult {
     // The user opens the Videos folder for playback, but the import root is
     // one level up (where Videos/, Photos/, .staging/, .logs/ live as siblings).
@@ -348,6 +357,7 @@ fn run_pipeline(
             app,
             &mut logger,
             wipe_eligible,
+            events_only,
         );
         results.push(sr);
         logger.flush();
@@ -378,6 +388,7 @@ fn process_source(
     app: &tauri::AppHandle,
     logger: &mut ImportLogger,
     wipe_eligible: bool,
+    events_only: bool,
 ) -> SourceResult {
     let mut result = SourceResult {
         source_label: source.label.clone(),
@@ -410,6 +421,8 @@ fn process_source(
         root_path,
         footage_only,
         cancel_flag,
+        // Folder imports ignore this option even if another caller passes it.
+        wipe_eligible && events_only,
         app,
         logger,
     ) {
@@ -444,6 +457,13 @@ fn process_source(
     if manifest.is_empty() {
         if result.unreadable.is_empty() {
             result.no_files = true;
+            if wipe_eligible && events_only {
+                // Explain that an empty filtered import left the card untouched.
+                result.warnings.push(
+                    "No event clips were found. Nothing was imported or removed from the card."
+                        .into(),
+                );
+            }
         } else {
             result.error = Some("None of the files could be read.".into());
         }

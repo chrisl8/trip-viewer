@@ -17,8 +17,10 @@ export function discoverSources(): Promise<ImportSource[]> {
 export function startImport(
   rootPath: string,
   sources: ImportSource[],
+  eventsOnly = false,
 ): Promise<void> {
-  return invoke("start_import", { rootPath, sources });
+  // Send the per-import choice to the backend; omitted values import everything.
+  return invoke("start_import", { rootPath, sources, eventsOnly });
 }
 
 /**
