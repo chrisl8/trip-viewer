@@ -40,6 +40,8 @@ pub async fn get_timelapse_settings(
         (Some(v), Some(n)) => Some(FfmpegCapabilities {
             version: v,
             nvenc_hevc: n,
+            hardware_encoder: s.ffmpeg_hardware_encoder,
+            additional_encoder: None,
             scale_cuda: false,
         }),
         _ => None,
@@ -62,6 +64,7 @@ pub async fn clear_timelapse_settings(
         s.ffmpeg_path = None;
         s.ffmpeg_version = None;
         s.nvenc_hevc = None;
+        s.ffmpeg_hardware_encoder = None;
     })
 }
 
@@ -126,6 +129,7 @@ pub async fn test_ffmpeg(
         s.ffmpeg_path = Some(path);
         s.ffmpeg_version = Some(caps_for_save.version);
         s.nvenc_hevc = Some(caps_for_save.nvenc_hevc);
+        s.ffmpeg_hardware_encoder = caps_for_save.hardware_encoder;
     })?;
     Ok(caps)
 }
@@ -182,12 +186,14 @@ pub async fn start_timelapse(
     // The failure may be temporary, so keep the saved result: the next run
     // tests again and can still tell the user if it falls back. Only the
     // Test button turns NVENC off for good.
-    let gpu_fell_back = s.nvenc_hevc == Some(true) && !caps.nvenc_hevc;
+    let gpu_fell_back = (s.nvenc_hevc == Some(true) || s.ffmpeg_hardware_encoder.is_some())
+        && !caps.nvenc_hevc && caps.hardware_encoder.is_none();
     if !gpu_fell_back {
         let refreshed = caps.clone();
         settings.update(move |s| {
             s.ffmpeg_version = Some(refreshed.version);
             s.nvenc_hevc = Some(refreshed.nvenc_hevc);
+            s.ffmpeg_hardware_encoder = refreshed.hardware_encoder;
         })?;
     }
     let concurrency_override = s.timelapse_max_concurrent_jobs.map(|n| n as usize);

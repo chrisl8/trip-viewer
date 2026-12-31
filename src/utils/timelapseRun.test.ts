@@ -72,6 +72,7 @@ describe("progressPercent", () => {
       total: 9,
       done,
       failed,
+      cpuRetries: 0,
       inProgress,
       currentTripId: null,
       currentTier: null,
