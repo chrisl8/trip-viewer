@@ -108,6 +108,7 @@ The SD card import pipeline in `src-tauri/src/import/` has strict safety guarant
 8. **Import root adjustment**: if the user-supplied `root_path` ends in `/Videos`, the parent is used as the import root. Videos/ and Photos/ are siblings at the root.
 9. **Unfinished last clip**: `import/unfinished.rs` can move the clip a Wolf Box was writing when its card was pulled to the trash. It is off by default, runs only on SD imports after files are in the library, and keeps everything if any check fails. Don't loosen the size limit: a real 253 MB unfinished clip held 64 seconds of recoverable video.
 10. **AVI recordings**: a known camera's AVI goes unchanged to `AVI originals/`, and `Videos/` gets an MP4 made from it (`distribute::place_avi`). The AVI is kept if the MP4 can't be made. An MP4 that names the AVI's hash means an earlier import made it, so an AVI the user removed isn't brought back, except when recovering an interrupted import.
+11. **Never import from the card the library is on**: an import would take the library's own clips and timelapses and delete them. `guard_sd_sources` checks every card before anything is touched, and one bad card refuses the whole import. Folder imports have the same check.
 
 ## Video layout rules
 
