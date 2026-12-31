@@ -21,6 +21,14 @@ export function ImportConfirmDialog() {
   const setImportStatus = useStore((s) => s.setImportStatus);
   const setImportError = useStore((s) => s.setImportError);
   const resetImport = useStore((s) => s.resetImport);
+  // The option applies only to the current import and starts unchecked.
+  const [eventsOnly, setEventsOnly] = useState(false);
+
+  useEffect(() => {
+    // This component stays mounted while hidden, so reset the choice when
+    // the user opens a new import instead of carrying a previous selection over.
+    if (importStatus === "confirming") setEventsOnly(false);
+  }, [importStatus]);
 
   // null until the last choice has loaded. Starting has to wait for it, or a
   // quick click could delete clips that someone always keeps.
@@ -113,7 +121,7 @@ export function ImportConfirmDialog() {
     useStore.getState().setImportRootPath(rootPath);
     setImportStatus("running");
     try {
-      await startImport(rootPath, sources, deleteFromCard);
+      await startImport(rootPath, sources, deleteFromCard, eventsOnly);
     } catch (e) {
       setImportError(e instanceof Error ? e.message : String(e));
     }
@@ -149,6 +157,22 @@ export function ImportConfirmDialog() {
             </div>
           ))}
         </div>
+
+        <label className="mb-4 flex cursor-pointer items-start gap-2 rounded-md bg-neutral-800/60 px-3 py-2 text-sm text-neutral-300">
+          <input
+            type="checkbox"
+            checked={eventsOnly}
+            onChange={(e) => setEventsOnly(e.target.checked)}
+            className="mt-0.5 h-3.5 w-3.5 accent-blue-600"
+          />
+          <span>
+            Only import events
+            <span className="mt-0.5 block text-xs text-neutral-400">
+              Copies event clips and the normal clip before each event or group
+              of events. Works with 70mai, Wolf Box, Thinkware, VIOFO and GM.
+            </span>
+          </span>
+        </label>
 
         {allReadOnly ? (
           <p className="mb-4 text-xs text-neutral-400">

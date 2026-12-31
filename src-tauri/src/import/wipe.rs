@@ -99,6 +99,16 @@ fn delete_imported(
     Ok(not_removed)
 }
 
+// Test helper verifies event filtering against the actual deletion operation.
+#[cfg(test)]
+pub(super) fn delete_for_event_tests(
+    source: &Path,
+    manifest: &[FileEntry],
+    logger: &mut ImportLogger,
+) -> Vec<String> {
+    delete_imported(source, manifest, &AtomicBool::new(false), logger, |_, _| {}).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
