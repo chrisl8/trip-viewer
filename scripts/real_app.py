@@ -95,7 +95,8 @@ class Browser:
         return self.send("GET", f"{self.session}/element/{self.find(xpath)}/selected")
 
     def button(self, text):
-        self.click(f"//button[contains(normalize-space(.), '{text}')]")
+        """Waits until the button can be used, as a person would."""
+        self.click(f"//button[contains(normalize-space(.), '{text}')][not(@disabled)]")
 
     def run(self, script, *args, wait=False):
         kind = "async" if wait else "sync"
@@ -124,15 +125,25 @@ def build(app=None):
     return Path(app).resolve(strict=True)
 
 
-def run_in_display(script, args, app, sandbox_args, extra_env=None, timeout=240):
+def run_in_display(script, args, app, sandbox_args, extra_env=None, limits=(), timeout=240):
     """Runs `script --inside <launcher> <args>` in a virtual display, where the
-    launcher starts the app with these arguments of `test-data.sh app`. Returns
-    whether it passed, and what it printed."""
+    launcher starts the app with these arguments of `test-data.sh app`. `limits`
+    are systemd settings such as CPUQuota=200%, for the app only. Returns whether
+    it passed, and what it printed."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         launcher, inside, log, out = (tmp / n for n in ("launch", "inside", "log", "out"))
         launch = shlex.join(["bash", str(TEST_DATA), "app", *sandbox_args, "--", str(app)])
-        launcher.write_text(f'#!/usr/bin/env bash\nexec {launch} "$@"\n')
+        if limits:
+            # systemd is only on the desktop's D-Bus, which the app must not use.
+            launch = (
+                'DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus" '
+                + shlex.join(["systemd-run", "--user", "--scope", "--quiet", "--collect"])
+                + "".join(f" -p {shlex.quote(limit)}" for limit in limits)
+                + ' env DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" '
+                + launch
+            )
+        launcher.write_text(f'#!/usr/bin/env bash\n{launch} "$@"\n')
         # kwin splits a command with arguments itself, so give it a script.
         command = shlex.join(
             ["python3", str(Path(script).resolve()), "--inside", str(launcher), *args]

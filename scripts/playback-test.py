@@ -7,14 +7,15 @@ Nothing appears on the desktop: the app runs in a virtual display of its own.
     python3 scripts/playback-test.py                  build this checkout and test it
     python3 scripts/playback-test.py --app <binary>   test a finished build instead
 
-Plays the trip twice: once at full speed, and once with files coming from a
-pretend slow hard drive (test_disk.rs), where it only has to recover soon after
-each jump. The first run also counts how often the player asks for another part
-of a file, because a fast computer hides wasted reads. Only builds made with
-`--debug` can count or slow down; others get the first run without counts.
+Plays the trip at full speed, and then with a pretend slow hard drive
+(test_disk.rs), little memory, and no video decoding on the graphics card. There it only has to recover soon after each jump. The first run also
+counts how often the player asks for another part of a file, because a fast
+computer hides wasted reads. Only builds made with `--debug` can count or have
+the slow drive; others do without.
 
-Takes about two and a half minutes after building. Needs kwin_wayland,
-WebKitWebDriver (part of WebKitGTK, separate on some distributions) and a
+Takes about five minutes after building. --only does one of the runs, and is the
+only way to get "slow CPU", which often fails for now (see ONLY_WHEN_ASKED). Needs
+kwin_wayland, WebKitWebDriver (part of WebKitGTK, separate on some distributions) and a
 graphics card that can decode the footage. A build started with `tauri dev`
 doesn't work, because it has no page of its own.
 """
@@ -58,10 +59,26 @@ MAX_RECOVERY_S = 14
 QUIET_CPU = 0.15
 MAX_WAIT_S = 180
 
-# Milliseconds per request and MB/s for all cameras together, like a USB hard
-# drive that is also doing something else.
-SLOW_DISK = "15,60"
-RUNS = {"full speed": {}, "slow disk": {"TRIPVIEWER_SLOW_DISK": SLOW_DISK}}
+# Only the CPU decodes video with these turned off.
+NO_GPU_DECODING = "nvh264dec:NONE,nvh265dec:NONE,vulkanh264dec:NONE,vulkanh265dec:NONE"
+# What each run changes for the app: its environment, and its systemd limits.
+# In all but the first, playback only has to recover.
+RUNS = {
+    "full speed": ({}, []),
+    # Milliseconds per request and MB/s for all cameras together, like a USB hard
+    # drive that is also doing something else.
+    "slow disk": ({"TRIPVIEWER_SLOW_DISK": "15,60"}, []),
+    # Normally the app uses up to 1 GB, not counting files that Linux keeps in
+    # memory. It swaps with this, and with 500 MB it can't play at all.
+    "little memory": ({}, ["MemoryMax=800M"]),
+    "no GPU decoding": ({"GST_PLUGIN_FEATURE_RANK": NO_GPU_DECODING}, ["CPUQuota=400%"]),
+    # Normally the app uses 2-4 cores.
+    "slow CPU": ({}, ["CPUQuota=150%"]),
+}
+# Fails about every other time because of a known problem in the app: a jump
+# within a clip that is still being read takes 8 s to forever. Move it out of
+# here when that is fixed.
+ONLY_WHEN_ASKED = {"slow CPU"}
 
 # Reads every <video> ten times a second.
 MEASURE = """
@@ -166,7 +183,7 @@ class Player(Browser):
 
 
 def play_through(app):
-    slow = "TRIPVIEWER_SLOW_DISK" in os.environ
+    slow = "PLAYBACK_TEST_SLOW" in os.environ
     with Player(app, PORT) as browser:
         failed = []
 
@@ -178,17 +195,22 @@ def play_through(app):
                 and result["timeApart"] <= (0 if slow else MAX_TIME_APART_S)
             )
 
-        def check(name):
+        def source():
+            return browser.run("return document.querySelector('video').src")
+
+        def check(name, instead_of=None):
             started = time.monotonic()
             cpu = CpuUse()
             if slow:
                 time.sleep(0.5)  # Don't measure what was playing before.
+                while source() == instead_of and time.monotonic() - started < MAX_RECOVERY_S:
+                    time.sleep(0.2)
                 while True:
                     recovery = time.monotonic() - started
                     result = browser.run(MEASURE, RECOVERY_WINDOW_S, MAX_APART_S, wait=True)
-                    if result["requests"] is None:
+                    if "TRIPVIEWER_SLOW_DISK" in os.environ and result["requests"] is None:
                         sys.exit("playback-test: the slow disk needs a debug build")
-                    good = keeps_up(result)
+                    good = keeps_up(result) and source() != instead_of
                     if good or recovery > MAX_RECOVERY_S:
                         break
                 good = good and recovery <= MAX_RECOVERY_S
@@ -212,7 +234,7 @@ def play_through(app):
 
         browser.button(TRIP)
         time.sleep(4)
-        browser.click("//button[normalize-space(.)='Play']")
+        browser.click("//button[normalize-space(.)='Play'][not(@disabled)]")
         check("play from the start")
         browser.jump(81)
         check("jump to 8 s into another clip")
@@ -224,10 +246,12 @@ def play_through(app):
         check("jump far into a clip")
         browser.jump(20)
         time.sleep(1)
+        before = source()
         browser.button("8× Daily")
-        check("switch to 8x")
+        check("switch to 8x", instead_of=before)
+        before = source()
         browser.button("16× Quick")
-        check("switch to 16x")
+        check("switch to 16x", instead_of=before)
 
         if failed:
             print(f"\n{len(failed)} FAILED\n", flush=True)
@@ -235,12 +259,15 @@ def play_through(app):
         return 1 if failed else 0
 
 
-def run_app(app, extra_env):
+def run_app(app, name):
     """Plays the trip in a fresh copy of the app and archive."""
+    extra_env, limits = RUNS[name]
+    if name != "full speed":
+        extra_env = {**extra_env, "PLAYBACK_TEST_SLOW": "1"}
     test_data("clean", ARCHIVE)
     test_data("archive", ARCHIVE, "short-merge", "--processed")
     wait_until_quiet()
-    passed, text = run_in_display(__file__, [], app, [ARCHIVE], extra_env)
+    passed, text = run_in_display(__file__, [], app, [ARCHIVE], extra_env, limits)
     print(text, end="", flush=True)
     test_data("clean", ARCHIVE)
     return passed, text
@@ -256,14 +283,16 @@ def main():
         return play_through(args.inside)
 
     app = build(args.app)
-    all_passed = True
-    for name in [args.only] if args.only else RUNS:
+    all_passed = counted = True
+    for name in [args.only] if args.only else [n for n in RUNS if n not in ONLY_WHEN_ASKED]:
+        if name == "slow disk" and not counted:
+            continue
         print(f"\n{name}:", flush=True)
-        passed, output = run_app(app, RUNS[name])
+        passed, output = run_app(app, name)
         all_passed = all_passed and passed
         if name == "full speed" and passed and ", requests [" not in output:
             print("SKIPPED the counts and the slow disk: this isn't a debug build")
-            break
+            counted = False
     if all_passed:
         print("\nALL PLAYBACK CHECKS PASSED")
     return 0 if all_passed else 1

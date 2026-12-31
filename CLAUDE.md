@@ -38,12 +38,12 @@ cargo clippy --manifest-path src-tauri/Cargo.toml -- -W clippy::all
 `cargo test` and `npm test` never open the app or play a video. After changing anything playback depends on (`src/engine/`, `src/components/video/`, `video_server.rs`, `hidden_tracks.rs`, `test_disk.rs`), and before a release, run this on the maintainer's machine:
 
 ```bash
-python3 scripts/playback-test.py                  # build this checkout and test it, 2-3 minutes
+python3 scripts/playback-test.py                  # build this checkout and test it, about 5 minutes
 python3 scripts/playback-test.py --app <binary>   # test a finished build
-python3 scripts/playback-test.py --only "slow disk"  # or "full speed"
+python3 scripts/playback-test.py --only "slow disk"  # one run; "full speed" is the quickest check
 ```
 
-It plays a real Wolf Box trip in a virtual display, jumps around in it, switches to the timelapses, and fails if a camera plays too slowly or the cameras drift apart. A fast computer hides wasted work, so it also fails if the player asks for too many parts of a file, and then plays the trip again from a pretend slow hard drive, where playback may struggle after a jump but must recover. The counts and the slow drive (`test_disk.rs`) exist only in debug builds. It waits until other programs, such as compilers, use little of the CPU, because they make playback worse. If it fails, it prints the app's playback details. It doesn't cover Windows, macOS, integrated graphics or other cameras. Contributors can't run it, so they should say that playback wasn't tested.
+It plays a real Wolf Box trip in a virtual display, jumps around in it, switches to the timelapses, and fails if a camera plays too slowly or the cameras drift apart. A fast computer hides wasted work, so it also fails if the player asks for too many parts of a file, and then plays the trip again from a pretend slow hard drive, with little memory, and without video decoding on the graphics card. There, playback may struggle after a jump but must recover. `--only "slow CPU"` isn't in the normal set, because a known problem makes it fail about every other time. The counts and the slow drive (`test_disk.rs`) exist only in debug builds. It waits until other programs, such as compilers, use little of the CPU, because they make playback worse. If it fails, it prints the app's playback details. It doesn't cover Windows, macOS, integrated graphics or other cameras. Contributors can't run it, so they should say that playback wasn't tested.
 
 ## Testing imports and deletes in the real app
 

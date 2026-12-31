@@ -43,7 +43,7 @@ Covers `SyncEngine.ts`, `useSyncEngine.ts`, `ChannelPanel.tsx` and the source sw
 
 `scripts/playback-test.py` plays a real Wolf Box trip on Linux and catches cameras that fall behind, wasted reads, and playback that doesn't recover on a slow drive. It needs private footage, so it only runs on the maintainer's computer. Still to do:
 
-- Run it with a busy CPU, little memory, and no video decoding on the graphics card.
+- Look into why a jump within a clip that is still being read can hang with a slow CPU (`--only "slow CPU"`), and then make that run part of the normal set.
 - Cover other cameras, then macOS and Windows on the maintainer's own computers. It won't run on GitHub, which has neither the footage nor real graphics cards.
 - Look into what the slow drive showed: while Front is still seeking, the other cameras play on without it, once for 6 seconds.
 - Look into why a camera sometimes stops for data after a jump far into a clip and falls 1-2 seconds behind until the app moves it back, even at full speed on an idle computer.
