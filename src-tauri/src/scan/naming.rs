@@ -120,7 +120,12 @@ fn strip_video_ext(filename: &str) -> Option<&str> {
 
 /// Check if a filename matches the WolfBox G930 format (CHx-YYYYMMDD-HHMMSS.MP4)
 pub fn is_g930(filename: &str) -> bool {
-    let stem = match strip_video_ext(filename) {
+    // Handle full paths by extracting just the filename part
+    let file_name = std::path::Path::new(filename).file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(filename);
+
+    let stem = match strip_video_ext(file_name) {
         Some(s) => s,
         None => return false,
     };

@@ -16,7 +16,7 @@ mod viofo_timing;
 use crate::archive::{require_db, ArchiveSlot};
 use crate::error::AppError;
 use crate::model::GpsPoint;
-use crate::scan::naming::{CameraKind, is_g930};
+use crate::scan::naming::{is_g930, CameraKind};
 use rayon::prelude::*;
 use serde::Deserialize;
 use std::path::Path;
@@ -95,16 +95,14 @@ fn decode_complete(request: &GpsRequest) -> Result<Decoded, AppError> {
 /// For playback: a damaged clip yields the points before the damage.
 fn decode_live(request: &GpsRequest) -> Result<Decoded, AppError> {
     let (path, kind) = (Path::new(&request.path), request.camera_kind);
-    
+
     // If this is a WolfBox G930 file, use the dedicated extractor
     if kind == CameraKind::WolfBox && is_g930(path.to_str().unwrap_or("")) {
-        decode_complete(request).or_else(|_| {
-            with_camera_log(path, kind, Decoded::Other(g930::extract(path)?))
-        })
+        decode_complete(request)
+            .or_else(|_| with_camera_log(path, kind, Decoded::Other(g930::extract(path)?)))
     } else {
-        decode_complete(request).or_else(|_| {
-            with_camera_log(path, kind, Decoded::Other(extract_tolerant(path, kind)?))
-        })
+        decode_complete(request)
+            .or_else(|_| with_camera_log(path, kind, Decoded::Other(extract_tolerant(path, kind)?)))
     }
 }
 
