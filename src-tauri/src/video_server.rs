@@ -28,6 +28,8 @@ use std::path::{Path, PathBuf};
 use std::thread;
 
 use crate::hidden_tracks;
+#[cfg(debug_assertions)]
+use crate::test_disk;
 
 /// Start the video server on a random free loopback port. Returns the port.
 pub fn start() -> std::io::Result<u16> {
@@ -101,6 +103,19 @@ fn handle_client(mut stream: TcpStream) -> std::io::Result<()> {
         if let Some(value) = header_value(&line, "range") {
             range_header = Some(value);
         }
+    }
+
+    #[cfg(debug_assertions)]
+    if raw_path == test_disk::COUNTS_PATH {
+        let counts = test_disk::counts();
+        return write!(
+            stream,
+            "HTTP/1.1 200 OK\r\n\
+             Content-Type: application/json\r\n\
+             Content-Length: {}\r\n\
+             Access-Control-Allow-Origin: *\r\n\r\n{counts}",
+            counts.len()
+        );
     }
 
     let Some(path) = request_path(&raw_path) else {
@@ -177,6 +192,8 @@ fn handle_client(mut stream: TcpStream) -> std::io::Result<()> {
         return Ok(());
     }
 
+    #[cfg(debug_assertions)]
+    test_disk::requested(&raw_path);
     let hidden = hidden_tracks::find(&mut file, total_len);
     file.seek(SeekFrom::Start(start))?;
     let mut remaining = content_length;
@@ -188,6 +205,8 @@ fn handle_client(mut stream: TcpStream) -> std::io::Result<()> {
             break;
         }
         hidden_tracks::apply(&hidden, &mut buf[..n], start + content_length - remaining);
+        #[cfg(debug_assertions)]
+        test_disk::sending(&raw_path, n);
         if stream.write_all(&buf[..n]).is_err() {
             // Client disconnected mid-transfer; normal for seeks.
             break;
