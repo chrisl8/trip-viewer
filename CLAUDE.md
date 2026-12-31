@@ -125,7 +125,8 @@ The import pipeline emits 5 event types via `app.emit()`. Progress events are **
 ## Related documents
 
 - **TIMELAPSE_ALIGNMENT_REDESIGN.md** — implemented design: per-channel timelapse alignment is playback metadata, not baked black filler; read before touching timelapse concat or player timing
-- **DESIGN.md** — architecture decisions, ruled-out options, tech stack, future roadmap
+- **ROADMAP.md** — planned work in order, starting with playback reliability and a playback engine spike
+- **DESIGN.md** — architecture decisions, ruled-out options, tech stack, feature ideas
 - **RELEASING.md** — how to cut a release, version bumping, GitHub Actions workflow, SignPath code signing roadmap
 - **LINUX_DEV_SETUP.md** — Linux dev environment setup (distrobox recipe for atomic distros like Bazzite/Silverblue, plus direct-install steps for Fedora/Ubuntu/Arch)
 - **README.md** — user-facing documentation
