@@ -61,6 +61,8 @@ pub struct TimelapseProgressEvent {
     pub total: u64,
     pub done: u64,
     pub failed: u64,
+    /// See `TimelapseDoneEvent::cpu_retries`.
+    pub cpu_retries: u64,
     /// How much of the running jobs is finished, counted in jobs: two jobs
     /// that are half done make 1.
     pub in_progress: f64,
@@ -75,6 +77,8 @@ pub struct TimelapseDoneEvent {
     pub total: u64,
     pub done: u64,
     pub failed: u64,
+    /// Part of `done`: the graphics card failed and the CPU made it instead.
+    pub cpu_retries: u64,
     pub cancelled: bool,
 }
 
@@ -159,9 +163,9 @@ fn run_inner(
     // CPU when N>1 ffmpegs run in parallel; otherwise each x265
     // invocation spawns all-cores and N of them thrash the OS
     // scheduler. NVENC's encode threads live on the GPU, so the cap
-    // doesn't apply there.
-    let cpu_pool_threads: Option<usize> = if matches!(encoder, Encoder::LibX265) && concurrency > 1
-    {
+    // doesn't apply there. AMD and Intel encodes can be retried on the CPU.
+    let may_use_cpu = matches!(encoder, Encoder::LibX265) || encoder.has_cpu_retry();
+    let cpu_pool_threads: Option<usize> = if may_use_cpu && concurrency > 1 {
         let cores = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4);
@@ -264,7 +268,7 @@ fn run_inner(
     let tmp_root = output_root.join(".tmp");
     let _ = std::fs::remove_dir(&tmp_root);
 
-    let (final_done, final_failed) = progress.finish();
+    let (final_done, final_failed, cpu_retries) = progress.finish();
 
     let cancelled = cancel.load(Ordering::Relaxed);
     let _ = app.emit(
@@ -273,6 +277,7 @@ fn run_inner(
             total,
             done: final_done,
             failed: final_failed,
+            cpu_retries,
             cancelled,
         },
     );
@@ -330,6 +335,7 @@ struct RunProgress<'a> {
 struct ProgressState {
     done: u64,
     failed: u64,
+    cpu_retries: u64,
     /// How much of its current job each worker has finished. A job that
     /// makes two timelapses goes up to 2.
     in_progress: Vec<f64>,
@@ -346,6 +352,7 @@ impl<'a> RunProgress<'a> {
         let state = Mutex::new(ProgressState {
             done: 0,
             failed: 0,
+            cpu_retries: 0,
             in_progress: vec![0.0; workers],
             current: None,
             last_emit: Instant::now(),
@@ -374,11 +381,11 @@ impl<'a> RunProgress<'a> {
     }
 
     /// Send the final numbers, whenever the last ones went out.
-    fn finish(&self) -> (u64, u64) {
+    fn finish(&self) -> (u64, u64, u64) {
         let mut s = self.lock();
         s.current = None;
         self.emit(&s);
-        (s.done, s.failed)
+        (s.done, s.failed, s.cpu_retries)
     }
 
     fn change(&self, change: impl FnOnce(&mut ProgressState)) {
@@ -402,6 +409,7 @@ impl<'a> RunProgress<'a> {
                 total: self.total,
                 done: s.done,
                 failed: s.failed,
+                cpu_retries: s.cpu_retries,
                 in_progress: s.in_progress.iter().sum(),
                 current_trip_id: current.map(|c| c.0.clone()),
                 current_tier: current.map(|c| c.1.as_str().to_string()),
@@ -417,6 +425,10 @@ impl ProgressState {
         for outcome in outcomes {
             match outcome {
                 ProcessOutcome::Done => self.done += 1,
+                ProcessOutcome::DoneOnCpu => {
+                    self.done += 1;
+                    self.cpu_retries += 1;
+                }
                 ProcessOutcome::Failed => self.failed += 1,
                 // The cancel flag is already set, so the worker stops.
                 ProcessOutcome::Cancelled => {}
@@ -427,6 +439,8 @@ impl ProgressState {
 
 enum ProcessOutcome {
     Done,
+    /// The graphics card failed, and the CPU made it instead.
+    DoneOnCpu,
     Failed,
     Cancelled,
 }
@@ -507,7 +521,14 @@ fn process_job(
     for ((item, p), args) in prepared.iter().zip(&args) {
         let started = Instant::now();
         let (used_encoder, result) = encode_with_cpu_retry(args, cancel);
-        outcomes.push(finish_item(db, item, p, used_encoder, caps, started.elapsed(), result));
+        let outcome = finish_item(db, item, p, used_encoder, caps, started.elapsed(), result);
+        // Only counts when the CPU succeeds: a damaged clip fails on both,
+        // and that isn't the graphics card's fault.
+        let retried = encoder.has_cpu_retry() && matches!(used_encoder, Encoder::LibX265);
+        outcomes.push(match outcome {
+            ProcessOutcome::Done if retried => ProcessOutcome::DoneOnCpu,
+            other => other,
+        });
     }
     outcomes
 }
@@ -530,7 +551,6 @@ fn encode_with_cpu_retry(
         (args.progress)(0.0);
         let fallback = EncodeArgs {
             encoder: Encoder::LibX265,
-            cpu_pool_threads: Some(1),
             ..*args
         };
         return (fallback.encoder, ffmpeg::encode_trip_channel(&fallback, cancel));
@@ -1455,8 +1475,9 @@ mod tests {
         std::fs::write(&executable, r#"#!/bin/sh
 for arg do
     [ "$arg" != hevc_vaapi ] || exit 1
-    case "$arg" in *.mp4) output=$arg;; esac
+    case "$arg" in *pools=3) pool=1;; *.mp4) output=$arg;; esac
 done
+case "$*" in *libx265*) [ "$pool" = 1 ] || exit 1;; esac
 printf 'software output' > "$output"
 "#).unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -1473,7 +1494,7 @@ printf 'software output' > "$output"
             encoder: Encoder::HevcVaapi { node: 128 },
             curve: &[],
             scratch_dir: &dir.path().join("scratch"),
-            cpu_pool_threads: None,
+            cpu_pool_threads: Some(3),
             software_input: false,
             gpu_gate: &gate,
             progress: &|_| {},
@@ -1487,6 +1508,42 @@ printf 'software output' > "$output"
         assert!(matches!(used, Encoder::HevcVaapi { .. }));
         assert!(result.is_err());
         assert_eq!(std::fs::read(&output).unwrap(), b"software output");
+    }
+
+    /// Points VA-API at a graphics card that doesn't exist, so it fails the
+    /// same way on every computer.
+    #[test]
+    #[ignore = "requires TRIPVIEWER_TEST_FFMPEG and TRIPVIEWER_TEST_CLIP"]
+    fn real_ffmpeg_retries_on_the_cpu() {
+        let binary = std::env::var("TRIPVIEWER_TEST_FFMPEG").expect("set TRIPVIEWER_TEST_FFMPEG");
+        let clip = std::env::var("TRIPVIEWER_TEST_CLIP").expect("set TRIPVIEWER_TEST_CLIP");
+        let end = crate::metadata::mp4_probe::probe(Path::new(&clip)).unwrap().duration_s;
+        let seg = |concat_start, concat_end, rate| {
+            crate::timelapse::speed_curve::CurveSegment { concat_start, concat_end, rate }
+        };
+        let curve = [seg(0.0, end - 1.0, 60), seg(end - 1.0, end, 8)];
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out.mp4");
+        let args = EncodeArgs {
+            ffmpeg_path: &binary,
+            source_paths: std::slice::from_ref(&clip),
+            output_path: &output,
+            tier: Tier::Tier60x,
+            channel: Channel::Front,
+            encoder: Encoder::HevcVaapi { node: 9999 },
+            curve: &curve,
+            scratch_dir: &dir.path().join("scratch"),
+            cpu_pool_threads: None,
+            software_input: false,
+            gpu_gate: &GpuGate::new(|_| {}),
+            progress: &|_| {},
+        };
+        let (used, result) = encode_with_cpu_retry(&args, &new_cancel_flag());
+        result.unwrap();
+        assert!(matches!(used, Encoder::LibX265));
+        let actual = crate::metadata::mp4_probe::probe(&output).unwrap().duration_s;
+        let expected = (end - 1.0) / 60.0 + 1.0 / 8.0;
+        assert!((actual - expected).abs() < 0.1, "{actual} vs {expected}");
     }
 
     #[test]
@@ -2003,12 +2060,17 @@ mod progress_tests {
         let mut s = ProgressState {
             done: 1,
             failed: 0,
+            cpu_retries: 0,
             in_progress: vec![1.8, 0.5],
             current: None,
             last_emit: Instant::now(),
         };
         s.finish_job(0, &[ProcessOutcome::Done, ProcessOutcome::Failed]);
-        assert_eq!((s.done, s.failed, s.in_progress), (2, 1, vec![0.0, 0.5]));
+        assert_eq!((s.done, s.failed, &s.in_progress), (2, 1, &vec![0.0, 0.5]));
+        // A timelapse the CPU had to make is still a finished one.
+        let done = s.done;
+        s.finish_job(0, &[ProcessOutcome::DoneOnCpu]);
+        assert_eq!((s.done, s.cpu_retries), (done + 1, 1));
     }
 }
 

@@ -21,6 +21,12 @@ interface Props {
  * Windows), then points this dialog at the binary. The Test button
  * runs `ffmpeg -version` and `-encoders` and caches the result.
  */
+const HARDWARE_NAMES: Record<string, string> = {
+  hevc_amf: "AMD graphics (AMF)",
+  hevc_qsv: "Intel graphics (Quick Sync)",
+  hevc_vaapi: "AMD or Intel graphics (VA-API)",
+};
+
 export function FfmpegConfig({ onClose }: Props) {
   const existingPath = useStore((s) => s.ffmpegPath);
   const existingCaps = useStore((s) => s.ffmpegCapabilities);
@@ -201,10 +207,10 @@ export function FfmpegConfig({ onClose }: Props) {
               <span className="text-emerald-400">✓ {caps.version}</span>
               <span className="ml-2 text-neutral-400">
                 {caps.nvencHevc
-                  ? "· NVENC available (fast GPU encoding)"
+                  ? "· Encodes on your NVIDIA graphics card (NVENC)"
                   : caps.hardwareEncoder
-                    ? `· ${caps.hardwareEncoder} available (hardware encoding)`
-                    : "· No verified hardware encoder (will use CPU encoding)"}
+                    ? `· Encodes on your ${HARDWARE_NAMES[caps.hardwareEncoder] ?? "graphics card"}`
+                    : "· No graphics card passed the test, so it encodes on the CPU, which is slower"}
               </span>
             </div>
           )}

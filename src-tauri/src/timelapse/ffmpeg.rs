@@ -1023,7 +1023,7 @@ fn apply_encoder_flags(cmd: &mut Command, encoder: Encoder, cpu_pool_threads: Op
                 "-pix_fmt", "nv12"]);
         }
         Encoder::HevcVaapi { .. } => {
-            cmd.args(["-c:v", "hevc_vaapi", "-qp", "26", "-async_depth", "1"]);
+            cmd.args(["-c:v", "hevc_vaapi", "-qp", "26"]);
         }
         Encoder::LibX265 => {
             // x265's `pools=N` sizes the encoder's internal worker

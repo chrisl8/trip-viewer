@@ -126,6 +126,9 @@ export function TimelapseView() {
   const scanning = useStore((s) => s.timelapseScanning);
   const gpuWaiting = useStore((s) => s.timelapseGpuWaiting);
   const gpuFellBack = useStore((s) => s.timelapseGpuFellBack);
+  const cpuRetries = useStore(
+    (s) => (s.timelapseLastResult ?? s.timelapseProgress)?.cpuRetries ?? 0,
+  );
   const progress = useStore((s) => s.timelapseProgress);
   const lastResult = useStore((s) => s.timelapseLastResult);
   const runScope = useStore((s) => s.timelapseRunScope);
@@ -571,6 +574,23 @@ export function TimelapseView() {
               The graphics card worked before, but failed its test when this
               run started. A driver update that needs a restart is a common
               cause. The next run will try the graphics card again.
+            </div>
+          </div>
+        )}
+
+        {cpuRetries > 0 && (
+          <div className="mb-6 rounded-md border border-amber-700 bg-amber-950/60 px-3 py-2 text-xs text-amber-200">
+            <div className="font-medium text-amber-100">
+              {cpuRetries === 1
+                ? "1 timelapse was made on the CPU, which is much slower"
+                : `${cpuRetries} timelapses were made on the CPU, which is much slower`}
+            </div>
+            <div className="mt-1">
+              The graphics card passed its test, but could not encode{" "}
+              {cpuRetries === 1 ? "this one" : "these"}. The finished{" "}
+              {cpuRetries === 1 ? "timelapse is" : "timelapses are"} fine. If
+              this keeps happening, updating the graphics driver or ffmpeg may
+              help.
             </div>
           </div>
         )}
