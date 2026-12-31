@@ -32,7 +32,9 @@ pub enum CameraKind {
     Thinkware,
     Miltona,
     /// 70mai (4K T800 and likely other models using the same `NO…`/`EV…`
-    /// naming). Serialized as `"mai70"`.
+    /// naming). Serialized as `"mai70"`. Also accepts the legacy `"seventyMai"`
+    /// name from older fork data, without ever writing that name back.
+    #[serde(alias = "seventyMai")]
     Mai70,
     /// VIOFO / Novatek files, serialized as `"viofo"`.
     Viofo,

@@ -65,6 +65,15 @@ pub async fn start_import(
         return Err(AppError::ImportAlreadyRunning);
     }
 
+    // SD-card import deletes copied files from the source. Check every source
+    // before the pipeline starts, so an overlap can't delete files that are
+    // already in the library or let one card be wiped before another is refused.
+    if let Err(e) = guard_sd_sources(&root_path, &sources) {
+        // Release the running flag so the user can choose another library and retry.
+        state.running.store(false, Ordering::SeqCst);
+        return Err(e);
+    }
+
     // Reset cancel flag
     state.cancel_flag.store(false, Ordering::SeqCst);
 
@@ -201,7 +210,32 @@ fn resolve_library_root(root_path: &str) -> PathBuf {
     }
 }
 
-/// Refuse a folder import that would re-import the library into
+/// Refuse an SD-card import if any of its sources overlaps the library.
+/// Takes the library path as the user opened it, which may be the `Videos`
+/// subfolder, and compares against the same root the pipeline will use.
+fn guard_sd_sources(root_path: &str, sources: &[ImportSource]) -> Result<(), AppError> {
+    // Opening `<library>/Videos` still imports into `<library>`; checking the
+    // unresolved path could miss a source inside the rest of that library.
+    let resolved_root = resolve_library_root(root_path);
+    for source in sources {
+        // Reuse the folder-import rule so both entry points reject the same,
+        // nested, and parent paths, including symlinks that point to them.
+        // Its messages are about picking a folder, which nobody did here.
+        let path = Path::new(&source.path);
+        guard_against_self_import(path, &resolved_root).map_err(|_| {
+            let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+            let card = source.label.clone();
+            if real(&resolved_root).starts_with(real(path)) {
+                AppError::LibraryOnCard { card }
+            } else {
+                AppError::CardInLibrary { card }
+            }
+        })?;
+    }
+    Ok(())
+}
+
+/// Refuse a folder or SD-card import that would re-import the library into
 /// itself: source IS the library root, source is INSIDE the library
 /// root, or source CONTAINS the library root. Any of those three
 /// would either re-stage already-imported files or stage files into
@@ -798,6 +832,76 @@ mod folder_import_tests {
         assert!(result.is_ok(), "unrelated source and root must pass: {result:?}");
         let _ = fs::remove_dir_all(&a);
         let _ = fs::remove_dir_all(&b);
+    }
+
+    // Build only the fields needed to describe an SD source for the guard tests.
+    fn sd_source(path: &Path) -> ImportSource {
+        ImportSource {
+            path: path.to_string_lossy().into_owned(),
+            label: "test-sd".into(),
+            read_only: false,
+            file_count: 1,
+            total_bytes: 4,
+            detected_kind: None,
+        }
+    }
+
+    #[test]
+    fn sd_guard_rejects_every_kind_of_overlap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("library");
+        let inner = root.join("Normal");
+        fs::create_dir_all(root.join("Videos")).unwrap();
+        fs::create_dir_all(&inner).unwrap();
+        let clip = inner.join("clip.mp4");
+        fs::write(&clip, b"clip").unwrap();
+
+        // Users may open either the library itself or its Videos subfolder.
+        for opened in [root.clone(), root.join("Videos")] {
+            // The source may be the library, a folder inside it, or its parent.
+            for source in [root.as_path(), inner.as_path(), tmp.path()] {
+                let e = guard_sd_sources(&opened.to_string_lossy(), &[sd_source(source)])
+                    .expect_err(&format!("must refuse {source:?} for {opened:?}"));
+                // The message says which of the two is inside the other.
+                assert_eq!(matches!(e, AppError::CardInLibrary { .. }), source == inner, "{e}");
+            }
+        }
+        // Rejecting the import is read-only: the library's footage stays put.
+        assert_eq!(fs::read(&clip).unwrap(), b"clip");
+    }
+
+    #[test]
+    fn sd_guard_checks_all_sources_and_accepts_separate_cards() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("library");
+        let card = tmp.path().join("card");
+        // A shared name prefix is not a shared directory.
+        let sibling = tmp.path().join("library-card");
+        for dir in [&root, &card, &sibling] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let root_str = root.to_string_lossy();
+
+        // Separate removable cards must remain importable, including several at once.
+        assert!(guard_sd_sources(&root_str, &[sd_source(&card), sd_source(&sibling)]).is_ok());
+        // A safe first card must not hide an unsafe later one.
+        let mut on_library = sd_source(&root);
+        on_library.label = "second-card".into();
+        let e = guard_sd_sources(&root_str, &[sd_source(&card), on_library]).unwrap_err();
+        // The message says which card it is.
+        assert!(e.to_string().contains("second-card"), "{e}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sd_guard_rejects_symlink_to_library() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("library");
+        let link = tmp.path().join("card-link");
+        fs::create_dir_all(&root).unwrap();
+        // Different path strings can still refer to the same directory.
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        assert!(guard_sd_sources(&root.to_string_lossy(), &[sd_source(&link)]).is_err());
     }
 
     #[test]

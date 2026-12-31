@@ -281,19 +281,34 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn same_size_replacement_with_preserved_mtime_is_a_miss() {
+        use std::os::unix::fs::MetadataExt;
         let root = archive();
         let path = root.path().join(CLIP);
         let original = fs::metadata(&path).unwrap().modified().unwrap();
         populate(root.path());
+        let changed = |path: &Path| {
+            let meta = fs::metadata(path).unwrap();
+            (meta.ctime(), meta.ctime_nsec())
+        };
+        let before = changed(&path);
         let replacement = root.path().join("replacement.mp4");
-        fs::write(&replacement, b"different").unwrap();
-        fs::File::options()
-            .write(true)
-            .open(&replacement)
-            .unwrap()
-            .set_times(FileTimes::new().set_modified(original))
-            .unwrap();
-        fs::rename(replacement, &path).unwrap();
+        // Files written within one tick of the kernel's clock get the same
+        // change time, so replace it again until the clock has moved on.
+        for _ in 0..200 {
+            fs::write(&replacement, b"different").unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&replacement)
+                .unwrap()
+                .set_times(FileTimes::new().set_modified(original))
+                .unwrap();
+            fs::rename(&replacement, &path).unwrap();
+            if changed(&path) != before {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_ne!(changed(&path), before, "the change time never moved");
         assert!(MetadataCache::load(root.path())
             .unwrap()
             .probe_with(&path, || Err(AppError::NotVideo("fresh".into())))

@@ -33,7 +33,9 @@ fn camera_kind_from_str(s: &str) -> CameraKind {
         "wolfBox" => CameraKind::WolfBox,
         "thinkware" => CameraKind::Thinkware,
         "miltona" => CameraKind::Miltona,
-        "mai70" => CameraKind::Mai70,
+        // Older fork libraries stored 70mai as "seventyMai". Read it as the
+        // same camera so their archived trips still decode GPS; writes use "mai70".
+        "mai70" | "seventyMai" => CameraKind::Mai70,
         "viofo" => CameraKind::Viofo,
         "gm" => CameraKind::Gm,
         _ => CameraKind::Generic,
@@ -1523,4 +1525,14 @@ mod tests {
         assert!(list_archive_only_trips(&conn).unwrap().is_empty());
     }
 
+    // Guard both directions: old data must load, and new writes must use the
+    // identifier the current frontend understands.
+    #[test]
+    fn reads_legacy_seventy_mai_camera_kind() {
+        assert_eq!(camera_kind_from_str("seventyMai"), CameraKind::Mai70);
+        assert_eq!(camera_kind_to_str(camera_kind_from_str("seventyMai")), "mai70");
+        let kind: CameraKind = serde_json::from_str("\"seventyMai\"").unwrap();
+        assert_eq!(kind, CameraKind::Mai70);
+        assert_eq!(serde_json::to_string(&kind).unwrap(), "\"mai70\"");
+    }
 }
