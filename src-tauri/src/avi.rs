@@ -216,7 +216,7 @@ fn frames_from_index<R: Read + Seek>(
             return Ok(None);
         };
         let mut frames = Vec::new();
-        for entry in index.chunks_exact(16) {
+        for entry in index.as_chunks::<16>().0 {
             let (offset, size) = (le32(entry, 8), le32(entry, 12));
             let (Some(offset), b"dc" | b"db") = (offset.checked_sub(start), &entry[2..4]) else {
                 return Ok(None);
