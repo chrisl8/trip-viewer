@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { CameraKind, Segment, Trip } from "../types/model";
 import {
   availableRecordingModes,
+  countTripsWithoutMode,
   filterTripsByRecordingMode,
   segmentMode,
   tripModes,
@@ -77,6 +78,14 @@ describe("trip recording-mode filtering", () => {
     expect(availableRecordingModes([normal])).toEqual(["normal"]);
     expect(availableRecordingModes([])).toEqual([]);
     expect([...tripModes(mixed)]).toEqual(["normal", "event", "lapse"]);
+  });
+
+  it("counts the trips that only have timelapses left", () => {
+    const deleted = { ...segment("mai70", ""), channels: [], isTombstone: true };
+    expect(countTripsWithoutMode(trips)).toBe(1);
+    expect(countTripsWithoutMode([archived, trip("deleted", deleted), normal])).toBe(2);
+    // A deleted event is still known to be an event, so a filter can show it.
+    expect(countTripsWithoutMode([trip("event", { ...deleted, isEvent: true })])).toBe(0);
   });
 
   it("defaults to all trips and preserves order for each filter", () => {

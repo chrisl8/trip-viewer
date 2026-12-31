@@ -75,6 +75,14 @@ export function tripModes(trip: Trip): Set<RecordingMode> {
   return modes;
 }
 
+/**
+ * Trips that no mode can match: only their timelapses are left, and the
+ * filenames that said how they were recorded are gone.
+ */
+export function countTripsWithoutMode(trips: readonly Trip[]): number {
+  return trips.filter((trip) => tripModes(trip).size === 0).length;
+}
+
 /** Offer only modes that exist in the current library, in a stable order. */
 export function availableRecordingModes(trips: readonly Trip[]): RecordingMode[] {
   const modes = new Set<RecordingMode>();

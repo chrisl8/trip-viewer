@@ -12,6 +12,7 @@ import { channelsFor } from "../../utils/timelapseChannels";
 import { keepVisible } from "../../utils/tripSelection";
 import {
   availableRecordingModes,
+  countTripsWithoutMode,
   filterTripsByRecordingMode,
   MODE_LABELS,
   type RecordingModeFilter,
@@ -121,14 +122,23 @@ export function TripList() {
       ? modeFilter
       : "all";
 
-  const visibleTrips = useMemo(() => {
-    // Apply both filters together; the existing selection effect then removes
-    // hidden trips from selection, keeping bulk merge and delete actions safe.
-    const filtered = filterTripsByRecordingMode(trips, activeModeFilter);
-    if (!reclaimableFilter || !reclaimableIds) return filtered;
+  const reclaimableTrips = useMemo(() => {
+    if (!reclaimableFilter || !reclaimableIds) return trips;
     const allow = new Set(reclaimableIds);
-    return filtered.filter((t) => allow.has(t.id));
-  }, [trips, reclaimableFilter, reclaimableIds, activeModeFilter]);
+    return trips.filter((t) => allow.has(t.id));
+  }, [trips, reclaimableFilter, reclaimableIds]);
+
+  // Apply both filters together; the existing selection effect then removes
+  // hidden trips from selection, keeping bulk merge and delete actions safe.
+  const visibleTrips = useMemo(
+    () => filterTripsByRecordingMode(reclaimableTrips, activeModeFilter),
+    [reclaimableTrips, activeModeFilter],
+  );
+  const withoutMode = useMemo(
+    () =>
+      activeModeFilter === "all" ? 0 : countTripsWithoutMode(reclaimableTrips),
+    [reclaimableTrips, activeModeFilter],
+  );
 
   // Never leave hidden trips selected: merge and delete act on the whole
   // selection, so the user must be able to see all of it.
@@ -221,6 +231,14 @@ export function TripList() {
       {activeModeFilter !== "all" && visibleTrips.length === 0 && (
         <p className="px-3 py-4 text-sm text-neutral-500">
           No matching {MODE_LABELS[activeModeFilter].toLowerCase()} recordings.
+        </p>
+      )}
+      {withoutMode > 0 && (
+        <p className="mx-2 mt-2 px-2 py-1.5 text-xs text-neutral-400">
+          {withoutMode === 1
+            ? "1 trip with only timelapses isn't shown. Its original clips were deleted, so it can't be filtered by recording mode."
+            : `${withoutMode} trips with only timelapses aren't shown. Their original clips were deleted, so they can't be filtered by recording mode.`}{" "}
+          Choose All to see {withoutMode === 1 ? "it" : "them"}.
         </p>
       )}
       {reclaimableFilter && (
