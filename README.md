@@ -146,7 +146,7 @@ If you're curious about how it was built, the [DESIGN.md](DESIGN.md) document co
 
 I actively maintain this project and I'm interested in making it better. If you:
 
-- **Found a bug** — [open an issue](https://github.com/chrisl8/trip-viewer/issues) with what happened and what you expected
+- **Found a bug** — [open an issue](https://github.com/chrisl8/trip-viewer/issues) with what happened and what you expected. If videos stutter, freeze or drift apart, use **Settings → Copy playback details** soon after it happens and paste the result into the issue. It contains no file names, dates, places or GPS positions
 - **Want a feature** — [open an issue](https://github.com/chrisl8/trip-viewer/issues) describing what you'd like. Some ideas I'm already thinking about: audio source selection, GPX track export, camera view flipping, and AI-powered footage search
 - **Have a different dashcam** — I'd love to add support for it. Open an issue with your dashcam model and, if possible, a sample file
 

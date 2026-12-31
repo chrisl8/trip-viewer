@@ -18,6 +18,7 @@ import {
 } from "../../ipc/unfinishedClips";
 import { useStore } from "../../state/store";
 import type { SpeedUnit } from "../../utils/speedUnit";
+import { PlaybackDetails } from "./PlaybackDetails";
 
 interface Option<T extends string> {
   value: T;
@@ -173,6 +174,7 @@ export function SettingsView() {
             </p>
           </section>
         )}
+        <PlaybackDetails />
       </div>
     </div>
   );

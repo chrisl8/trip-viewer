@@ -8,13 +8,13 @@ Trip Viewer plays up to four videos at once in the web engine that each system p
 
 ### 1. Better playback reports
 
-Add a "Copy playback details" button, so people can show us what happened without a long test report. The app always keeps about the last 10 minutes in memory:
+**Built, in the next release.** The "Copy playback details" button in Settings lets people show us what happened without a long test report. The app always keeps about the last 10 minutes in memory:
 
 - Events: stalls, watchdog restarts, drift corrections, seeks, clip changes, and the playback time jumping backwards.
 - About once a second: each camera's position and whether it is playing.
 - The setup: app version, package type, web engine and GStreamer versions, GPU and video format.
 
-It doesn't log every frame or write to disk, so it needs no debug mode. Nothing is sent anywhere: the user sees the text and decides whether to share it. It must not include file names, places or GPS positions. It only records, so it can ship before step 2 is done.
+It doesn't log every frame or write to disk, so it needs no debug mode. Nothing is sent anywhere: the user sees the text and decides whether to share it. It must not include file names, dates, places or GPS positions. It only records, so it can ship before step 2 is done.
 
 ### 2. Find the cause of the v0.9.1 playback report
 

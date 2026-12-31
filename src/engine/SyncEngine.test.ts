@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../state/store";
+import { clearPlaybackLog, formatPlaybackLog } from "./playbackLog";
 import { SyncEngine } from "./SyncEngine";
 
 vi.hoisted(() => {
@@ -435,5 +436,23 @@ describe("SyncEngine with a camera whose clip is shorter", () => {
       expect(video.paused).toBe(false);
     }
     expect(longer.pause).toHaveBeenCalledOnce();
+  });
+});
+
+describe("playback log", () => {
+  it("shows a stuck camera, its restart, and the correction it causes", async () => {
+    clearPlaybackLog();
+    const master = new FakeVideo();
+    const slave = new FakeVideo();
+    const engine = engineFor(master, [slave]);
+    await engine.play();
+    slave.currentTime = 2;
+    expect([...engine.drifts()]).toEqual([["Slave 1", 2]]);
+
+    await vi.advanceTimersByTimeAsync(3000);
+    const log = formatPlaybackLog();
+    expect(log).toContain("Moved Slave 1 from 2.00 to 0.00 to match First camera");
+    expect(log).toMatch(/First camera stuck at 0\.00 for \d+ ms, restarting it/);
+    expect(log).toMatch(/First camera restart finished after \d+ ms/);
   });
 });

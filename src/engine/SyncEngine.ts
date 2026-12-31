@@ -1,5 +1,6 @@
 import { useStore } from "../state/store";
 import { type CurveSegment, coverageAt, fileToConcat } from "../utils/speedCurve";
+import { logPlayback, noteClock, resetClock } from "./playbackLog";
 
 // How often to re-evaluate coverage gaps. Gaps are seconds-to-minutes
 // long, so a coarse cadence is plenty — and crucially this runs on a
@@ -146,6 +147,7 @@ export class SyncEngine {
     slaveLabels: string[] = [],
     masterCurve: CurveSegment[] | null = null,
     slaveCurves: (CurveSegment[] | null)[] = [],
+    private masterLabel = "First camera",
   ) {
     this.master = master;
     this.slaves = slaves;
@@ -160,6 +162,7 @@ export class SyncEngine {
       return SyncEngine.concatSpan(c) < masterSpan - 1.0;
     });
     this.slaveInGap = this.slaves.map(() => false);
+    resetClock();
     this.attachPauseGuard();
     this.attachTimeUpdate();
     this.attachStallWatchdog();
@@ -181,6 +184,7 @@ export class SyncEngine {
 
       const masterT = meta.mediaTime;
       const store = useStore.getState();
+      noteClock(masterT, "frame");
       store.setCurrentTime(masterT);
       const speed = store.speed;
 
@@ -287,6 +291,7 @@ export class SyncEngine {
   private enterGap(i: number, fileTime: number): void {
     const slave = this.slaves[i];
     this.slaveInGap[i] = true;
+    logPlayback(`${this.slaveLabels[i]} has no footage from here`);
     if (Number.isFinite(fileTime)) slave.currentTime = fileTime;
     this.gapPaused.add(slave);
     try {
@@ -304,6 +309,7 @@ export class SyncEngine {
   private exitGap(i: number, fileTime: number, playing: boolean): void {
     const slave = this.slaves[i];
     this.slaveInGap[i] = false;
+    logPlayback(`${this.slaveLabels[i]} has footage again`);
     this.gapPaused.delete(slave);
     if (Number.isFinite(fileTime)) slave.currentTime = fileTime;
     useStore.getState().setChannelGapped(this.slaveLabels[i], false);
@@ -335,12 +341,25 @@ export class SyncEngine {
     return Number.isFinite(fileTime) ? fileTime : masterT;
   }
 
+  /** For the playback log: how far each camera is ahead of where the master
+   *  says it should be, in seconds of its own file. */
+  drifts(): Map<string, number> {
+    const masterT = this.master.currentTime;
+    return new Map(
+      this.slaves.map((s, i) => [
+        this.slaveLabels[i],
+        s.currentTime - this.slaveTime(i, masterT),
+      ]),
+    );
+  }
+
   private attachPauseGuard(): void {
     const m = this.master;
     const onPause = () => {
       if (this.disposed || this.pauseIntentional) return;
       const { isPlaying } = useStore.getState();
       if (isPlaying && m.paused && !m.ended) {
+        logPlayback(`${this.masterLabel} paused by itself, playing again`);
         void this.play();
       }
     };
@@ -358,8 +377,9 @@ export class SyncEngine {
   // Zustand short-circuits identical state.
   private attachTimeUpdate(): void {
     const m = this.master;
-    const onTimeUpdate = () => {
+    const onTimeUpdate = (event: Event) => {
       if (this.disposed) return;
+      noteClock(m.currentTime, event.type);
       useStore.getState().setCurrentTime(m.currentTime);
     };
     m.addEventListener("timeupdate", onTimeUpdate);
@@ -379,7 +399,7 @@ export class SyncEngine {
     const handle = setInterval(() => {
       if (this.disposed || this.pauseIntentional || this.startPending) return;
       if (!useStore.getState().isPlaying) return;
-      this.checkOne(this.master, "master");
+      this.checkOne(this.master, this.masterLabel);
       for (let i = 0; i < this.slaves.length; i++) {
         // Kicking one that is out of footage would restart it at 0:00.
         if (isPastEnd(this.slaves[i], this.slaves[i].currentTime)) continue;
@@ -420,12 +440,15 @@ export class SyncEngine {
           stalledMs,
         )}ms — kicking pipeline`,
       );
+      logPlayback(
+        `${label} stuck at ${t.toFixed(2)} for ${Math.round(stalledMs)} ms, restarting it`,
+      );
       entry.lastKickAt = now;
-      this.kickStalled(v);
+      this.kickStalled(v, label);
     }
   }
 
-  private kickStalled(v: HTMLVideoElement): void {
+  private kickStalled(v: HTMLVideoElement, label: string): void {
     // pause()→play() forces WebKit's pipeline (GStreamer on Linux,
     // AVFoundation on macOS) to flush its decoder state. This is the
     // same operation the user performs manually to unstick a frozen
@@ -436,6 +459,7 @@ export class SyncEngine {
     // play() call.
     const isMaster = v === this.master;
     const generation = this.transportGeneration;
+    const kickedAt = performance.now();
     if (isMaster) this.pauseIntentional = true;
     try {
       v.pause();
@@ -447,6 +471,9 @@ export class SyncEngine {
         console.warn("[sync] watchdog: kick play() rejected:", e);
       })
       .finally(() => {
+        logPlayback(
+          `${label} restart finished after ${Math.round(performance.now() - kickedAt)} ms`,
+        );
         if (
           isMaster &&
           generation === this.transportGeneration &&
@@ -515,7 +542,14 @@ export class SyncEngine {
         if (now - (lastActionAt.get(slave) ?? 0) < REANCHOR_COOLDOWN_MS)
           continue;
         lastActionAt.set(slave, now);
-        if (drift > REANCHOR_DRIFT_S) slave.currentTime = target;
+        if (drift > REANCHOR_DRIFT_S) {
+          logPlayback(
+            `Moved ${this.slaveLabels[i]} from ${slave.currentTime.toFixed(2)} ` +
+              `to ${target.toFixed(2)} to match ${this.masterLabel}`,
+          );
+          slave.currentTime = target;
+        }
+        if (needsResume) logPlayback(`${this.slaveLabels[i]} had stopped, playing it again`);
         if (needsResume) this.resumeSlave(slave, target);
       }
     }, REANCHOR_INTERVAL_MS);
@@ -547,6 +581,8 @@ export class SyncEngine {
     if (this.disposed) return;
     const generation = ++this.transportGeneration;
     this.startPending = true;
+    const askedAt = performance.now();
+    logPlayback("Play");
     this.watchdogState = new WeakMap();
     for (const finish of this.pendingSeeks) finish();
     this.pauseIntentional = true;
@@ -580,9 +616,14 @@ export class SyncEngine {
       await masterStart;
       if (this.disposed || generation !== this.transportGeneration) return;
       this.startPending = false;
+      logPlayback(`Started after ${Math.round(performance.now() - askedAt)} ms`);
       useStore.getState().setIsPlaying(true);
     } catch (e) {
       if (this.disposed || generation !== this.transportGeneration) return;
+      // A media error's message can hold the file's address, so only its name.
+      logPlayback(
+        `Couldn't play: ${e instanceof DOMException ? e.name : e instanceof Error ? e.message : "unknown"}`,
+      );
       this.pause();
       if (e instanceof DOMException && e.name === "AbortError") return;
       console.error("SyncEngine.play failed:", e);
@@ -598,6 +639,7 @@ export class SyncEngine {
     this.startPending = false;
     this.pauseIntentional = true;
     for (const finish of this.pendingSeeks) finish();
+    if (useStore.getState().isPlaying) logPlayback("Stopped");
     useStore.getState().setIsPlaying(false);
     this.master.pause();
     this.slaves.forEach((s) => s.pause());
@@ -616,6 +658,8 @@ export class SyncEngine {
       ? this.master.duration
       : Infinity;
     const clamped = Math.min(Math.max(0, t), duration);
+    logPlayback(`Seek to ${clamped.toFixed(2)}`, "seek");
+    resetClock();
     this.master.currentTime = clamped;
 
     if (!this.masterCurve || this.masterCurve.length === 0) {
@@ -668,6 +712,7 @@ export class SyncEngine {
 
   setSpeed(rate: number): void {
     if (this.disposed) return;
+    logPlayback(`Speed ${rate}x`);
     this.master.playbackRate = rate;
     this.slaves.forEach((s) => (s.playbackRate = rate));
   }

@@ -82,6 +82,7 @@ Trip Viewer is a **Tauri v2** desktop app: Rust backend (`src-tauri/src/`) commu
 - **`components/manage/`** — Manage tab, player tag bar, and `ConfirmDeleteDialog`, the one confirmation every trip or clip delete goes through (rules in `utils/deletePlan.ts`). Backend counterpart: `deletion.rs`. A file that can't be trashed must keep its database row.
 - **`components/timelapse/`** — Timelapse Library view, ffmpeg config modal, per-trip rebuild, scope picker (new & unfinished / retry failed / rebuild all).
 - **`engine/useSyncEngine.ts`** — video sync engine. Uses `requestVideoFrameCallback` against a stable master ref (front when present, otherwise the first channel); other channels are slaved to it. Master ref is the timing master regardless of which channel is visually primary.
+- **`engine/playbackLog.ts`** — the last 10 minutes of playback, in memory, for "Copy playback details" in Settings. `SyncEngine` logs what it does, and `usePlaybackRecorder` samples each camera once a second. It only records, and must never change playback. People paste it into public issues, so never log file names, paths, dates or places, or error messages that can hold a path. The backend's part is `playback_details.rs`.
 - **`state/store.ts`** — Zustand store with `LibrarySlice`, `PlaybackSlice`, `ImportSlice`, plus timelapse state. `primaryChannel` controls layout but not sync.
 
 ## Locked architectural decisions (do not revisit without strong reason)

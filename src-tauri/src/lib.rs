@@ -17,6 +17,7 @@ mod migration_v2;
 mod model;
 mod paths;
 mod places;
+mod playback_details;
 pub mod scan;
 mod scans;
 mod startup;
@@ -345,6 +346,7 @@ pub fn run() {
             avi_originals::remove_avi_original,
             startup::get_startup_status,
             get_video_port,
+            playback_details::get_system_details,
             speed_unit::get_speed_unit,
             speed_unit::set_speed_unit,
             repair::repair_clip,

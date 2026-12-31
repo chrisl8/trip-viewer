@@ -86,7 +86,7 @@ export function useSyncEngine(
 
       const masterCurve = channelCurves.get(masterLabel) ?? null;
       const slaveCurves = includedLabels.map((l) => channelCurves.get(l) ?? null);
-      const e = new SyncEngine(master, slaves, includedLabels, masterCurve, slaveCurves);
+      const e = new SyncEngine(master, slaves, includedLabels, masterCurve, slaveCurves, masterLabel);
       if (target !== null) {
         originalSeek?.(activeSegmentId, true);
         useStore.getState().setCurrentTime(master.currentTime);

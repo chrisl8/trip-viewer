@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
+import { usePlaybackRecorder } from "../../engine/usePlaybackRecorder";
 import { useSyncEngine } from "../../engine/useSyncEngine";
 import { useStore } from "../../state/store";
 import type { Channel, Segment } from "../../types/model";
+import { describeSource } from "../../utils/playbackDetails";
 import {
   concatToFile,
   parseCurveJson,
@@ -185,6 +187,13 @@ export function PlayerShell() {
     activeSegmentForVideo?.id ?? null,
     channelCurves,
     takeOriginalSeek,
+  );
+  usePlaybackRecorder(
+    channelRefs,
+    channelLabels,
+    activeSegmentForVideo?.id ?? null,
+    describeSource(sourceMode, trip, activeSegmentForVideo),
+    engine,
   );
 
   /**
