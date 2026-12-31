@@ -174,7 +174,7 @@ export function ImportConfirmDialog() {
               <span className="mt-0.5 block text-xs text-neutral-400">
                 {eventsOnly
                   ? "Copies the clips your camera marked as events, and the clips just before and after each one. All other clips and photos stay on the card and are not in your library."
-                  : "Leaves clips without an event, and photos, on the card."}
+                  : "Tick this to leave clips without an event, and photos, on the card."}
               </span>
             </span>
           </label>
