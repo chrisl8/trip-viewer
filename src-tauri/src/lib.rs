@@ -8,6 +8,8 @@ mod error;
 mod export;
 mod flatpak;
 pub mod gps;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod hidden_tracks;
 mod import;
 mod issues;
 #[cfg(target_os = "linux")]

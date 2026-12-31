@@ -27,6 +27,8 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::thread;
 
+use crate::hidden_tracks;
+
 /// Start the video server on a random free loopback port. Returns the port.
 pub fn start() -> std::io::Result<u16> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
@@ -175,6 +177,7 @@ fn handle_client(mut stream: TcpStream) -> std::io::Result<()> {
         return Ok(());
     }
 
+    let hidden = hidden_tracks::find(&mut file, total_len);
     file.seek(SeekFrom::Start(start))?;
     let mut remaining = content_length;
     let mut buf = vec![0u8; 64 * 1024];
@@ -184,6 +187,7 @@ fn handle_client(mut stream: TcpStream) -> std::io::Result<()> {
         if n == 0 {
             break;
         }
+        hidden_tracks::apply(&hidden, &mut buf[..n], start + content_length - remaining);
         if stream.write_all(&buf[..n]).is_err() {
             // Client disconnected mid-transfer; normal for seeks.
             break;
