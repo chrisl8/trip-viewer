@@ -83,13 +83,14 @@ It downloads that branch from GitHub into a temporary folder, runs clippy and al
 
 Nothing starts them for a pull request, so run them before merging one, with `refs/pull/<number>/merge` in place of `main`. That runs its code under your account on the Mac that holds the signing secrets, so read a stranger's pull request first.
 
-**Playback** isn't covered by any of the above: none of them opens the app. If you have the private test footage, run this on Linux before tagging. It plays a real trip in a virtual display, at full speed and from a pretend slow drive, and takes 2-3 minutes:
+**Playback, imports and deletes** in the real app aren't covered by any of the above: none of them opens it. If you have the private test footage, run these on Linux before tagging. The first plays a real trip in a virtual display, at full speed and from a pretend slow drive, and takes 2-3 minutes. The second imports a card and deletes trips, and takes half a minute:
 
 ```bash
 python3 scripts/playback-test.py
+python3 scripts/library-test.py
 ```
 
-It must end with `ALL PLAYBACK CHECKS PASSED`.
+They must end with `ALL PLAYBACK CHECKS PASSED` and `ALL LIBRARY CHECKS PASSED`.
 
 **`Verify updater (dry run)`** runs when `scripts/verify-updater.sh`, `scripts/check-signing-key.sh`, `src-tauri/tauri.conf.json` or the workflow itself changes. You can also start it by hand from the Actions tab. It makes two checks:
 

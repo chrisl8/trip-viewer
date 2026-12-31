@@ -46,6 +46,7 @@ Covers `SyncEngine.ts`, `useSyncEngine.ts`, `ChannelPanel.tsx` and the source sw
 - Run it with a busy CPU, little memory, and no video decoding on the graphics card.
 - Cover other cameras, then macOS and Windows on the maintainer's own computers. It won't run on GitHub, which has neither the footage nor real graphics cards.
 - Look into what the slow drive showed: while Front is still seeking, the other cameras play on without it, once for 6 seconds.
+- Look into why a camera sometimes stops for data after a jump far into a clip and falls 1-2 seconds behind until the app moves it back, even at full speed on an idle computer.
 
 ### 4. Clear advice for Linux
 

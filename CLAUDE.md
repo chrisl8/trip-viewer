@@ -43,7 +43,17 @@ python3 scripts/playback-test.py --app <binary>   # test a finished build
 python3 scripts/playback-test.py --only "slow disk"  # or "full speed"
 ```
 
-It plays a real Wolf Box trip in a virtual display, jumps around in it, switches to the timelapses, and fails if a camera plays too slowly or the cameras drift apart. A fast computer hides wasted work, so it also fails if the player asks for too many parts of a file, and then plays the trip again from a pretend slow hard drive, where playback may struggle after a jump but must recover. The counts and the slow drive (`test_disk.rs`) exist only in debug builds. If it fails, it prints the app's playback details. It doesn't cover Windows, macOS, integrated graphics or other cameras. Contributors can't run it, so they should say that playback wasn't tested.
+It plays a real Wolf Box trip in a virtual display, jumps around in it, switches to the timelapses, and fails if a camera plays too slowly or the cameras drift apart. A fast computer hides wasted work, so it also fails if the player asks for too many parts of a file, and then plays the trip again from a pretend slow hard drive, where playback may struggle after a jump but must recover. The counts and the slow drive (`test_disk.rs`) exist only in debug builds. It waits until other programs, such as compilers, use little of the CPU, because they make playback worse. If it fails, it prints the app's playback details. It doesn't cover Windows, macOS, integrated graphics or other cameras. Contributors can't run it, so they should say that playback wasn't tested.
+
+## Testing imports and deletes in the real app
+
+After changing `import/`, `deletion.rs`, or the import and delete dialogs, and before a release, run this too. It has the same limits as the playback test:
+
+```bash
+python3 scripts/library-test.py                   # build this checkout and test it, about half a minute
+```
+
+It imports a card (cancelled, kept on the card, with an unreadable clip, then deleted from the card), deletes a trip and a trip's originals, restarts the app, and compares every file on the card, in the library and in the trash with what should be there. Both tests share `scripts/real_app.py`, which finds page elements by their text, so changing a button's text can break them.
 
 ## Testing with real footage
 

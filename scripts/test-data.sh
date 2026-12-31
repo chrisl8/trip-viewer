@@ -249,6 +249,9 @@ run_app() {
     box+=(--size "$limit" --tmpfs "$a")
   else
     [[ -d $a ]] || die "no archive called '$name'"
+    # As a drive of its own, it gets its own trash. Deleted test files would
+    # otherwise land in the real one.
+    box+=(--bind "$a" "$a")
   fi
   mkdir -p "$profile"/{data/com.tripviewer.app,cache,config}
   # The app saves its window size here. Only this folder is replaced, so the
