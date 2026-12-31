@@ -889,7 +889,9 @@ fn camera_kind_from_str(s: &str) -> CameraKind {
         "wolfBox" => CameraKind::WolfBox,
         "thinkware" => CameraKind::Thinkware,
         "miltona" => CameraKind::Miltona,
-        "mai70" => CameraKind::Mai70,
+        // Timelapses read camera kinds separately from the library views;
+        // keep the legacy fork identifier working here too.
+        "mai70" | "seventyMai" => CameraKind::Mai70,
         "viofo" => CameraKind::Viofo,
         "gm" => CameraKind::Gm,
         _ => CameraKind::Generic,
@@ -2223,4 +2225,10 @@ mod gps_cache_tests {
         assert_eq!(row(&db), before);
     }
 
+    #[test]
+    fn timelapse_reads_legacy_seventy_mai_camera_kind() {
+        // Both identifiers must select the 70mai decoder for timelapse GPS.
+        assert_eq!(camera_kind_from_str("seventyMai"), CameraKind::Mai70);
+        assert_eq!(camera_kind_from_str("mai70"), CameraKind::Mai70);
+    }
 }
