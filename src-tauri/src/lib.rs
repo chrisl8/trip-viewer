@@ -304,6 +304,9 @@ pub fn run() {
             import::start_folder_import,
             import::cancel_import,
             import::resolve_unknowns,
+            // Allow the dialog to answer or recover an SD card deletion prompt.
+            import::resolve_wipe_error,
+            import::pending_wipe_error,
             flatpak::running_in_flatpak,
             issues::issues_delete_to_trash,
             issues::issues_forget_deleted_segments,

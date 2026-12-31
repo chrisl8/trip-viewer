@@ -13,6 +13,8 @@ import { ImportButton } from "./components/import/ImportButton";
 import { ImportConfirmDialog } from "./components/import/ImportConfirmDialog";
 import { ImportProgress } from "./components/import/ImportProgress";
 import { UnknownFilesDialog } from "./components/import/UnknownFilesDialog";
+// Mounted for the lifetime of the app so deletion errors are always received.
+import { WipeErrorDialog } from "./components/import/WipeErrorDialog";
 import { ImportSummary } from "./components/import/ImportSummary";
 import { IssuesView } from "./components/issues/IssuesView";
 import { ScanView } from "./components/scan/ScanView";
@@ -429,6 +431,8 @@ function App() {
     )}
     <ImportConfirmDialog />
     <UnknownFilesDialog />
+    {/* Ask what to do when an imported file can't be removed from an SD card. */}
+    <WipeErrorDialog />
     <ImportSummary />
     <UpdateChecker />
     </>

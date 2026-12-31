@@ -83,3 +83,14 @@ export interface ImportResult {
   sources: SourceResult[];
   logPath: string | null;
 }
+
+// Mirrors the backend's deletion-error event, including the ID used to answer it.
+export interface WipeError {
+  id: number;
+  path: string;
+  error: string;
+  sourceLabel: string;
+}
+
+// Cancel stops only the remaining deletion on the current card, not the import.
+export type WipeErrorAction = "retry" | "skip" | "cancel";

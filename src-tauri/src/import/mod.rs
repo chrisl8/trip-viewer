@@ -30,6 +30,8 @@ pub struct ImportState {
     running: Arc<AtomicBool>,
     unknown_sender: Arc<Mutex<Option<mpsc::Sender<Vec<UnknownFileDecision>>>>>,
     unknown_receiver: Arc<Mutex<Option<mpsc::Receiver<Vec<UnknownFileDecision>>>>>,
+    // Separate channel for deletion errors, independent of unknown-file decisions.
+    pub(crate) wipe_prompts: wipe::WipePrompts,
 }
 
 impl ImportState {
@@ -43,6 +45,8 @@ impl ImportState {
             running: Arc::new(AtomicBool::new(false)),
             unknown_sender: Arc::new(Mutex::new(None)),
             unknown_receiver: Arc::new(Mutex::new(None)),
+            // No deletion prompt is pending until a card wipe fails to delete a file.
+            wipe_prompts: wipe::WipePrompts::default(),
         }
     }
 }
@@ -259,6 +263,26 @@ pub async fn resolve_unknowns(
     }
 }
 
+/// Send the user's retry, skip or cancel choice to the waiting SD card wipe.
+#[tauri::command]
+pub async fn resolve_wipe_error(
+    state: tauri::State<'_, ImportState>,
+    id: u64,
+    action: wipe::WipeErrorAction,
+) -> Result<(), AppError> {
+    // The prompt ID ensures the answer applies only to the file shown in the dialog.
+    state.wipe_prompts.resolve(id, action)
+}
+
+/// Recover an unanswered deletion prompt when the UI mounts or reloads.
+#[tauri::command]
+pub async fn pending_wipe_error(
+    state: tauri::State<'_, ImportState>,
+) -> Result<Option<wipe::WipeError>, AppError> {
+    // Events aren't replayed, so the UI reads the stored prompt after subscribing.
+    state.wipe_prompts.pending()
+}
+
 // ── Pipeline orchestration ──
 
 /// Run the full import pipeline against one or more sources.
@@ -465,8 +489,13 @@ fn process_source(
         && !source.read_only
     {
         match wipe::wipe_source(source, &manifest, cancel_flag, app, logger) {
-            Ok(0) => result.source_wiped = true,
-            Ok(n) => result.warnings.push(format!(
+            Ok((0, _)) => result.source_wiped = true,
+            // Stopping the wipe doesn't stop the import: continue below to
+            // distribute the verified copies to the library.
+            Ok((n, true)) => result.warnings.push(format!(
+                "Removing files from the card was stopped. {n} imported files were not removed from the card. They were copied and checked first, so nothing is lost."
+            )),
+            Ok((n, false)) => result.warnings.push(format!(
                 "{n} imported files couldn't be removed from the card. They were copied and checked first, so nothing is lost."
             )),
             Err(e) => {
