@@ -223,7 +223,7 @@ The NSIS installer should be ~3-6 MB. If it's much larger, check that `bundle.ta
 
 ### Linux build fails on the GitHub runner
 
-The Ubuntu job in `.github/workflows/release.yml` installs `webkit2gtk-4.1`, `gstreamer1.0-libav`, `gstreamer1.0-plugins-bad`, and the rest of Tauri's Linux build deps before running `tauri-action`. If the build fails during system-dep install, check whether the base Ubuntu image version still ships WebKit2GTK 4.1 — Tauri v2 needs 4.1, not the older 4.0. As of this release we target `ubuntu-22.04`.
+The Ubuntu job in `.github/workflows/release.yml` runs `scripts/ci-linux-deps.sh`, which installs `webkit2gtk-4.1`, `gstreamer1.0-libav`, `gstreamer1.0-plugins-bad`, and the rest of Tauri's Linux build deps before running `tauri-action`. If the build fails during system-dep install, check whether the base Ubuntu image version still ships WebKit2GTK 4.1 — Tauri v2 needs 4.1, not the older 4.0. As of this release we target `ubuntu-22.04`.
 
 ### AppImage won't start on user's machine
 
