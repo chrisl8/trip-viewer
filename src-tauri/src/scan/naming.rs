@@ -501,8 +501,10 @@ impl FilenameParser for WolfcamParser {
 // Example: `19068_20261230T102353_FR_NRML_NP.avi` (2023 Escalade, issue #7)
 //   NNNNN = counter shared by the four cameras
 //   CC    = camera (FR = front, RR = rear, ML / MR = left / right mirror)
-//   MMMM  = NRML, or SEC for security clips
-//   PP    = NP or PR. We don't know what it means.
+//   MMMM  = NRML (normal), SECY (security) or THFT (theft)
+//   PP    = PR if the camera protected the clip from being overwritten, or NP
+//
+// Without a clock, the camera writes 19800000T000000, which is no date.
 //
 // Browsers can't play AVI, so an import makes an MP4 with the same name (see
 // `avi.rs`), and that is what the scanner finds.
@@ -525,7 +527,9 @@ impl FilenameParser for GmParser {
         {
             return None;
         }
-        let start_time = NaiveDateTime::parse_from_str(stamp, "%Y%m%dT%H%M%S").ok()?;
+        let start_time = NaiveDateTime::parse_from_str(stamp, "%Y%m%dT%H%M%S")
+            .ok()
+            .or_else(|| gm_time_without_clock(serial, stamp))?;
         let channel_label = match *camera {
             "FR" => LABEL_FRONT,
             "RR" => LABEL_REAR,
@@ -535,12 +539,27 @@ impl FilenameParser for GmParser {
         };
         Some(ParsedName {
             start_time,
-            event_mode: if *mode == "SEC" { EventMode::Parking } else { EventMode::Normal },
+            event_mode: match (*mode, *tail) {
+                ("SECY" | "THFT", "PR") => EventMode::ParkingEvent,
+                ("SECY" | "THFT", _) => EventMode::Parking,
+                (_, "PR") => EventMode::Event,
+                _ => EventMode::Normal,
+            },
             channel_label: channel_label.to_string(),
             group_key: format!("gm:{serial}_{stamp}_{mode}_{tail}"),
             camera_kind: CameraKind::Gm,
         })
     }
+}
+
+/// Clips recorded without a clock all have the same time, so space them by the
+/// camera's counter. That keeps them apart and in order. Clips are 5 minutes
+/// long at most, and the counter's 5 digits stay within the year.
+fn gm_time_without_clock(serial: &str, stamp: &str) -> Option<NaiveDateTime> {
+    let year = stamp.strip_suffix("0000T000000")?.parse().ok()?;
+    let start = chrono::NaiveDate::from_ymd_opt(year, 1, 1)?.and_hms_opt(0, 0, 0)?;
+    let serial: u32 = serial.parse().ok()?;
+    start.checked_add_signed(chrono::Duration::minutes(5 * i64::from(serial)))
 }
 
 /// An AVI from a camera we know. Other AVIs are left to the user.
@@ -724,10 +743,32 @@ mod tests {
         assert!(parse_avi("2026_03_15_173951_02_F.avi").is_none());
         assert!(parse_avi(&format!("{}.mp4", names[0])).is_none());
 
-        let security = parse("00001_20260101T000000_FR_SEC_NP.mp4").unwrap();
-        assert_eq!(security.event_mode, EventMode::Parking);
+        for (kind, mode) in [
+            ("NRML_NP", EventMode::Normal),
+            ("NRML_PR", EventMode::Event),
+            ("SECY_NP", EventMode::Parking),
+            ("SECY_PR", EventMode::ParkingEvent),
+            ("THFT_PR", EventMode::ParkingEvent),
+        ] {
+            let clip = parse(&format!("01085_20250603T144213_FR_{kind}.mp4")).unwrap();
+            assert_eq!(clip.event_mode, mode, "{kind}");
+        }
         assert!(parse("00001_20260101T000000_XX_NRML_NP.mp4").is_err());
         assert!(parse("00001_20261301T000000_FR_NRML_NP.mp4").is_err());
+    }
+
+    #[test]
+    fn gm_clips_without_a_clock_stay_apart_and_in_order() {
+        let clip = |name: &str| parse_avi(&format!("{name}.avi")).unwrap();
+        let front = clip("02463_19800000T000000_FR_SECY_PR");
+        let mirror = clip("02463_19800000T000000_ML_SECY_PR");
+        assert_eq!(front.group_key, mirror.group_key);
+        assert_eq!(front.start_time, mirror.start_time);
+        assert_eq!(front.start_time.to_string(), "1980-01-09 13:15:00");
+        let next = clip("02464_19800000T000000_FR_SECY_PR");
+        assert_eq!((next.start_time - front.start_time).num_minutes(), 5);
+        let last = clip("99999_19800000T000000_FR_NRML_NP");
+        assert!(last.start_time.to_string().starts_with("1980-"));
     }
     use chrono::NaiveDate;
 
