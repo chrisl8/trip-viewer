@@ -50,6 +50,10 @@ pub enum AppError {
     #[error("not deleted, {0} of these segments are marked Keep")]
     KeptClips(usize),
 
+    /// An SD import would have copied and deleted the open library's own files.
+    #[error("Nothing was imported. The card \"{card}\" ({path}) overlaps the library you have open, so clips in the library could be deleted. Open a different library, then import again.")]
+    CardOverlapsLibrary { card: String, path: String },
+
     /// A command that operates on the active archive was invoked while
     /// no archive is open. The frontend's empty state catches this and
     /// prompts the user to open an archive.

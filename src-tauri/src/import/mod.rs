@@ -220,7 +220,13 @@ fn guard_sd_sources(root_path: &str, sources: &[ImportSource]) -> Result<(), App
     for source in sources {
         // Reuse the folder-import rule so both entry points reject the same,
         // nested, and parent paths, including symlinks that point to them.
-        guard_against_self_import(Path::new(&source.path), &resolved_root)?;
+        // Its messages are about picking a folder, which nobody did here.
+        guard_against_self_import(Path::new(&source.path), &resolved_root).map_err(|_| {
+            AppError::CardOverlapsLibrary {
+                card: source.label.clone(),
+                path: source.path.clone(),
+            }
+        })?;
     }
     Ok(())
 }
@@ -873,7 +879,9 @@ mod folder_import_tests {
         // Separate removable cards must remain importable, including several at once.
         assert!(guard_sd_sources(&root_str, &[sd_source(&card), sd_source(&sibling)]).is_ok());
         // A safe first card must not hide an unsafe later one.
-        assert!(guard_sd_sources(&root_str, &[sd_source(&card), sd_source(&root)]).is_err());
+        let e = guard_sd_sources(&root_str, &[sd_source(&card), sd_source(&root)]).unwrap_err();
+        // The message says which card it is.
+        assert!(e.to_string().contains(&*root_str), "{e}");
     }
 
     #[cfg(unix)]
