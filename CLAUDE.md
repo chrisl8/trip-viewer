@@ -47,13 +47,13 @@ It plays a real Wolf Box trip in a virtual display, jumps around in it, switches
 
 ## Testing imports and deletes in the real app
 
-After changing `import/`, `deletion.rs`, or the import and delete dialogs, and before a release, run this too. It has the same limits as the playback test:
+After changing `import/`, `deletion.rs`, `db/trip_changes.rs`, or the import and delete dialogs, and before a release, run this too. It has the same limits as the playback test:
 
 ```bash
-python3 scripts/library-test.py                   # build this checkout and test it, about half a minute
+python3 scripts/library-test.py                   # build this checkout and test it, about a minute
 ```
 
-It imports a card (cancelled, kept on the card, with an unreadable clip, then deleted from the card), deletes a trip and a trip's originals, restarts the app, and compares every file on the card, in the library and in the trash with what should be there. Both tests share `scripts/real_app.py`, which finds page elements by their text, so changing a button's text can break them.
+It imports a card (cancelled, kept on the card, with an unreadable clip, then deleted from the card), deletes a trip and a trip's originals, imports only events and then the rest of the drive, restarts the app, and compares every file on the card, in the library and in the trash with what should be there. Both tests share `scripts/real_app.py`, which finds page elements by their text, so changing a button's text can break them.
 
 ## Testing with real footage
 
@@ -83,6 +83,7 @@ Trip Viewer is a **Tauri v2** desktop app: Rust backend (`src-tauri/src/`) commu
 - **`import/`** — SD card import pipeline (11 submodules). **Safety-critical**: files are SHA-256 hashed during copy, re-hashed on the destination, and the source is only wiped after every file is verified. See "Import pipeline invariants" below.
 - **`timelapse/`** — background ffmpeg-driven pre-render pipeline that produces 8x / 16x / 60x fast-playback MP4s per (trip, tier, channel). ffmpeg is an opt-in user dependency (configured via the `settings` table, not bundled). NVENC + NVDEC path is used when available; see `ffmpeg.rs::apply_input_flags`. **Event-detection thresholds for the variable-speed 16x/60x tiers live in `events.rs` — see that module's top-of-file doc comment for how to verify the slowdown behavior after a run and how to tune thresholds.**
 - **`db/`** — per-archive SQLite (`rusqlite` + `rusqlite_migration`; SQL in `db/migrations/NNNN_*.sql`, add new numbered files). The DB lives at `<archive_root>/.tripviewer/tripviewer.db` so metadata travels with the drive. **Path columns are stored relative to the archive root**; always convert via `crate::paths`, never store absolute paths.
+- **`db/trip_changes.rs`** — a trip's id comes from its first clip, so importing earlier clips would give it a new one. This keeps the old id (as a row in `manual_trip_merges`), combines trips that become one, and moves timelapse curves and saved routes to where their footage is now. It leaves a timelapse alone if it may be the last copy.
 - **`archive.rs`** — `ArchiveSlot` holds the currently-open archive's `DbHandle` (or `None` = empty state). Switching archives swaps the slot; in-flight workers keep their old `Arc` handle and finish against the old DB. `migration_v2.rs` moves the legacy `app_data_dir` DB into the archive; `startup.rs` runs heavy startup work (GPS backfill, stale-job recovery) on a background thread behind a frontend splash (`startup:*` events).
 - **`scans/`** — post-import video analysis. Each `Scan` (audio RMS, stationary GPS, place matching, coverage…) emits descriptive tags persisted via `tags/` and shown in timeline bands and the Manage tab. Distinct from `scan/` (folder scanner).
 - **`trips/`** — manual trip merge (`merge.rs`). Merges are recorded in `manual_trip_merges` so they survive a rescan; it hard-blocks merges that would lose archive-only data. Also see `places/` and `tags/`.
@@ -133,6 +134,8 @@ The SD card import pipeline in `src-tauri/src/import/` has strict safety guarant
 9. **Unfinished last clip**: `import/unfinished.rs` can move the clip a Wolf Box was writing when its card was pulled to the trash. It is off by default, runs only on SD imports after files are in the library, and keeps everything if any check fails. Don't loosen the size limit: a real 253 MB unfinished clip held 64 seconds of recoverable video.
 10. **AVI recordings**: a known camera's AVI goes unchanged to `AVI originals/`, and `Videos/` gets an MP4 made from it (`distribute::place_avi`). The AVI is kept if the MP4 can't be made. An MP4 that names the AVI's hash means an earlier import made it, so an AVI the user removed isn't brought back, except when recovering an interrupted import.
 11. **Never import from the card the library is on**: an import would take the library's own clips and timelapses and delete them. `guard_sd_sources` checks every card before anything is touched, and one bad card refuses the whole import. Folder imports have the same check.
+
+12. **Events only**: `import/events.rs` shortens the manifest before anything is copied, so clips that aren't chosen can't be deleted. It groups cameras with the scanner's own code. The option is never remembered, only offered when every card's camera marks events (`CameraKind::marks_events`), and the summary counts what is still on the card. When unsure, take more clips: the camera records over what stays behind.
 
 ## Video layout rules
 

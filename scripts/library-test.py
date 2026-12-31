@@ -8,28 +8,35 @@ Nothing appears on the desktop, and deleted test files stay out of its trash.
     python3 scripts/library-test.py                  build this checkout and test it
     python3 scripts/library-test.py --app <binary>   test a finished build instead
 
-Takes about half a minute after building.
+Takes about a minute after building.
 """
 
 import argparse
 import hashlib
 import os
+import sqlite3
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 from real_app import Browser, build, run_in_display, test_data  # noqa: E402
 
 NAME = "library-test"
-PORT = 4480
+PORT = 4480  # and up, one for each part
 
 # short-merge holds two trips. The clips of the second one start at 16:36.
 TRIP, OTHER_TRIP = "3 segments", "2 segments"
 OTHER_TRIP_CLIPS = "2026_09_06_16[3-9]*"
 # Things that aren't footage, which an import must leave on the card.
 OTHER_FILES = {"front_norm/notes.txt": b"mine", "settings.cfg": b"camera settings"}
+# Clips of the event-day set by start time: an hour earlier, then a drive with
+# an event after its second clip and another at its end. The rear camera starts
+# the last two a second late.
+EVENTS_CARD = ["143939_00", "151133_00", "151433_00", "151733_02", "15193[23]_00", "15223[23]_02"]
+NOT_NEAR_AN_EVENT = EVENTS_CARD[:2]
 TRASH = f".Trash-{os.getuid()}/files"
 
 
@@ -50,14 +57,15 @@ def by_name(files):
 
 
 class Test:
-    def __init__(self, launcher, card, archive):
+    def __init__(self, launcher, card, archive, port):
         self.launcher, self.card, self.archive = launcher, Path(card), Path(archive)
+        self.port = port
         self.failed = 0
         self.started = time.monotonic()
 
     def start(self, trips):
         """Starts the app, and waits until it shows this many trips."""
-        self.app = Browser(self.launcher, PORT)
+        self.app = Browser(self.launcher, self.port)
         self.app.find("//button[contains(., 'Import from SD')][not(@disabled)]")
         self.wait_for_trips(trips)
 
@@ -95,8 +103,12 @@ class Test:
         time.sleep(1)  # Notice trips that only show up or go a moment later.
         self.check(f"the list shows {count} trips", self.trips(), count)
 
-    def open_import(self, delete_from_card):
+    def open_import(self, delete_from_card, events_only=False):
         self.app.button("Import from SD")
+        events = "//label[contains(., 'Only import events')]//input"
+        self.check("importing only events is off at first", self.app.is_ticked(events), False)
+        if events_only:
+            self.app.click(events)
         box = "//label[contains(., 'Delete from card')]//input[not(@disabled)]"
         ticked = self.app.is_ticked(box)
         if ticked != delete_from_card:
@@ -235,11 +247,55 @@ def delete_originals(t):
     t.check("every timelapse is left", contents(timelapses_dir), timelapses)
 
 
-PARTS = {"import": import_and_delete, "originals": delete_originals}
+def import_events(t):
+    full_card = contents(t.card)
+    clips = {k: v for k, v in full_card.items() if k.endswith(".MP4")}
+    far = {k for k in clips if any(Path(k).match(f"*_{c}_*") for c in NOT_NEAR_AN_EVENT)}
+    chosen = {k: v for k, v in clips.items() if k not in far}
+    videos_dir = t.archive / "Videos"
+
+    t.start(trips=0)
+    t.step("Import only events and delete from the card")
+    t.open_import(True, events_only=True)
+    t.app.button("Start Import")
+    summary = t.finish_import()
+    t.check("the title says so", "Events Imported" in summary, True)
+    t.check("it counts what is left", "6 clips and 6 photos are still on the card" in summary, True)
+    t.check("events and the clips around them are there, from every camera",
+            contents(videos_dir), by_name(chosen))
+    t.check("only those are gone from the card", contents(t.card),
+            {k: v for k, v in full_card.items() if k not in chosen})
+    t.wait_for_trips(1)
+
+    t.step("Try again without events on the card")
+    t.open_import(True, events_only=True)
+    t.app.button("Start Import")
+    t.check("the summary says so", "No events found, so nothing was imported" in t.finish_import(), True)
+    t.check("nothing else is gone from the card", contents(t.card),
+            {k: v for k, v in full_card.items() if k not in chosen})
+
+    t.step("Tag the trip, then import the rest, which starts earlier")
+    t.app.close()
+    with closing(sqlite3.connect(t.archive / ".tripviewer/tripviewer.db")) as db, db:
+        db.execute("INSERT INTO tags (trip_id, name, category, source, created_ms)"
+                   " SELECT id, 'library-test', 'user', 'user', 0 FROM trips")
+    t.start(trips=1)
+    t.open_import(True)
+    t.app.button("Start Import")
+    t.check("the summary has no problems", "Import Complete" in t.finish_import(), True)
+    t.wait_for_trips(2)
+    t.check("the library has every clip once, unchanged", contents(videos_dir), by_name(clips))
+    with closing(sqlite3.connect(t.archive / ".tripviewer/tripviewer.db")) as db:
+        tagged = db.execute("SELECT COUNT(*) FROM segments JOIN tags USING (trip_id)"
+                            " WHERE name = 'library-test'").fetchall()
+    t.check("the tag is on the whole trip", tagged, [(5,)])
+
+
+PARTS = {"import": import_and_delete, "originals": delete_originals, "events": import_events}
 
 
 def inside(launcher, part, card, archive):
-    t = Test(launcher, card, archive)
+    t = Test(launcher, card, archive, PORT + list(PARTS).index(part))
     t.app = None
     try:
         PARTS[part](t)
@@ -253,19 +309,26 @@ def inside(launcher, part, card, archive):
 
 def run_part(part, app):
     print(f"\n{part}:", flush=True)
-    test_data("clean", NAME)
-    if part == "import":
-        card = test_data("card", NAME, "short-merge", "photos")
-        archive = test_data("archive", NAME)
+    # Its own files and port, so the parts can run at the same time.
+    name = f"{NAME}-{part}"
+    test_data("clean", name)
+    if part == "originals":
+        card, sandbox = "", [name]
+        archive = test_data("archive", name, "short-merge", "--processed")
+    else:
+        footage = "short-merge" if part == "import" else "event-day"
+        card = test_data("card", name, footage, "photos")
+        archive = test_data("archive", name)
         for path, content in OTHER_FILES.items():
             Path(card, path).write_bytes(content)
-        sandbox = [NAME, "--card", NAME]
-    else:
-        card, sandbox = "", [NAME]
-        archive = test_data("archive", NAME, "short-merge", "--processed")
+        if part == "events":
+            for clip in Path(card).glob("*/*.MP4"):
+                if not any(clip.match(f"*_{c}_*") for c in EVENTS_CARD):
+                    clip.unlink()
+        sandbox = [name, "--card", name]
     passed, text = run_in_display(__file__, [part, card, archive], app, sandbox)
     print(text, end="", flush=True)
-    test_data("clean", NAME)
+    test_data("clean", name)
     return passed
 
 
