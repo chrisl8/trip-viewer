@@ -17,6 +17,7 @@ pub mod linux_media_env;
 mod metadata;
 mod migration_v2;
 mod model;
+mod outside_program;
 mod paths;
 mod places;
 mod playback_details;
@@ -314,6 +315,7 @@ pub fn run() {
             import::cancel_import,
             import::resolve_unknowns,
             flatpak::running_in_flatpak,
+            outside_program::open_link,
             issues::issues_delete_to_trash,
             issues::issues_forget_deleted_segments,
             tags::commands::get_tags_for_trip,

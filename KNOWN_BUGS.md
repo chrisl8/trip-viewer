@@ -94,10 +94,18 @@ Work on 3 to 8 together, because they probably affect each other. This is step 2
 ### 20. Upgrading Tauri doesn't start the updater check
 - **What happens:** `verify-dry-run.yml` doesn't watch `package-lock.json`, so after an upgrade it has to be started by hand.
 
+### 21. The AppImage needs 4 seconds to start playing the first trip (issue #30, F06)
+- **What happens:** after Play, nothing moves for about 4 s, and nothing says why. Later starts and jumps are quick. The Flatpak and a debug build take 0.3 s or less.
+- **How sure:** reproduced every time with `python3 scripts/playback-test.py --app <AppImage> --only "full speed"`, which prints the time. Marcus-P reported it too. The cause is unknown.
+- **After fixing:** lower `MAX_START_S` in `scripts/playback-test.py`.
+
+### 22. The Flatpak crashes if the desktop can't pass on the file you chose
+- **What happens:** after choosing a file or folder, the app quits. The dialog library (`rfd` 0.16, `get_result` in its GTK part) reads a file name that isn't there.
+- **How sure:** reproduced only in a sandbox without the desktop's document portal. A normal desktop has one.
+
 ## Waiting for more information
 
 - **Silent playback at the start (issue #30, F01):** reported once, on a source build of v0.8.0. The volume was at zero and raising it helped. It didn't come back.
-- **Slow AppImage start without feedback (issue #30, F06):** reported once with v0.9.1, several seconds. The Flatpak was fine.
 
 ## Known limits we don't plan to fix
 
@@ -122,4 +130,5 @@ So nobody looks for these again. They affect v0.9.1 and earlier:
 - The "Merge complete" summary never appeared
 - The Miltona "Export GPS debug" button always failed
 - Updating from 0.2 or 0.3 lost the tags of every clip that wasn't started by the front camera, and undid merges by hand. For people who already updated with 0.4.2 to 0.9.1, the app brings them back once from the old database in its data folder, `tripviewer-before-0.4.db` (`restore_lost.rs`). A trip stays apart if its clips or timelapses changed since
+- In the AppImage, timelapses, exports, merging timelapses and links failed on systems with newer libraries, such as an up-to-date Arch Linux, because other programs got the AppImage's libraries (`outside_program.rs`)
 - Import progress window that never closes after a very quick import (4d5f3cf)

@@ -19,6 +19,7 @@ What to test, and when. Commands and details of the app tests are in [CLAUDE.md]
 | A dialog or button for imports, deletes, merges or exports | A step in `scripts/library-test.py`, including what the user is told at the end |
 | The player, seeking, or how video files are served | A test in `SyncEngine.test.ts` if it is a rule, and a step or check in `scripts/playback-test.py` if it needs real video |
 | A new camera or file format | A test with a real filename, and with a small made-up file for the decoder. Never commit real footage |
+| Anything that starts a program of the computer | Start it with `outside_program::command`, and test it in the AppImage (`scripts/package-test.py`), whose libraries such programs can't use |
 | A new command for the page | Nothing: a test in `lib.rs` checks that every command the page calls is registered |
 
 If something can't be tested yet, add it to [Gaps](#gaps).
@@ -43,6 +44,7 @@ CI uses the newest Rust, which can have new warnings. Run `rustup update` if it 
 | `migration_v2.rs`, `restore_lost.rs`, `db/`, `scan/`, `paths.rs`, `app_settings.rs`, `startup.rs`, `model.rs` | `python3 scripts/update-test.py`, about a minute |
 | `src/engine/`, `src/components/video/`, `video_server.rs`, `hidden_tracks.rs`, `test_disk.rs` | `python3 scripts/playback-test.py`, about 5 minutes |
 | `db/segments.rs`, `db/trip_changes.rs`, `trips/merge.rs`, `tags/commands.rs` | `RESCAN_SEEDS=5000 cargo test --manifest-path src-tauri/Cargo.toml random_changes`, about 40 seconds |
+| `flatpak/`, `flatpak.rs`, `outside_program.rs`, `linux_media_env.rs`, `video_display.rs`, the `bundle` part of `tauri.conf.json` | Build both with `bash scripts/build-appimage.sh` and `bash flatpak/build.sh`, then `python3 scripts/package-test.py <both files>` |
 | `repair.rs`, `avi.rs`, or ffmpeg commands in `timelapse/` and `trips/merge.rs` | Their ignored tests with real files. The comment on each test says what it needs |
 
 Only Markdown changed? Then none of this is needed.
@@ -54,7 +56,7 @@ Only Markdown changed? Then none of this is needed.
 1. `Build and test` is green on `main`.
 2. `npm run release` runs the Mac tests, `library-test.py` and `update-test.py`, and stops if one fails.
 3. Run `python3 scripts/playback-test.py` yourself. It isn't part of `npm run release` yet, because bugs 3 and 5 in [KNOWN_BUGS.md](KNOWN_BUGS.md) make it fail now and then. If it fails, run it again, and only go on if the failure is one of those two.
-4. Try the finished files of the draft release, not a debug build. At least the AppImage and the Flatpak: open a library, play a trip, go fullscreen, import a card. Say in the release notes what wasn't tried.
+4. Test the finished files of the draft release, not a debug build: `python3 scripts/package-test.py vX.Y.Z` for the AppImage and the Flatpak, about 4 minutes. They bring libraries of their own, so they can break while everything else passes. Say in the release notes what wasn't tried, such as the Windows and Mac files.
 5. Write down for 3 and 4 what was done and on which system. "Not tested" is a fine answer. Silence isn't.
 
 After publishing a release, add it to `RELEASES` in `scripts/update-test.py`, as the comment there says.
@@ -63,9 +65,9 @@ After publishing a release, add it to `RELEASES` in `scripts/update-test.py`, as
 
 What no test covers yet, in the order to add them:
 
-1. The finished AppImage and Flatpak. Step 4 above is done by hand until then.
-2. The real app on Windows and macOS.
-3. Making timelapses in the real app, and checking the result.
-4. A full disk, an app that is killed during an import, and a card that is pulled out.
-5. Renamed or moved files in `rescan_tests.rs`.
-6. Updating a library of another camera, or one without a `Videos` folder. `update-test.py` uses one Wolf Box drive.
+1. The real app on Windows and macOS.
+2. Making timelapses in the real app, and checking the result.
+3. A full disk, an app that is killed during an import, and a card that is pulled out.
+4. Renamed or moved files in `rescan_tests.rs`.
+5. Updating a library of another camera, or one without a `Videos` folder. `update-test.py` uses one Wolf Box drive.
+6. How a finished package opens on other Linux systems and graphics cards. `package-test.py` only uses the maintainer's computer, and there the Flatpak's file windows are GTK's, with a stand-in for the desktop's document portal.

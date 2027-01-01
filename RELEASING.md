@@ -96,6 +96,14 @@ python3 scripts/library-test.py
 
 **Updating** libraries made by old releases is tested by `python3 scripts/update-test.py`, in about a minute. `npm run release` runs it too. It must end with `ALL UPDATE CHECKS PASSED`.
 
+**The finished AppImage and Flatpak** are tested once the draft release has them, and before you publish it, in about 4 minutes:
+
+```bash
+python3 scripts/package-test.py vX.Y.Z
+```
+
+It downloads both, and must end with `ALL PACKAGE CHECKS PASSED`. To know before tagging, build them with `bash scripts/build-appimage.sh` and `bash flatpak/build.sh`, and give it the two files.
+
 **`Verify updater (dry run)`** runs when `scripts/verify-updater.sh`, `scripts/check-signing-key.sh`, `src-tauri/tauri.conf.json` or the workflow itself changes. You can also start it by hand from the Actions tab. It makes two checks:
 
 - Signs and verifies a throwaway stub artifact end-to-end via `scripts/verify-updater.sh`.

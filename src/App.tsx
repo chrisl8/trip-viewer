@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { TripLoader } from "./components/loader/TripLoader";
 import { TripList } from "./components/loader/TripList";
 import { HevcSupportGate } from "./components/video/HevcSupportGate";
@@ -387,7 +386,7 @@ function App() {
           <div className="flex items-center gap-3">
             <button
               onClick={() =>
-                void openUrl("https://github.com/chrisl8/trip-viewer/issues")
+                void invoke("open_link", { url: "https://github.com/chrisl8/trip-viewer/issues" })
               }
               title="Open the GitHub issues page in your browser. If the app crashed, please attach the panic log from the app's data folder (logs/panic.log)."
               className="text-xs text-neutral-400 hover:text-neutral-200"

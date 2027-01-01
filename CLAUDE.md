@@ -69,6 +69,19 @@ python3 scripts/update-test.py                    # build this checkout and test
 
 It downloads four old releases once (into `~/.cache/trip-viewer-tests`), lets each make a library with tags, a place, timelapses, a merge and a deleted clip, opens it with this version, and compares everything in the database and every file. One more library goes through 0.9.1 first, which loses tags that this version must bring back. It found that updating from 0.2 or 0.3 lost the tags of every clip that wasn't started by the front camera.
 
+## Testing the finished AppImage and Flatpak
+
+The tests above use a debug build with this computer's libraries. Before a release, run the library test and one playback run on the finished files too:
+
+```bash
+python3 scripts/package-test.py v1.2.3            # a release, also a draft, about 4 minutes
+bash scripts/build-appimage.sh                    # builds the AppImage as GitHub does (podman)
+bash flatpak/build.sh                             # builds the Flatpak
+python3 scripts/package-test.py <file>...         # test those instead
+```
+
+`library-test.py` and `playback-test.py` also take such a file with `--app`. It found that no timelapse, export or link worked in the AppImage on an up-to-date Arch Linux. All app tests run on a D-Bus of their own that may only start the programs `dbus_session` in `scripts/real_app.py` lists: with the desktop's list, they once started real Nextcloud clients.
+
 ## Testing with real footage
 
 The maintainer's machine has a private set of real footage. Before asking the maintainer to test something by hand, test it yourself with `scripts/test-data.sh` (Linux only; contributors won't have the footage). It builds fake SD cards and archives, and runs the app on them in a sandbox that hides real archives and settings:
@@ -111,6 +124,7 @@ Trip Viewer is a **Tauri v2** desktop app: Rust backend (`src-tauri/src/`) commu
 - **`window_size.rs`** — saves and restores the window's size on Linux. The window-state plugin does it elsewhere; on Wayland its size includes the title bar and shadow, so the window grew at every launch.
 - **`speed_unit.rs`** — km/h or mph. "Automatic" follows the region in the system's locale, not its language, and stays with mph when there is no region.
 - **`flatpak.rs`** — what differs inside a Flatpak (built by `flatpak/build.sh`): no self-update, ffmpeg from the runtime, trash through the desktop. Always delete with `flatpak::move_to_trash`, never `trash::delete`.
+- **`outside_program.rs`** — starts ffmpeg and every other program that isn't part of the app, without the library paths an AppImage sets, and without a console window on Windows. Always use its `command`, never `Command::new`. The page opens links with its `open_link`, not the opener plugin.
 - **`error.rs`** — `AppError` enum with `thiserror`; implements `Serialize` for automatic JSON conversion to the frontend.
 
 ### Frontend structure

@@ -5,7 +5,8 @@ Linux only, and only where the private test footage is (see test-data.sh).
 Nothing appears on the desktop: the app runs in a virtual display of its own.
 
     python3 scripts/playback-test.py                  build this checkout and test it
-    python3 scripts/playback-test.py --app <binary>   test a finished build instead
+    python3 scripts/playback-test.py --app <file>     test a finished build instead: a
+                                                      program, an AppImage or a Flatpak
 
 Plays the trip at full speed, also fullscreen, and then with a pretend slow hard
 drive (test_disk.rs), little memory, and no video decoding on the graphics card.
@@ -29,6 +30,8 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 from real_app import (  # noqa: E402
+    DRIVER,
+    WAYLAND,
     Browser,
     build,
     descendants,
@@ -56,6 +59,9 @@ MAX_APART_S = 0.7
 # the app moves it back, even on an idle computer. That is a known problem of
 # the app, so it only fails here, at full speed, if it lasts longer than this.
 MAX_TIME_APART_S = 3
+# From clicking Play to the first movement. An AppImage takes 4-6 s, which is a
+# known problem (see KNOWN_BUGS.md). DRIVER is only set for an AppImage.
+MAX_START_S = 9 if DRIVER in os.environ else 3
 # For each camera while measuring. A jump normally takes up to 22, and that bug
 # took 67-78.
 MAX_REQUESTS = 40
@@ -298,6 +304,15 @@ def play_through(app):
         browser.button(TRIP)
         time.sleep(4)
         browser.click("//button[normalize-space(.)='Play'][not(@disabled)]")
+        if not slow:
+            clicked = time.monotonic()
+            while not browser.run("return document.querySelector('video').currentTime > 0.2"):
+                if time.monotonic() - clicked > MAX_START_S:
+                    failed.append("start playing")
+                    break
+                time.sleep(0.1)
+            took = time.monotonic() - clicked
+            print(f"{'FAILED' if failed else 'ok    '} start playing: after {took:.1f} s", flush=True)
         check("play from the start")
         if not slow:
             browser.button("Fullscreen")
@@ -337,6 +352,7 @@ def play_through(app):
 def run_app(app, name):
     """Plays the trip in a fresh copy of the app and archive."""
     extra_env, limits = RUNS[name]
+    extra_env = {**extra_env, WAYLAND: "1"}
     if name != "full speed":
         extra_env = {**extra_env, "PLAYBACK_TEST_SLOW": "1"}
     for tries in range(1, MAX_TRIES + 1):

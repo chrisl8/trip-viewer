@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "@tauri-apps/api/core";
 
 const DOWNLOAD_PAGE = "https://github.com/chrisl8/trip-viewer/releases/latest";
@@ -68,7 +67,7 @@ export function UpdateChecker() {
             v{update.version} available
           </span>
           <button
-            onClick={flatpak ? () => void openUrl(DOWNLOAD_PAGE) : handleUpdate}
+            onClick={flatpak ? () => void invoke("open_link", { url: DOWNLOAD_PAGE }) : handleUpdate}
             className="rounded bg-blue-600 px-3 py-1 text-xs font-medium text-white hover:bg-blue-500"
           >
             {flatpak ? "Download" : "Update & Restart"}

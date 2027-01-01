@@ -1,6 +1,6 @@
+import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import clsx from "clsx";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   clearFfmpegQuarantine,
   clearTimelapseSettings,
@@ -280,7 +280,7 @@ export function FfmpegConfig({ onClose }: Props) {
           </div>
           <button
             onClick={() =>
-              void openUrl("https://ffmpeg.org/download.html")
+              void invoke("open_link", { url: "https://ffmpeg.org/download.html" })
             }
             className="mt-2 text-sky-400 underline hover:text-sky-300"
           >

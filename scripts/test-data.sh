@@ -180,6 +180,10 @@ make_archive() {
   [[ ! $db ]] || ((${#sets[@]})) || die "which sets should be in the archive?"
   a=$WORK/archives/$name
   [[ ! -e $a ]] || die "archive '$name' exists; clean it first"
+  # A subvolume, if possible, because GLib only looks for a trash folder where
+  # another file system starts. A Flatpak's deletes use GLib (see run_app).
+  mkdir -p "$WORK/archives"
+  btrfs subvolume create "$a" &>/dev/null || mkdir "$a"
   mkdir -p "$a"/{Videos,Photos}
 
   if [[ $originals ]]; then
@@ -218,7 +222,7 @@ make_archive() {
 }
 
 run_app() {
-  local name=${1:-} cards=() limit='' own='' a profile c src mode real box=()
+  local name=${1:-} cards=() limit='' own='' a profile c src mode real mount root box=()
   check_name "$name"; shift
   while (($#)); do
     case $1 in
@@ -258,6 +262,13 @@ run_app() {
     box+=(--bind "$a" "$a")
   fi
   mkdir -p "$profile"/{data/com.tripviewer.app,cache,config}
+  # GLib doesn't trash on such a mount without this mark.
+  if [[ -d /run/mount && ! $limit ]]; then
+    read -r mount root < <(findmnt -nro TARGET,FSROOT -T "$a")
+    echo "SRC=$(findmnt -nvo SOURCE -T "$a") TARGET=$a ROOT=${root%/}${a#"${mount%/}"} OPTS=x-gvfs-trash" \
+      >"$profile/utab"
+    box+=(--tmpfs /run/mount --ro-bind "$profile/utab" /run/mount/utab)
+  fi
   # The app saves its window size here. Only this folder is replaced, so the
   # desktop's own settings still apply.
   mkdir -p "$CONFIG"

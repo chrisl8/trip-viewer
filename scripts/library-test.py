@@ -6,7 +6,8 @@ Linux only, and only where the private test footage is (see test-data.sh).
 Nothing appears on the desktop, and deleted test files stay out of its trash.
 
     python3 scripts/library-test.py                  build this checkout and test it
-    python3 scripts/library-test.py --app <binary>   test a finished build instead
+    python3 scripts/library-test.py --app <file>     test a finished build instead: a
+                                                     program, an AppImage or a Flatpak
 
 Takes about a minute after building.
 """
@@ -21,9 +22,17 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from urllib.parse import unquote
 
 sys.dont_write_bytecode = True
-from real_app import Browser, build, run_in_display, test_data, wait_for_turn  # noqa: E402
+from real_app import (  # noqa: E402
+    OPENED_LINK,
+    Browser,
+    build,
+    run_in_display,
+    test_data,
+    wait_for_turn,
+)
 
 NAME = "library-test"
 
@@ -38,7 +47,7 @@ OTHER_FILES = {"front_norm/notes.txt": b"mine", "settings.cfg": b"camera setting
 EVENTS_CARD = ["143939_00", "151133_00", "151433_00", "151733_02", "15193[23]_00", "15223[23]_02"]
 NOT_NEAR_AN_EVENT = EVENTS_CARD[:2]
 MERGE = "//button[normalize-space(.)='Merge']"
-TRASH = f".Trash-{os.getuid()}/files"
+TRASH = f".Trash-{os.getuid()}"
 
 
 def contents(folder, pattern="**/*"):
@@ -51,6 +60,16 @@ def contents(folder, pattern="**/*"):
     files = sorted(p for p in folder.glob(pattern) if p.is_file())
     with ThreadPoolExecutor(8) as pool:
         return {str(p.relative_to(folder)): h for p, h in zip(files, pool.map(digest, files))}
+
+
+def trashed(archive):
+    """The same for the archive's trash, by the names the files had before."""
+    names = {}
+    for info in (archive / TRASH / "info").glob("*.trashinfo"):
+        path = next(l for l in info.read_text().splitlines() if l.startswith("Path="))
+        names[info.name.removesuffix(".trashinfo")] = Path(unquote(path[5:])).name
+    files = contents(archive / TRASH / "files")
+    return {names.get(name, f"{name} (not listed)"): h for name, h in files.items()}
 
 
 def probe(path, entries):
@@ -229,8 +248,8 @@ def import_and_delete(t):
     kept = by_name(contents(videos_dir, OTHER_TRIP_CLIPS))
     check_library({k: v for k, v in videos.items() if k in kept})
     t.check("that is 6 clips", len(kept), 6)
-    trashed = {k: v for k, v in videos.items() if k not in kept}
-    t.check("the others are in the trash", contents(t.archive / TRASH), trashed)
+    deleted = {k: v for k, v in videos.items() if k not in kept}
+    t.check("the others are in the trash", trashed(t.archive), deleted)
 
     t.step("Start the app again")
     t.app.close()
@@ -252,8 +271,8 @@ def delete_originals(t):
     t.confirm_delete()
     t.wait_for_trips(2)
     t.check("the other trip's clips are left", contents(videos_dir), kept)
-    trashed = {k: v for k, v in videos.items() if k not in kept}
-    t.check("the originals are in the trash", contents(t.archive / TRASH), trashed)
+    deleted = {k: v for k, v in videos.items() if k not in kept}
+    t.check("the originals are in the trash", trashed(t.archive), deleted)
     t.check("every timelapse is left", contents(timelapses_dir), timelapses)
 
     t.step("Start the app again")
@@ -381,6 +400,16 @@ def export_clip(t):
     videos_dir, output = t.archive / "Videos", t.archive / "export.mp4"
     videos = contents(videos_dir)
     t.start(trips=2)
+
+    if OPENED_LINK in os.environ:
+        t.step("Open a web page, which starts a program of the computer")
+        page, opened = "https://example.com/?a=1&b=2", Path(os.environ[OPENED_LINK])
+        t.app.run("window.__TAURI_INTERNALS__.invoke('open_link', { url: arguments[0] })", page)
+        for _ in range(30):
+            if opened.exists() and opened.read_text():
+                break
+            time.sleep(0.1)
+        t.check("the browser gets its address", opened.exists() and opened.read_text(), f"{page}\n")
 
     def start_export(start, seconds):
         t.open_menu(TRIP, "Export clip…")

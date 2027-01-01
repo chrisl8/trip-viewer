@@ -4,7 +4,9 @@ Linux only. The app runs in a virtual display of its own, so nothing appears on
 the desktop, and in the sandbox of test-data.sh, so it can't reach real data.
 """
 
+import atexit
 import fcntl
+import hashlib
 import json
 import os
 import shlex
@@ -22,6 +24,22 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 TEST_DATA = REPO / "scripts/test-data.sh"
 
+
+CACHE = Path.home() / ".cache/trip-viewer-tests"
+FLATPAK_ID = "io.github.chrisl8.trip_viewer"
+# WebKitWebDriver has to be about as old as the app's WebKit, and an AppImage
+# brings the one of Ubuntu 22.04, where it is built. If Ubuntu updates it a lot,
+# the app stops answering: then take the version that is in `apt-cache show
+# webkit2gtk-driver` on 22.04. Launchpad keeps the old ones.
+OLD_DRIVER = "webkit2gtk-driver_2.50.4-0ubuntu0.22.04.1_amd64.deb"
+OLD_DRIVER_SHA256 = "c8411fe633da9fc499d93aebbd33125a6cc6ede54e418bfcc01072ee2449d256"
+# Set while testing an AppImage: the driver to use.
+DRIVER = "TRIPVIEWER_TEST_DRIVER"
+# Also set then: the file that gets the address of a link the app opens.
+OPENED_LINK = "TRIPVIEWER_TEST_LINK"
+# A Flatpak uses Wayland if this is set. xdotool, which types into the system's
+# own windows, needs X11.
+WAYLAND = "TRIPVIEWER_TEST_WAYLAND"
 
 # A page may take 30 s to run a script, and 20 s to find something.
 ANSWER_S = 60
@@ -51,7 +69,9 @@ class Browser:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
         self.url = f"http://127.0.0.1:{port}"
-        self.driver = subprocess.Popen(["WebKitWebDriver", f"--port={port}"])
+        self.driver = subprocess.Popen(
+            [os.environ.get(DRIVER, "WebKitWebDriver"), f"--port={port}"]
+        )
         try:
             self.open(app)
         except BaseException:
@@ -162,16 +182,30 @@ class Browser:
 
     def save_as(self, path, title):
         """Types a path into the system's own window for saving a file."""
-        for _ in range(50):
-            window = ["xdotool", "search", "--onlyvisible", "--name", f"^{title}$"]
-            if subprocess.run(window, stdout=subprocess.DEVNULL).returncode == 0:
-                break
-            time.sleep(0.1)
-        else:
+        find = ["xdotool", "search", "--onlyvisible", "--name", f"^{title}$"]
+
+        def windows():
+            return subprocess.run(find, stdout=subprocess.PIPE, text=True).stdout.split()
+
+        def wait_until(is_open):
+            for _ in range(50):
+                if bool(windows()) == is_open:
+                    return True
+                time.sleep(0.1)
+            return False
+
+        if not wait_until(True):
             sys.exit(f"the window '{title}' didn't open")
         time.sleep(1)  # It selects its suggested name a moment later.
-        for command in (["key", "ctrl+a"], ["type", "--delay", "20", str(path)], ["key", "Return"]):
-            subprocess.run(["xdotool", *command], check=True)
+        for _ in range(3):
+            # A Flatpak's is from another program, and may not get the keyboard.
+            subprocess.run(["xdotool", "windowfocus", "--sync", windows()[-1]], check=True)
+            keys = (["key", "ctrl+a"], ["type", "--delay", "20", str(path)], ["key", "Return"])
+            for command in keys:
+                subprocess.run(["xdotool", *command], check=True)
+            if wait_until(False):
+                return
+        sys.exit(f"the window '{title}' didn't close")
 
     def button(self, text):
         """Waits until the button can be used, as a person would."""
@@ -209,8 +243,137 @@ def wait_for_turn(alone):
     return lock
 
 
+def dbus_session(folder, services=()):
+    """The start of a command that gives a program a D-Bus of its own. Nothing but
+    these services can be started through it. With the desktop's own list, a file
+    window started the real Nextcloud client, which then kept running."""
+    allowed = folder / "services"
+    allowed.mkdir()
+    for name in services:
+        file = Path("/usr/share/dbus-1/services", f"{name}.service")
+        # Without systemd, which would start it on the real desktop.
+        lines = file.read_text().splitlines()
+        text = "\n".join(l for l in lines if not l.startswith("SystemdService="))
+        (allowed / file.name).write_text(text + "\n")
+    config = folder / "dbus.conf"
+    config.write_text(
+        "<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen>"
+        f"<servicedir>{allowed}</servicedir>"
+        '<policy context="default"><allow send_destination="*" eavesdrop="true"/>'
+        '<allow eavesdrop="true"/><allow own="*"/></policy></busconfig>\n'
+    )
+    return ["dbus-run-session", f"--config-file={config}", "--"]
+
+
+def write_program(path, text):
+    path.write_text(f"#!/usr/bin/env bash\nset -euo pipefail\n{text}\n")
+    path.chmod(0o755)
+    return path
+
+
+def old_driver():
+    """Ubuntu 22.04's WebKitWebDriver, downloaded once."""
+    folder = CACHE / OLD_DRIVER.removesuffix(".deb")
+    driver = folder / "usr/bin/WebKitWebDriver"
+    if driver.exists():
+        return driver
+    url = f"https://launchpad.net/ubuntu/+archive/primary/+files/{OLD_DRIVER}"
+    print(f"downloading {OLD_DRIVER}", flush=True)
+    with urllib.request.urlopen(url, timeout=60) as response:
+        package = response.read()
+    if hashlib.sha256(package).hexdigest() != OLD_DRIVER_SHA256:
+        sys.exit(f"{url} isn't the expected file")
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "package.deb").write_bytes(package)
+    # bsdtar reads the package, and the archive inside it.
+    inner = subprocess.run(
+        ["bsdtar", "-xOf", "package.deb", "data.tar.*"],
+        cwd=folder, check=True, stdout=subprocess.PIPE,
+    )
+    subprocess.run(["bsdtar", "-xf", "-"], cwd=folder, check=True, input=inner.stdout)
+    return driver
+
+
+def unpack_appimage(image, folder):
+    """A program that starts a finished AppImage. The sandbox can't mount it, so
+    it is unpacked, and told what it would know if it were mounted."""
+    subprocess.run(
+        [image, "--appimage-extract"],
+        cwd=folder,
+        env={**os.environ, "APPIMAGELAUNCHER_DISABLE": "1"},
+        stdout=subprocess.DEVNULL,
+        check=True,
+    )
+    root = folder / "squashfs-root"
+    # Only for the driver. In LD_LIBRARY_PATH, every program it starts would get
+    # these libraries, and even bash doesn't run with them.
+    libraries = f"{root}/usr/lib:{root}/usr/lib/x86_64-linux-gnu"
+    loader = ["/lib64/ld-linux-x86-64.so.2", "--library-path", libraries, str(old_driver())]
+    driver = write_program(folder / "driver", f'exec {shlex.join(loader)} "$@"')
+    os.environ[DRIVER] = str(driver)
+    # It comes with an xdg-open, so replace that, or links open on the desktop.
+    link = folder / "link"
+    (root / "usr/bin/xdg-open").unlink(missing_ok=True)
+    write_program(root / "usr/bin/xdg-open", f'echo "$1" > {shlex.quote(str(link))}')
+    os.environ[OPENED_LINK] = str(link)
+    return write_program(
+        folder / "app",
+        f"export APPIMAGE={shlex.quote(str(image))} APPDIR={shlex.quote(str(root))}\n"
+        'exec "$APPDIR/AppRun" "$@"',
+    )
+
+
+def install_flatpak(bundle, folder):
+    """A program that starts a finished Flatpak. It is installed into a folder of
+    its own, so an installed Trip Viewer and its settings stay as they are."""
+    config = folder / "config/installations.d"
+    config.mkdir(parents=True)
+    runtimes = Path.home() / ".local/share/flatpak"
+    (config / "user.conf").write_text(f'[Installation "user-runtimes"]\nPath={runtimes}\n')
+    places = {
+        "FLATPAK_CONFIG_DIR": str(config.parent),
+        "FLATPAK_USER_DIR": str(folder / "installed"),
+    }
+    install = ["flatpak", "install", "--user", "--noninteractive", "--no-deps", str(bundle)]
+    subprocess.run(
+        install, env={**os.environ, **places}, stdout=subprocess.DEVNULL, check=True
+    )
+    services = ["portal.Desktop", "impl.portal.desktop.gtk"]  # Trash and file windows.
+    services += ["portal.Flatpak"]  # Loads pictures, such as icons.
+    session = dbus_session(folder, [f"org.freedesktop.{name}" for name in services])
+    fake = REPO / "scripts/fake_documents.py"
+    (folder / "services/org.freedesktop.portal.Documents.service").write_text(
+        "[D-BUS Service]\nName=org.freedesktop.portal.Documents\n"
+        f"Exec=/usr/bin/python3 {shlex.quote(str(fake))} {FLATPAK_ID}\n"
+    )
+    settings = shlex.join(f"{name}={value}" for name, value in places.items())
+    data = Path.home() / ".var/app" / FLATPAK_ID
+    data.mkdir(parents=True, exist_ok=True)
+    # test-data.sh made the profile, whose folders are named as in a Flatpak's
+    # own folder. The second D-Bus and the empty runtime folder are for the
+    # desktop's part of the sandbox, which moves files to the trash: it must see
+    # the same files as the app, and stay away from the real desktop's.
+    return write_program(
+        folder / "app",
+        f"export {settings}\n"
+        # So that file windows are GTK's, whatever the desktop is.
+        "export XDG_CURRENT_DESKTOP=GNOME\n"
+        # It only gets X11 where there is no Wayland.
+        f"if [[ ${{{WAYLAND}:-}} ]]; then export GDK_BACKEND=wayland\n"
+        "else unset WAYLAND_DISPLAY; fi\n"
+        "box=()\n"
+        'for shared in "$XDG_RUNTIME_DIR"/{pulse/native,"${WAYLAND_DISPLAY:-none}"} "${XAUTHORITY:-}"; do\n'
+        '  [[ ! -e $shared ]] || box+=(--bind "$shared" "$shared")\n'
+        "done\n"
+        f'exec bwrap --dev-bind / / --bind "${{XDG_DATA_HOME%/data}}" {shlex.quote(str(data))} \\\n'
+        '  --perms 0700 --tmpfs "$XDG_RUNTIME_DIR" "${box[@]}" \\\n'
+        f'  {shlex.join(session)} flatpak run --user {FLATPAK_ID} "$@"',
+    )
+
+
 def build(app=None):
-    """The app to test: the one given, or a new build of this checkout."""
+    """The app to test: the one given, or a new build of this checkout. An
+    AppImage or a Flatpak works too."""
     for tool in ("kwin_wayland", "WebKitWebDriver", "dbus-run-session", "xdotool", "ffprobe"):
         if not shutil.which(tool):
             sys.exit(f"{tool} is missing")
@@ -218,7 +381,13 @@ def build(app=None):
         command = ["npx", "tauri", "build", "--debug", "--no-bundle"]
         subprocess.run(command, cwd=REPO, check=True)
         app = REPO / "src-tauri/target/debug/tripviewer"
-    return Path(app).resolve(strict=True)
+    app = Path(app).resolve(strict=True)
+    prepare = {".AppImage": unpack_appimage, ".flatpak": install_flatpak}.get(app.suffix)
+    if not prepare:
+        return app
+    folder = Path(tempfile.mkdtemp(prefix="tripviewer-package-"))
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    return prepare(app, folder)
 
 
 def run_in_display(
@@ -265,7 +434,7 @@ def run_in_display(
         # Never on the desktop's own D-Bus: kwin quitting there breaks its
         # keyboard shortcuts.
         session = subprocess.Popen(
-            ["dbus-run-session", "--", "kwin_wayland", "--virtual", "--xwayland"]
+            [*dbus_session(tmp), "kwin_wayland", "--virtual", "--xwayland"]
             + ["--socket", f"wayland-{tmp.name}"]
             + ["--width", "1600", "--height", "1000", "--exit-with-session", str(inside)],
             env={

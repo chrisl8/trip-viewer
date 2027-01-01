@@ -37,24 +37,8 @@ use crate::timelapse::speed_curve::{self, CurveSegment};
 use crate::timelapse::types::{Channel, FfmpegCapabilities, Tier};
 use crate::timelapse::CancelFlag;
 
-// On Windows, a GUI-subsystem process (the installed build sets
-// `windows_subsystem = "windows"`) that spawns a console child via
-// `Command::new` gets a fresh console window unless `CREATE_NO_WINDOW`
-// is set on the creation flags. Route every ffmpeg invocation in the
-// crate through this helper so the installed build runs silently.
-#[cfg(windows)]
-pub(crate) fn ffmpeg_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut cmd = Command::new(program);
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd
-}
-
-#[cfg(not(windows))]
-pub(crate) fn ffmpeg_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
-    Command::new(program)
-}
+// Every ffmpeg in the crate is started through this.
+pub(crate) use crate::outside_program::command as ffmpeg_command;
 
 /// macOS only: returns true if the file at `path` has the
 /// `com.apple.quarantine` extended attribute. Files downloaded from
