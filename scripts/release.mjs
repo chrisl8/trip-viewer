@@ -9,8 +9,8 @@
 //   npm run release 0.2.0-rc1  # explicit version
 //
 // Runs the macOS tests first, on your own Mac (see scripts/mac-test.sh), and
-// then the import, delete, merge and export tests in the real app, if this
-// computer has the footage for them. To release without them:
+// then the import, delete, merge, export and update tests in the real app, if
+// this computer has the footage for them. To release without them:
 //   npm run release patch -- --skip-mac-tests --skip-app-tests
 
 import { execSync } from "node:child_process";
@@ -167,9 +167,10 @@ if (skipAppTests || process.platform !== "linux" || !existsSync(footage)) {
   const why = skipAppTests ? "" : " They need Linux and the private test footage.";
   console.log(`\x1b[33m!\x1b[0m Skipping the tests in the real app.${why}`);
 } else {
-  info("Testing imports, deletes, merges and exports in the real app...");
+  info("Testing imports, deletes, merges, exports and updates in the real app...");
   try {
     runInherit("python3 scripts/library-test.py");
+    runInherit("python3 scripts/update-test.py");
   } catch {
     bail(
       "The tests in the real app didn't pass (see above). Nothing was changed.\n" +

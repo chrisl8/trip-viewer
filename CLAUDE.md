@@ -59,6 +59,16 @@ python3 scripts/library-test.py                   # build this checkout and test
 
 It imports a card (cancelled, kept on the card, with an unreadable clip, then deleted from the card), deletes a trip and a trip's originals, imports only events and then the rest of the drive, merges two trips with finished timelapses, cancels an export, exports a clip and compares its picture with the originals, restarts the app, and compares every file on the card, in the library and in the trash with what should be there. Several checkouts can test at the same time: the playback test waits for its turn. Both tests share `scripts/real_app.py`, which finds page elements by their text, so changing a button's text can break them.
 
+## Testing updates from old releases in the real app
+
+After changing `db/`, `migration_v2.rs`, `scan/` or how ids are made, and before a release, run this too. It has the same limits:
+
+```bash
+python3 scripts/update-test.py                    # build this checkout and test it, about a minute
+```
+
+It downloads four old releases once (into `~/.cache/trip-viewer-tests`), lets each make a library with tags, a place, timelapses, a merge and a deleted clip, opens it with this version, and compares everything in the database and every file. It found that updating from 0.2 or 0.3 lost the tags of every clip that wasn't started by the front camera.
+
 ## Testing with real footage
 
 The maintainer's machine has a private set of real footage. Before asking the maintainer to test something by hand, test it yourself with `scripts/test-data.sh` (Linux only; contributors won't have the footage). It builds fake SD cards and archives, and runs the app on them in a sandbox that hides real archives and settings:

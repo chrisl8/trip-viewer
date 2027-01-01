@@ -94,6 +94,8 @@ python3 scripts/library-test.py
 
 `npm run release` runs the second one by itself, and stops if it fails. They must end with `ALL PLAYBACK CHECKS PASSED` and `ALL LIBRARY CHECKS PASSED`.
 
+**Updating** libraries made by old releases is tested by `python3 scripts/update-test.py`, in about a minute. `npm run release` runs it too. It must end with `ALL UPDATE CHECKS PASSED`.
+
 **`Verify updater (dry run)`** runs when `scripts/verify-updater.sh`, `scripts/check-signing-key.sh`, `src-tauri/tauri.conf.json` or the workflow itself changes. You can also start it by hand from the Actions tab. It makes two checks:
 
 - Signs and verifies a throwaway stub artifact end-to-end via `scripts/verify-updater.sh`.

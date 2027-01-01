@@ -15,7 +15,7 @@ What to test, and when. Commands and details of the app tests are in [CLAUDE.md]
 | Logic in Rust or TypeScript | A test next to the code. In the frontend, put rules in a function in `src/utils/` so they can be tested without the page |
 | What a scan, delete, merge or import does to trips, tags, routes or timelapses | A test of the case, and if it is a new kind of change, a step or a check in `src-tauri/src/db/rescan_tests.rs` |
 | Anything that deletes or replaces a file | A test that it refuses when the file may be the only copy. For timelapses, ask `coverage::may_hold_only_copy` |
-| A database migration | A test that starts with data from the version before and checks that all of it is still there |
+| A database migration, or how clips and trips get their ids | A test that starts with data from the version before and checks that all of it is still there. If the change adds something users can store, have `make_library` in `scripts/update-test.py` store it and `what_is_in` compare it |
 | A dialog or button for imports, deletes, merges or exports | A step in `scripts/library-test.py`, including what the user is told at the end |
 | The player, seeking, or how video files are served | A test in `SyncEngine.test.ts` if it is a rule, and a step or check in `scripts/playback-test.py` if it needs real video |
 | A new camera or file format | A test with a real filename, and with a small made-up file for the decoder. Never commit real footage |
@@ -40,6 +40,7 @@ CI uses the newest Rust, which can have new warnings. Run `rustup update` if it 
 | Changed | Run |
 |---|---|
 | `import/`, `export/`, `deletion.rs`, `issues.rs`, `tags/commands.rs`, `trips/`, `db/segments.rs`, `db/trip_changes.rs`, `db/migrations/`, or their dialogs | `python3 scripts/library-test.py`, about a minute |
+| `migration_v2.rs`, `db/`, `scan/`, `paths.rs`, `app_settings.rs`, `startup.rs`, `model.rs` | `python3 scripts/update-test.py`, about a minute |
 | `src/engine/`, `src/components/video/`, `video_server.rs`, `hidden_tracks.rs`, `test_disk.rs` | `python3 scripts/playback-test.py`, about 5 minutes |
 | `db/segments.rs`, `db/trip_changes.rs`, `trips/merge.rs`, `tags/commands.rs` | `RESCAN_SEEDS=5000 cargo test --manifest-path src-tauri/Cargo.toml random_changes`, about 40 seconds |
 | `repair.rs`, `avi.rs`, or ffmpeg commands in `timelapse/` and `trips/merge.rs` | Their ignored tests with real files. The comment on each test says what it needs |
@@ -51,19 +52,20 @@ Only Markdown changed? Then none of this is needed.
 ## Before a release
 
 1. `Build and test` is green on `main`.
-2. `npm run release` runs the Mac tests and `library-test.py`, and stops if one fails.
+2. `npm run release` runs the Mac tests, `library-test.py` and `update-test.py`, and stops if one fails.
 3. Run `python3 scripts/playback-test.py` yourself. It isn't part of `npm run release` yet, because bugs 3 and 5 in [KNOWN_BUGS.md](KNOWN_BUGS.md) make it fail now and then. If it fails, run it again, and only go on if the failure is one of those two.
-4. Open a copy of a library made by the last release with the new build. Check that trips, tags, places and timelapses are all still there.
-5. Try the finished files of the draft release, not a debug build. At least the AppImage and the Flatpak: open a library, play a trip, go fullscreen, import a card. Say in the release notes what wasn't tried.
-6. Write down for 3 to 5 what was done and on which system. "Not tested" is a fine answer. Silence isn't.
+4. Try the finished files of the draft release, not a debug build. At least the AppImage and the Flatpak: open a library, play a trip, go fullscreen, import a card. Say in the release notes what wasn't tried.
+5. Write down for 3 and 4 what was done and on which system. "Not tested" is a fine answer. Silence isn't.
+
+After publishing a release, add it to `RELEASES` in `scripts/update-test.py`, as the comment there says.
 
 ## Gaps
 
 What no test covers yet, in the order to add them:
 
-1. Updating a library made by an older release. Step 4 above is done by hand until then.
-2. The finished AppImage and Flatpak. Step 5 is done by hand until then.
-3. The real app on Windows and macOS.
-4. Making timelapses in the real app.
-5. A full disk, an app that is killed during an import, and a card that is pulled out.
-6. Renamed or moved files in `rescan_tests.rs`.
+1. The finished AppImage and Flatpak. Step 4 above is done by hand until then.
+2. The real app on Windows and macOS.
+3. Making timelapses in the real app, and checking the result.
+4. A full disk, an app that is killed during an import, and a card that is pulled out.
+5. Renamed or moved files in `rescan_tests.rs`.
+6. Updating a library of another camera, or one without a `Videos` folder. `update-test.py` uses one Wolf Box drive.

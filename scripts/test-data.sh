@@ -7,7 +7,8 @@
 #   bash scripts/test-data.sh archive <name> [<set>...] [--processed|--partial]
 #                                     [--no-originals] [--damaged]
 #   bash scripts/test-data.sh app     <archive> [--card <name>[:ro]]...
-#                                     [--limit <size>] [-- command...]
+#                                     [--limit <size>] [--own-settings]
+#                                     [-- command...]
 #   bash scripts/test-data.sh clean   <name>|--all
 #   bash scripts/test-data.sh verify
 #   bash scripts/test-data.sh generate
@@ -22,6 +23,8 @@
 #           its own settings and trash, only the given cards, real archives
 #           hidden and the master footage read-only. --limit starts with an
 #           empty archive on a disk of that size (kept in RAM, lost on exit).
+#           --own-settings leaves the app's settings as the app saved them, so
+#           at first there are none, and it opens no archive by itself.
 # generate  Rebuilds the made-up clips for cameras we have no footage from.
 #
 # Cards and archives share disk space with the footage until they change.
@@ -215,12 +218,13 @@ make_archive() {
 }
 
 run_app() {
-  local name=${1:-} cards=() limit='' a profile c src mode real box=()
+  local name=${1:-} cards=() limit='' own='' a profile c src mode real box=()
   check_name "$name"; shift
   while (($#)); do
     case $1 in
       --card) cards+=("${2:?--card needs a name}"); shift ;;
       --limit) limit=$(numfmt --from=iec "${2:?--limit needs a size}"); shift ;;
+      --own-settings) own=1 ;;
       --) shift; break ;;
       *) die "unknown option $1" ;;
     esac
@@ -260,7 +264,7 @@ run_app() {
   box+=(--bind "$profile/config" "$CONFIG")
   while IFS= read -r real; do
     [[ ! -d $real ]] || box+=(--tmpfs "$real")
-  done < <(python3 -I - "$SETTINGS" "$profile/data/com.tripviewer.app/settings.json" "$a" <<'PY'
+  done < <(python3 -I - "$SETTINGS" "$profile/data/com.tripviewer.app/settings.json" "$a" "$own" <<'PY'
 import json, sys
 def load(path):
     try:
@@ -275,8 +279,9 @@ for key in ("ffmpeg_path", "ffmpeg_version", "nvenc_hevc"):
     if test.get(key) is None:
         test[key] = real.get(key)
 test["last_archive"] = sys.argv[3]
-with open(sys.argv[2], "w") as f:
-    json.dump(test, f, indent=2)
+if not sys.argv[4]:
+    with open(sys.argv[2], "w") as f:
+        json.dump(test, f, indent=2)
 for path in {real.get("last_archive"), *(r["path"] for r in real.get("recent_archives", []))}:
     if path:
         print(path)
