@@ -12,8 +12,13 @@ import {
   setSpeedUnit,
   type SpeedUnitInfo,
 } from "../../ipc/speedUnit";
+import {
+  getTrashUnfinishedClips,
+  setTrashUnfinishedClips,
+} from "../../ipc/unfinishedClips";
 import { useStore } from "../../state/store";
 import type { SpeedUnit } from "../../utils/speedUnit";
+import { PlaybackDetails } from "./PlaybackDetails";
 
 interface Option<T extends string> {
   value: T;
@@ -94,6 +99,7 @@ export function SettingsView() {
           </div>
         )}
         <SpeedUnitSettings onError={setError} />
+        <ImportSettings onError={setError} />
         {info && (
           <section className="mt-8 max-w-2xl">
             <h2 className="text-base font-semibold">Video display</h2>
@@ -168,6 +174,7 @@ export function SettingsView() {
             </p>
           </section>
         )}
+        <PlaybackDetails />
       </div>
     </div>
   );
@@ -213,6 +220,55 @@ function SpeedUnitSettings({
         override={null}
         onChange={choose}
       />
+    </section>
+  );
+}
+
+function ImportSettings({
+  onError,
+}: {
+  onError: (message: string | null) => void;
+}) {
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    getTrashUnfinishedClips()
+      .then(setEnabled)
+      .catch((e) => onError(String(e)));
+  }, [onError]);
+
+  if (enabled === null) return null;
+
+  function choose(next: boolean) {
+    onError(null);
+    setTrashUnfinishedClips(next)
+      .then(() => setEnabled(next))
+      .catch((e) => onError(String(e)));
+  }
+
+  return (
+    <section className="mt-8 max-w-2xl">
+      <h2 className="text-base font-semibold">Import from SD</h2>
+      <label className="mt-3 flex items-start gap-3 rounded-md border border-neutral-800 px-3 py-2 hover:bg-neutral-900">
+        <input
+          type="checkbox"
+          checked={enabled}
+          onChange={(e) => choose(e.target.checked)}
+          className="mt-1"
+        />
+        <span>
+          <span className="block text-sm">
+            Move the unfinished last clip to the trash
+          </span>
+          <span className="block text-xs text-neutral-400">
+            Taking the card out of a Wolf Box while it records leaves a last
+            clip that won&apos;t play. This moves it to the trash after an
+            import, but only if every camera&apos;s file is unfinished and under
+            10 MB. Longer clips and event recordings are kept, because you can
+            often repair them in the Issues tab.
+          </span>
+        </span>
+      </label>
     </section>
   );
 }

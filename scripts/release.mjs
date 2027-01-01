@@ -8,12 +8,13 @@
 //   npm run release major      # 0.1.4 → 1.0.0
 //   npm run release 0.2.0-rc1  # explicit version
 //
-// Runs the macOS tests first, on your own Mac (see scripts/mac-test.sh). To
-// release without them:
-//   npm run release patch -- --skip-mac-tests
+// Runs the macOS tests first, on your own Mac (see scripts/mac-test.sh), and
+// then the import, delete, merge, export and update tests in the real app, if
+// this computer has the footage for them. To release without them:
+//   npm run release patch -- --skip-mac-tests --skip-app-tests
 
 import { execSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
@@ -86,9 +87,12 @@ function isValidSemver(v) {
 
 const args = process.argv.slice(2);
 const skipMacTests = args.includes("--skip-mac-tests");
-const [arg, ...extra] = args.filter((a) => a !== "--skip-mac-tests");
+const skipAppTests = args.includes("--skip-app-tests");
+const [arg, ...extra] = args.filter(
+  (a) => a !== "--skip-mac-tests" && a !== "--skip-app-tests",
+);
 if (!arg || arg.startsWith("-") || extra.length > 0) {
-  bail("usage: npm run release <patch|minor|major|X.Y.Z> [-- --skip-mac-tests]");
+  bail("usage: npm run release <patch|minor|major|X.Y.Z> [-- --skip-mac-tests --skip-app-tests]");
 }
 
 info("Checking working tree is clean...");
@@ -154,6 +158,30 @@ if (skipMacTests) {
   }
   ok("macOS tests passed");
 }
+
+// ── Tests in the real app ───────────────────────────────────────────────────
+
+const footage =
+  process.env.TRIPVIEWER_TEST_DATA || "/mnt/storage/tripviewer-test-data";
+if (skipAppTests || process.platform !== "linux" || !existsSync(footage)) {
+  const why = skipAppTests ? "" : " They need Linux and the private test footage.";
+  console.log(`\x1b[33m!\x1b[0m Skipping the tests in the real app.${why}`);
+} else {
+  info("Testing imports, deletes, merges, exports and updates in the real app...");
+  try {
+    runInherit("python3 scripts/library-test.py");
+    runInherit("python3 scripts/update-test.py");
+  } catch {
+    bail(
+      "The tests in the real app didn't pass (see above). Nothing was changed.\n" +
+        "To release without them: npm run release <version> -- --skip-app-tests",
+    );
+  }
+  ok("Tests in the real app passed");
+}
+console.log(
+  "\x1b[33m!\x1b[0m Not run here: scripts/playback-test.py and trying the finished files. See TESTING.md.",
+);
 
 // ── Update files ────────────────────────────────────────────────────────────
 

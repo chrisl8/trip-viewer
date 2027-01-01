@@ -10,6 +10,16 @@ import { pruneOrphanTimelapseFiles } from "../../ipc/timelapse";
 import { formatBytes } from "../../utils/format";
 import { formatTripStart } from "../../utils/format";
 import { parseCurveJson } from "../../utils/speedCurve";
+import {
+  processedJobs,
+  progressPercent,
+  tripRunAction,
+} from "../../utils/timelapseRun";
+import {
+  channelLabel,
+  channelsFor,
+  TIMELAPSE_CHANNELS,
+} from "../../utils/timelapseChannels";
 import { fallbackCurveForTier } from "../../utils/tripTime";
 import { TripActionsMenu } from "../trip/TripActionsMenu";
 import { FfmpegConfig } from "./FfmpegConfig";
@@ -65,15 +75,6 @@ const TIER_OPTIONS: {
   },
 ];
 
-const CHANNEL_OPTIONS: {
-  value: TimelapseChannel;
-  label: string;
-}[] = [
-  { value: "F", label: "Front" },
-  { value: "I", label: "Interior" },
-  { value: "R", label: "Rear" },
-];
-
 const SCOPE_OPTIONS: {
   value: TimelapseJobScope;
   label: string;
@@ -92,7 +93,7 @@ const SCOPE_OPTIONS: {
   {
     value: "rebuildAll",
     label: "Rebuild all",
-    hint: "Re-encode everything the pickers above select, even if already done.",
+    hint: "Re-encode everything the pickers above select, even if already done. Finished timelapses of trips with deleted originals are kept, because they may be the only copy.",
   },
 ];
 
@@ -100,7 +101,8 @@ const SCOPE_OPTIONS: {
 const NOTHING_TO_ENCODE: Record<TimelapseJobScope, string> = {
   newOnly: "Nothing new or unfinished to encode in this selection.",
   failedOnly: "No failed timelapses to retry in this selection.",
-  rebuildAll: "Nothing to rebuild: no original clips in this selection.",
+  rebuildAll:
+    "Nothing to rebuild: the original clips in this selection are gone, or some of them are and the finished timelapses may be the only copy.",
 };
 
 function formatDurationShort(ms: number): string {
@@ -125,6 +127,9 @@ export function TimelapseView() {
   const scanning = useStore((s) => s.timelapseScanning);
   const gpuWaiting = useStore((s) => s.timelapseGpuWaiting);
   const gpuFellBack = useStore((s) => s.timelapseGpuFellBack);
+  const cpuRetries = useStore(
+    (s) => (s.timelapseLastResult ?? s.timelapseProgress)?.cpuRetries ?? 0,
+  );
   const progress = useStore((s) => s.timelapseProgress);
   const lastResult = useStore((s) => s.timelapseLastResult);
   const runScope = useStore((s) => s.timelapseRunScope);
@@ -148,7 +153,7 @@ export function TimelapseView() {
     new Set(["8x", "16x", "60x"]),
   );
   const [channels, setChannels] = useState<Set<TimelapseChannel>>(
-    new Set(["F", "I", "R"]),
+    () => new Set(TIMELAPSE_CHANNELS.map((c) => c.code)),
   );
   const [scope, setScope] = useState<TimelapseJobScope>("newOnly");
   const [error, setError] = useState<string | null>(null);
@@ -195,21 +200,22 @@ export function TimelapseView() {
   const doneCount = progress?.done ?? 0;
   const failedCount = progress?.failed ?? 0;
   const total = progress?.total ?? 0;
-  const processedCount = doneCount + failedCount;
-  const donePct = total > 0 ? (doneCount / total) * 100 : 0;
+  const processed = progress ? processedJobs(progress) : 0;
+  const donePct = total > 0 ? ((processed - failedCount) / total) * 100 : 0;
   const failedPct = total > 0 ? (failedCount / total) * 100 : 0;
-  const pct = Math.round(donePct);
+  const pct = progressPercent(progress);
 
   const etaLabel = useMemo(() => {
     if (!running || !startMs || total === 0) return null;
-    if (processedCount < 2) return "calculating…";
     const elapsed = now - startMs;
+    // The first moments say little about the rest.
+    if (processed < 0.1 || elapsed < 10_000) return "calculating…";
     // Amortize over attempts: elapsed includes failure time, so dividing by successes alone inflates ETA.
-    const avgPer = elapsed / processedCount;
-    const remaining = total - processedCount;
+    const avgPer = elapsed / processed;
+    const remaining = total - processed;
     if (remaining <= 0) return null;
     return formatDurationShort(avgPer * remaining);
-  }, [running, startMs, total, processedCount, now]);
+  }, [running, startMs, total, processed, now]);
 
   const jobsByTrip = useMemo(() => {
     const m: Record<string, typeof jobs> = {};
@@ -265,8 +271,13 @@ export function TimelapseView() {
     return tally;
   }, [trips, jobsByTrip]);
 
+  // A ticked camera that no trip can have isn't offered, so leave it out.
+  const channelOptions = channelsFor(trips);
+  const chosen = channelOptions
+    .map((c) => c.code)
+    .filter((code) => channels.has(code));
   const canStart =
-    configured && !running && tiers.size > 0 && channels.size > 0;
+    configured && !running && tiers.size > 0 && chosen.length > 0;
 
   // Missing sibling channels no longer carry any penalty (no black-
   // placeholder padding, no slow CPU path — they're encoded real-footage-
@@ -285,7 +296,7 @@ export function TimelapseView() {
     await startEncode({
       tripIds: null, // null = every trip in the library
       tiers: Array.from(tiers),
-      channels: Array.from(channels),
+      channels: chosen,
       scope,
     });
   }
@@ -320,25 +331,22 @@ export function TimelapseView() {
     }
   }
 
-  async function onRebuildTrip(tripId: string) {
+  async function onRunTrip(tripId: string, tripScope: TimelapseJobScope) {
     await startEncode({
       tripIds: [tripId],
       tiers: Array.from(tiers),
-      channels: Array.from(channels),
-      // newOnly would no-op for an already-done trip, which is the
-      // opposite of what "Rebuild" means. Coerce to rebuildAll; pass
-      // failedOnly/rebuildAll through unchanged.
-      scope: scope === "newOnly" ? "rebuildAll" : scope,
+      channels: chosen,
+      scope: tripScope,
     });
   }
 
-  const rebuildDisabledReason = !configured
+  const runDisabledReason = !configured
     ? "Configure ffmpeg first"
     : running
       ? "Encoding in progress"
       : tiers.size === 0
         ? "Pick at least one tier"
-        : channels.size === 0
+        : chosen.length === 0
             ? "Pick at least one channel"
             : null;
 
@@ -432,11 +440,11 @@ export function TimelapseView() {
             Channels
           </h2>
           <div className="flex gap-2">
-            {CHANNEL_OPTIONS.map((opt) => {
-              const checked = channels.has(opt.value);
+            {channelOptions.map((opt) => {
+              const checked = channels.has(opt.code);
               return (
                 <label
-                  key={opt.value}
+                  key={opt.code}
                   className={clsx(
                     "flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm",
                     checked
@@ -449,8 +457,8 @@ export function TimelapseView() {
                     checked={checked}
                     onChange={() => {
                       const next = new Set(channels);
-                      if (checked) next.delete(opt.value);
-                      else next.add(opt.value);
+                      if (checked) next.delete(opt.code);
+                      else next.add(opt.code);
                       setChannels(next);
                     }}
                     disabled={running}
@@ -461,8 +469,7 @@ export function TimelapseView() {
             })}
           </div>
           <p className="mt-1 text-xs text-neutral-500">
-            Interior/Rear are skipped for cameras that don&apos;t record
-            them — single-channel dashcams only produce a Front output.
+            Cameras that a trip doesn&apos;t have are skipped.
           </p>
         </section>
 
@@ -547,7 +554,8 @@ export function TimelapseView() {
                   {progress?.currentTripId && (
                     <div className="mt-1 truncate text-xs text-neutral-500">
                       trip {progress.currentTripId.slice(0, 8)}… · tier{" "}
-                      {progress.currentTier} · channel {progress.currentChannel}
+                      {progress.currentTier} ·{" "}
+                      {channelLabel(progress.currentChannel ?? "")}
                     </div>
                   )}
                 </>
@@ -567,6 +575,23 @@ export function TimelapseView() {
               The graphics card worked before, but failed its test when this
               run started. A driver update that needs a restart is a common
               cause. The next run will try the graphics card again.
+            </div>
+          </div>
+        )}
+
+        {cpuRetries > 0 && (
+          <div className="mb-6 rounded-md border border-amber-700 bg-amber-950/60 px-3 py-2 text-xs text-amber-200">
+            <div className="font-medium text-amber-100">
+              {cpuRetries === 1
+                ? "1 timelapse was made on the CPU, which is much slower"
+                : `${cpuRetries} timelapses were made on the CPU, which is much slower`}
+            </div>
+            <div className="mt-1">
+              The graphics card passed its test, but could not encode{" "}
+              {cpuRetries === 1 ? "this one" : "these"}. The finished{" "}
+              {cpuRetries === 1 ? "timelapse is" : "timelapses are"} fine. If
+              this keeps happening, updating the graphics driver or ffmpeg may
+              help.
             </div>
           </div>
         )}
@@ -674,7 +699,7 @@ export function TimelapseView() {
                     <th className="px-3 py-2 text-left">Segments</th>
                     <th className="px-3 py-2 text-left">Status</th>
                     <th className="px-3 py-2 text-left">Play</th>
-                    <th className="px-3 py-2 text-left">Rebuild</th>
+                    <th className="px-3 py-2 text-left">This trip</th>
                     <th className="px-3 py-2 text-left"></th>
                   </tr>
                 </thead>
@@ -714,6 +739,15 @@ export function TimelapseView() {
                         .filter((j) => j.status === "done")
                         .map((j) => j.tier),
                     );
+                    const action = tripRunAction(
+                      t,
+                      tripJobs,
+                      tiers,
+                      channels,
+                      scope,
+                    );
+                    const canRun =
+                      runDisabledReason === null && action.scope !== null;
                     return (
                       <tr
                         key={t.id}
@@ -820,22 +854,19 @@ export function TimelapseView() {
                         </td>
                         <td className="px-3 py-2">
                           <button
-                            onClick={() => void onRebuildTrip(t.id)}
-                            disabled={rebuildDisabledReason !== null}
+                            onClick={() =>
+                              action.scope && void onRunTrip(t.id, action.scope)
+                            }
+                            disabled={!canRun}
                             className={clsx(
-                              "rounded px-2 py-1 text-xs font-medium transition-colors",
-                              rebuildDisabledReason === null
+                              "whitespace-nowrap rounded px-2 py-1 text-xs font-medium transition-colors",
+                              canRun
                                 ? "bg-neutral-700 text-neutral-100 hover:bg-neutral-600"
                                 : "cursor-not-allowed bg-neutral-800 text-neutral-600",
                             )}
-                            title={
-                              rebuildDisabledReason ??
-                              (scope === "newOnly"
-                                ? "Rebuild this trip with the selected tiers and channels (forces re-encode — scope is set to New & unfinished, which would otherwise skip done jobs)"
-                                : `Rebuild this trip with the selected tiers and channels (scope: ${scope === "failedOnly" ? "Retry failed" : "Rebuild all"})`)
-                            }
+                            title={runDisabledReason ?? action.hint}
                           >
-                            ↻
+                            {action.label}
                           </button>
                         </td>
                         <td className="px-3 py-2">
@@ -958,7 +989,7 @@ export function TimelapseView() {
                 ? "Configure ffmpeg first"
                 : tiers.size === 0
                   ? "Pick at least one tier"
-                  : channels.size === 0
+                  : chosen.length === 0
                     ? "Pick at least one channel"
                     : undefined
             }

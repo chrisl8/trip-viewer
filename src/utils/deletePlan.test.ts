@@ -8,17 +8,20 @@ const item = (id: string, extra: Partial<Trip> = {}): DeleteItem => {
   ] as unknown as Segment[];
   return { trip: { id, segments, ...extra } as Trip, segments };
 };
-const complete = (tripId: string) => ({ tripId, expected: 3, missing: [] });
+const complete = (tripId: string) => ({ tripId, expected: 3, missing: [], unsupported: [] });
 const incomplete = (tripId: string) => ({
   tripId,
   expected: 3,
   missing: [{ tier: "8x" as const, channel: "F" as const, outdated: false }],
+  unsupported: [],
 });
 const facts = (extra: Partial<DeleteFacts> = {}): DeleteFacts => ({
   timelapses: [complete("ok"), incomplete("bad")],
   scans: [],
   keptIds: new Set(),
   eventIds: new Set(),
+  avis: [],
+  library: [],
   ...extra,
 });
 
@@ -26,6 +29,17 @@ describe("planDelete", () => {
   it("needs no tick when nothing is at risk", () => {
     const plan = planDelete("trips", [item("ok")], facts(), false);
     expect(plan).toMatchObject({ risks: [], blocked: false, segmentCount: 1, fileCount: 2, bytes: 5 });
+  });
+
+  it("needs a tick to delete the whole library, but not all originals", () => {
+    const items = [item("ok"), item("ok2")];
+    const all = facts({ library: items.map((i) => i.trip) });
+    for (const kind of ["trips", "clips"] as const) {
+      expect(planDelete(kind, items, all, false).blocked).toBe(true);
+      expect(planDelete(kind, items, all, true).blocked).toBe(false);
+      expect(planDelete(kind, items.slice(1), all, false).blocked).toBe(false);
+    }
+    expect(planDelete("originals", items, all, false).risks).toEqual([]);
   });
 
   it.each(["trips", "clips"] as const)("blocks %s with Keep clips until accepted", (kind) => {
@@ -37,6 +51,25 @@ describe("planDelete", () => {
   it("blocks a trip without complete timelapses until accepted", () => {
     expect(planDelete("trips", [item("bad")], facts(), false).blocked).toBe(true);
     expect(planDelete("trips", [item("bad")], facts(), true).blocked).toBe(false);
+  });
+
+  it("counts the AVI files that go with their videos", () => {
+    const avi = (name: string, video: string | null) => ({ name, sizeBytes: 7, video, tooShort: false });
+    const avis = [avi("a.avi", "a.mp4"), avi("b.avi", "b.mp4"), avi("c.avi", null)];
+    const ok = item("ok");
+    for (const filePath of ["/lib/Videos/a.mp4", "C:\\lib\\Videos\\a.mp4"]) {
+      ok.segments[0].channels = [{ filePath, label: "Front" }] as never;
+      const plan = planDelete("trips", [ok], facts({ avis }), false);
+      expect(plan.avis).toEqual({ count: 1, bytes: 7 });
+    }
+    expect(planDelete("trips", [item("x")], facts(), false).avis.count).toBe(0);
+  });
+
+  it("counts cameras without timelapses as a risk", () => {
+    const timelapses = [{ ...complete("ok"), unsupported: ["Channel A"] }];
+    const plan = planDelete("originals", [item("ok")], facts({ timelapses }), false);
+    expect(plan).toMatchObject({ blocked: true, skipped: 1 });
+    expect(plan.risks[1]).toContain("Channel A camera");
   });
 
   it("skips risky trips when deleting originals, unless accepted", () => {

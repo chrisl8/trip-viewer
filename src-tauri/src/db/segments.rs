@@ -4,6 +4,7 @@ use std::path::Path;
 use rusqlite::{params, Connection};
 use uuid::Uuid;
 
+use crate::db::trip_changes;
 use crate::error::AppError;
 use crate::model::{Segment, Trip};
 use crate::paths;
@@ -33,8 +34,11 @@ fn camera_kind_from_str(s: &str) -> CameraKind {
         "wolfBox" => CameraKind::WolfBox,
         "thinkware" => CameraKind::Thinkware,
         "miltona" => CameraKind::Miltona,
-        "mai70" => CameraKind::Mai70,
+        // Older fork libraries stored 70mai as "seventyMai". Read it as the
+        // same camera so their archived trips still decode GPS; writes use "mai70".
+        "mai70" | "seventyMai" => CameraKind::Mai70,
         "viofo" => CameraKind::Viofo,
+        "gm" => CameraKind::Gm,
         _ => CameraKind::Generic,
     }
 }
@@ -46,6 +50,7 @@ fn camera_kind_to_str(kind: CameraKind) -> &'static str {
         CameraKind::Miltona => "miltona",
         CameraKind::Mai70 => "mai70",
         CameraKind::Viofo => "viofo",
+        CameraKind::Gm => "gm",
         CameraKind::Generic => "generic",
     }
 }
@@ -443,6 +448,8 @@ pub fn persist_and_gc(
 ) -> Result<Vec<Trip>, AppError> {
     let tx = conn.transaction()?;
     let previous_gps_members = gps_memberships(&tx)?;
+    let before = trip_changes::Before::load(&tx)?;
+    trip_changes::keep_ids(&tx, &before, trips, scan_started_ms)?;
 
     // Apply user merges before persisting. A merge directive says
     // "fold absorbed_trip_id into primary_trip_id"; we relabel and
@@ -458,6 +465,8 @@ pub fn persist_and_gc(
             upsert_segment(&tx, seg, &trip.id.to_string(), scan_started_ms, archive_root)?;
         }
     }
+
+    let absorbed = trip_changes::absorb_joined_trips(&tx, &before, &coalesced)?;
 
     // Path-derived ids change after a move. Recognize only an unambiguous
     // replacement in this scan, so the old row does not become a ghost.
@@ -598,6 +607,7 @@ pub fn persist_and_gc(
             )?;
         }
     }
+    trip_changes::realign(&tx, &before, absorbed, &coalesced)?;
     tx.commit()?;
     Ok(coalesced)
 }
@@ -1521,4 +1531,14 @@ mod tests {
         assert!(list_archive_only_trips(&conn).unwrap().is_empty());
     }
 
+    // Guard both directions: old data must load, and new writes must use the
+    // identifier the current frontend understands.
+    #[test]
+    fn reads_legacy_seventy_mai_camera_kind() {
+        assert_eq!(camera_kind_from_str("seventyMai"), CameraKind::Mai70);
+        assert_eq!(camera_kind_to_str(camera_kind_from_str("seventyMai")), "mai70");
+        let kind: CameraKind = serde_json::from_str("\"seventyMai\"").unwrap();
+        assert_eq!(kind, CameraKind::Mai70);
+        assert_eq!(serde_json::to_string(&kind).unwrap(), "\"mai70\"");
+    }
 }

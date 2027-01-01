@@ -16,6 +16,8 @@ interface Props {
   onSourceChange: (mode: SourceMode) => void;
   /** Show every camera fullscreen. Left out when there is only one. */
   onAllFullscreen?: () => void;
+  /** The loaded video has the four cameras of a surround view. */
+  hasSurroundView?: boolean;
 }
 
 function formatTime(s: number): string {
@@ -67,7 +69,7 @@ function tierAvailability(
   return { mode: tier, enabled: true };
 }
 
-export function TransportControls({ engine, onSourceChange, onAllFullscreen }: Props) {
+export function TransportControls({ engine, onSourceChange, onAllFullscreen, hasSurroundView }: Props) {
   const isPlaying = useStore((s) => s.isPlaying);
   const currentTime = useStore((s) => s.currentTime);
   const trips = useStore((s) => s.trips);
@@ -77,6 +79,8 @@ export function TransportControls({ engine, onSourceChange, onAllFullscreen }: P
   const sourceMode = useStore((s) => s.sourceMode);
   const activeSpeedCurve = useStore((s) => s.activeSpeedCurve);
   const timelapseJobs = useStore((s) => s.timelapseJobs);
+  const surroundView = useStore((s) => s.surroundView);
+  const setSurroundView = useStore((s) => s.setSurroundView);
   const disabled = !engine;
 
   const trip = trips.find((t) => t.id === loadedTripId);
@@ -155,6 +159,27 @@ export function TransportControls({ engine, onSourceChange, onAllFullscreen }: P
       <div className="ml-auto shrink-0 font-mono text-xs tabular-nums text-neutral-400">
         {formatTime(tripTime)} / {formatTime(totalDuration)}
       </div>
+
+      {hasSurroundView && (
+        <button
+          type="button"
+          aria-pressed={surroundView}
+          title={
+            surroundView
+              ? "Show one camera large. You can also click a camera."
+              : "Show the cameras around each other, with forward up"
+          }
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => setSurroundView(!surroundView)}
+          className={`shrink-0 rounded-md border px-2 py-1 text-xs ${
+            surroundView
+              ? "border-blue-500 bg-blue-600/30 text-blue-100"
+              : "border-neutral-700 text-neutral-300 hover:bg-neutral-800"
+          }`}
+        >
+          Surround view
+        </button>
+      )}
 
       {onAllFullscreen && (
         <button

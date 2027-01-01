@@ -5,8 +5,8 @@ pub mod viofo;
 pub mod walker;
 
 use crate::error::AppError;
-use crate::metadata::mp4_probe;
-use crate::model::{ScanError, ScanResult, Segment, Trip};
+use crate::metadata::{cache::MetadataCache, mp4_probe};
+use crate::model::{ChannelMeta, ScanError, ScanResult, Segment, Trip};
 use crate::scan::errors::classify;
 use crate::scan::grouping::{GroupingInput, DEFAULT_TRIP_GAP_SECONDS};
 use chrono::{DateTime, Duration, NaiveDateTime, Utc};
@@ -30,10 +30,17 @@ fn file_stats(path: &Path) -> (Option<u64>, Option<i64>) {
 
 fn make_scan_error(path: &Path, err: &AppError) -> ScanError {
     let (size_bytes, modified_ms) = file_stats(path);
-    let c = classify(err);
+    let mut c = classify(err);
+    // The parser's own error for these depends on the bytes it stumbles over.
+    let repairable = matches!(err, AppError::Parse(_)) && crate::repair::is_unfinished(path);
+    if repairable {
+        c.kind = crate::model::ScanErrorKind::Mp4MoovMissing;
+        c.message = "The camera was interrupted while writing this clip. A repair can probably recover it.".into();
+    }
     ScanError {
         path: path.to_string_lossy().into_owned(),
         kind: c.kind,
+        repairable,
         message: c.message,
         detail: c.detail,
         size_bytes,
@@ -41,11 +48,22 @@ fn make_scan_error(path: &Path, err: &AppError) -> ScanError {
     }
 }
 
+/// Is this the small copy a 70mai A410 makes of each front clip? Versions up to
+/// 0.8.0 imported them, usually as `…F_1.MP4`. They are 640x360 H.264, and the
+/// real clips are HEVC. Goes by the video, because `_1` can be a real clip too.
+fn is_camera_preview(path: &Path, probe: impl Fn(&Path) -> Result<ChannelMeta, AppError>) -> bool {
+    // About 11 MB a minute. Skips opening most real clips a second time.
+    const MAX_BYTES: u64 = 100_000_000;
+    std::fs::metadata(path).is_ok_and(|m| m.len() <= MAX_BYTES)
+        && probe(path).is_ok_and(|m| m.codec == "h264" && m.height < 720)
+}
+
 #[tauri::command]
 pub async fn scan_folder(
     path: String,
     slot: tauri::State<'_, crate::archive::ArchiveSlot>,
     settings: tauri::State<'_, crate::app_settings::AppSettingsHandle>,
+    app: tauri::AppHandle,
 ) -> Result<ScanResult, AppError> {
     let db = crate::archive::require_db(&slot)?;
     let archive_root = db.archive_root().to_path_buf();
@@ -58,6 +76,12 @@ pub async fn scan_folder(
                  so it wasn't scanned. Nothing was changed. ({e})"
             ))
         })?;
+    }
+    if let Ok(app_data_dir) = tauri::Manager::path(&app).app_data_dir() {
+        // Before the scan, so that it shows the trips as they should be.
+        if let Err(e) = crate::restore_lost::run(&app_data_dir, &db) {
+            eprintln!("[restore] will try again at the next scan: {e}");
+        }
     }
     let mut result = scan_folder_sync(Path::new(&path), &archive_root)?;
     let scan_started_ms = chrono::Utc::now().timestamp_millis();
@@ -116,6 +140,11 @@ pub fn scan_folder_sync(root: &Path, archive_root: &Path) -> Result<ScanResult, 
         )));
     }
 
+    let cache = MetadataCache::load(archive_root);
+    let probe = |path: &Path| match &cache {
+        Some(cache) => cache.probe(path),
+        None => mp4_probe::probe(path),
+    };
     let files = walker::find_video_files(root);
     eprintln!(
         "scan_folder: found {} video files under {}",
@@ -126,15 +155,25 @@ pub fn scan_folder_sync(root: &Path, archive_root: &Path) -> Result<ScanResult, 
     // Stage 1: parse filenames. Files we can't parse go to scan errors.
     let mut parsed_inputs: Vec<GroupingInput> = Vec::with_capacity(files.len());
     let mut errors: Vec<ScanError> = Vec::new();
+    let mut previews = 0;
     for file in files {
         let _name = match file.file_name().and_then(|n| n.to_str()) {
             Some(n) => n,
             None => continue,
         };
         match naming::parse_path(&file) {
+            Ok(parsed)
+                if parsed.camera_kind == naming::CameraKind::Mai70 && is_camera_preview(&file, probe) =>
+            {
+                previews += 1;
+            }
             Ok(parsed) => parsed_inputs.push(GroupingInput { path: file, parsed }),
             Err(e) => errors.push(make_scan_error(&file, &e)),
         }
+    }
+
+    if previews > 0 {
+        eprintln!("scan_folder: ignored {previews} small previews made by the camera");
     }
 
     // Stage 2: group parsed files into segments and trips. Any channel
@@ -160,7 +199,7 @@ pub fn scan_folder_sync(root: &Path, archive_root: &Path) -> Result<ScanResult, 
 
     let probe_outcomes: Vec<SegmentProbe> = segment_paths
         .par_iter()
-        .map(|paths| probe_segment(paths))
+        .map(|paths| probe_segment(paths, probe))
         .collect();
 
     // Only some Thinkware models record GPS, so look inside each clip.
@@ -202,6 +241,9 @@ pub fn scan_folder_sync(root: &Path, archive_root: &Path) -> Result<ScanResult, 
     let all_segments: Vec<Segment> = trips.into_iter().flat_map(|t| t.segments).collect();
     let final_trips = remerge_trips(all_segments, DEFAULT_TRIP_GAP_SECONDS);
 
+    if let Some(cache) = cache {
+        cache.finish(root == archive_root);
+    }
     Ok(ScanResult {
         trips: final_trips,
         errors,
@@ -229,7 +271,10 @@ struct SegmentProbe {
     size_bytes: Option<u64>,
 }
 
-fn probe_segment(paths: &[PathBuf]) -> SegmentProbe {
+fn probe_segment(
+    paths: &[PathBuf],
+    probe: impl Fn(&Path) -> Result<ChannelMeta, AppError>,
+) -> SegmentProbe {
     let mut out = SegmentProbe::default();
     let mut size_total: u64 = 0;
     let mut any_size = false;
@@ -238,7 +283,7 @@ fn probe_segment(paths: &[PathBuf]) -> SegmentProbe {
             size_total = size_total.saturating_add(meta.len());
             any_size = true;
         }
-        match mp4_probe::probe(path) {
+        match probe(path) {
             Ok(meta) => {
                 if idx == 0 {
                     out.master_duration = Some(meta.duration_s);
@@ -264,7 +309,7 @@ fn probe_segment(paths: &[PathBuf]) -> SegmentProbe {
     out
 }
 
-fn remerge_trips(segments: Vec<Segment>, trip_gap_s: i64) -> Vec<Trip> {
+pub(crate) fn remerge_trips(segments: Vec<Segment>, trip_gap_s: i64) -> Vec<Trip> {
     let mut segments = segments;
     segments.sort_by_key(|s| s.start_time);
 
@@ -352,22 +397,75 @@ mod tests {
         fs::write(&p1, vec![0u8; 1_024]).unwrap();
         fs::write(&p2, vec![0u8; 2_048]).unwrap();
 
-        let probe = probe_segment(&[p1.clone(), p2.clone()]);
+        let probe = probe_segment(&[p1.clone(), p2.clone()], mp4_probe::probe);
         assert_eq!(probe.size_bytes, Some(3_072));
 
         // A path that doesn't exist is silently skipped — total only
         // reflects the files that stat'd successfully.
         let p_missing = dir.join("ghost.bin");
-        let probe = probe_segment(&[p1.clone(), p_missing]);
+        let probe = probe_segment(&[p1.clone(), p_missing], mp4_probe::probe);
         assert_eq!(probe.size_bytes, Some(1_024));
 
         // All paths missing → size_bytes is None, not Some(0). The
         // distinction lets the UI render "—" instead of misleadingly
         // claiming the trip is zero bytes.
         let only_missing = dir.join("nope.bin");
-        let probe = probe_segment(&[only_missing]);
+        let probe = probe_segment(&[only_missing], mp4_probe::probe);
         assert!(probe.size_bytes.is_none());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn write_clip(path: &Path, media_conf: mp4::MediaConfig) {
+        let config = mp4::Mp4Config {
+            major_brand: "isom".parse().unwrap(),
+            minor_version: 0,
+            compatible_brands: vec![],
+            timescale: 1000,
+        };
+        let file = fs::File::create(path).unwrap();
+        let mut writer = mp4::Mp4Writer::write_start(file, &config).unwrap();
+        let track = mp4::TrackConfig {
+            track_type: mp4::TrackType::Video,
+            timescale: 1000,
+            language: "und".into(),
+            media_conf,
+        };
+        writer.add_track(&track).unwrap();
+        writer.write_end().unwrap();
+    }
+
+    #[test]
+    fn camera_previews_are_not_clips() {
+        let dir = tempfile::tempdir().unwrap();
+        let h264 = |width, height| {
+            mp4::MediaConfig::AvcConfig(mp4::AvcConfig {
+                width,
+                height,
+                seq_param_set: vec![0x67, 0x64, 0, 0x1f],
+                pic_param_set: vec![0x68],
+            })
+        };
+        let hevc = mp4::MediaConfig::HevcConfig(mp4::HevcConfig { width: 640, height: 360 });
+        let clip = |name: &str| dir.path().join(name);
+        write_clip(&clip("NO20260103-120010-000001F_1.MP4"), h264(640, 360));
+        write_clip(&clip("NO20260103-120010-000001F.MP4"), h264(1920, 1080));
+        write_clip(&clip("NO20260103-120010-000001R_1.MP4"), hevc);
+        // Another brand's clips can be this small.
+        write_clip(&clip("2026_01_03_130010_00_F.MP4"), h264(640, 360));
+
+        let scan = scan_folder_sync(dir.path(), dir.path()).unwrap();
+        let segments = scan.trips.iter().flat_map(|t| &t.segments);
+        let mut found: Vec<PathBuf> = segments
+            .flat_map(|s| &s.channels)
+            .map(|c| PathBuf::from(&c.file_path))
+            .collect();
+        found.sort();
+        let kept = [
+            "2026_01_03_130010_00_F.MP4",
+            "NO20260103-120010-000001F.MP4",
+            "NO20260103-120010-000001R_1.MP4",
+        ];
+        assert_eq!(found, kept.map(clip));
     }
 }

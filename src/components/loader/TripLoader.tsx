@@ -1,8 +1,8 @@
 import { useEffect } from "react";
-import { openArchive } from "../../ipc/archive";
 import { pickFolder } from "../../ipc/dialog";
 import { scanFolder } from "../../ipc/scanner";
 import { useStore } from "../../state/store";
+import { switchArchive } from "../../utils/switchArchive";
 
 /**
  * Sidebar archive picker. Click to open a folder; the backend resolves
@@ -15,15 +15,18 @@ import { useStore } from "../../state/store";
  */
 export function TripLoader() {
   const status = useStore((s) => s.status);
-  const setStatus = useStore((s) => s.setStatus);
   const setError = useStore((s) => s.setError);
   const setScanResult = useStore((s) => s.setScanResult);
   const currentArchive = useStore((s) => s.currentArchive);
-  const setCurrentArchive = useStore((s) => s.setCurrentArchive);
+
+  // In one step: `setError(null)` would also make the status "idle", and the
+  // effect below would start a second scan.
+  function startLoading() {
+    useStore.setState({ status: "loading", error: null });
+  }
 
   async function scanCurrent(folder: string) {
-    setStatus("loading");
-    setError(null);
+    startLoading();
     try {
       const result = await scanFolder(folder);
       setScanResult(result);
@@ -35,10 +38,9 @@ export function TripLoader() {
   async function onPick() {
     const folder = await pickFolder();
     if (!folder) return;
+    startLoading();
     try {
-      const info = await openArchive(folder);
-      setCurrentArchive(info);
-      await scanCurrent(info.root);
+      await switchArchive(folder, (info) => scanCurrent(info.root));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }

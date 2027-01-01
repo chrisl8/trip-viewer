@@ -41,6 +41,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub nvenc_hevc: Option<bool>,
     #[serde(default)]
+    pub ffmpeg_hardware_encoder: Option<String>,
+    #[serde(default)]
     pub timelapse_max_concurrent_jobs: Option<u32>,
     #[serde(default)]
     pub recent_archives: Vec<RecentArchive>,
@@ -61,6 +63,13 @@ pub struct AppSettings {
     pub video_display_trial: Option<crate::video_display::Trial>,
     #[serde(default)]
     pub speed_unit: crate::speed_unit::SpeedUnit,
+    /// See `import/unfinished.rs`.
+    #[serde(default)]
+    pub trash_unfinished_clips: bool,
+    /// The last choice in the SD card import dialog. Off means imported clips
+    /// are deleted from the card.
+    #[serde(default)]
+    pub keep_clips_on_card: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -242,6 +251,7 @@ mod tests {
         h.update(|s| {
             s.ffmpeg_path = Some("/usr/bin/ffmpeg".into());
             s.nvenc_hevc = Some(true);
+            s.keep_clips_on_card = true;
             s.schema_version = 1;
         })
         .unwrap();
@@ -249,6 +259,7 @@ mod tests {
         let s = h2.read();
         assert_eq!(s.ffmpeg_path.as_deref(), Some("/usr/bin/ffmpeg"));
         assert_eq!(s.nvenc_hevc, Some(true));
+        assert!(s.keep_clips_on_card);
         assert_eq!(s.schema_version, 1);
     }
 

@@ -18,6 +18,9 @@ pub struct ImportSource {
     /// folder manually and we haven't probed its shape yet.
     #[serde(default)]
     pub detected_kind: Option<CameraKind>,
+    /// Whether the user can choose to import only events from it.
+    #[serde(default)]
+    pub marks_events: bool,
 }
 
 // ── Progress Events (Rust → Frontend) ──
@@ -98,12 +101,28 @@ pub struct SourceResult {
     pub bytes_staged: u64,
     /// Every imported file was deleted from the source.
     pub source_wiped: bool,
+    /// The user chose to keep the imported files on the card.
+    pub kept_on_card: bool,
+    /// Imported files that couldn't be deleted from the card, with the reason.
+    pub not_removed: Vec<String>,
     /// Files that aren't footage, left on an SD card.
     pub files_left: u32,
+    /// Only events were imported, and this many other clips and photos are
+    /// still on the card.
+    pub events_only: bool,
+    pub clips_left: u32,
+    pub photos_left: u32,
+    /// Files that couldn't be read, with the reason. If there are any, nothing
+    /// is deleted from the card.
+    pub unreadable: Vec<String>,
     pub read_only: bool,
     pub videos_moved: u32,
     pub photos_moved: u32,
     pub dups_skipped: u32,
+    /// AVI recordings added to the `AVI originals` folder.
+    pub avis_kept: u32,
+    /// Unfinished clips moved to the trash. See `import/unfinished.rs`.
+    pub unfinished_trashed: u32,
     pub unknown_files: u32,
     pub no_files: bool,
     pub earliest_date: Option<String>,
@@ -133,6 +152,11 @@ pub(crate) struct DistributeResult {
     pub videos_moved: u32,
     pub photos_moved: u32,
     pub dups_skipped: u32,
+    pub avis_kept: u32,
+    /// Each video's path on the source, and where it is now.
+    pub placed_videos: Vec<(String, PathBuf)>,
     pub earliest_date: Option<String>,
     pub latest_date: Option<String>,
+    /// Shown in the import summary.
+    pub warnings: Vec<String>,
 }

@@ -3,10 +3,13 @@ pub(crate) mod config;
 pub(crate) mod discovery;
 pub(crate) mod diskspace;
 pub(crate) mod distribute;
+// Event selection for optional events-only SD card imports.
+pub(crate) mod events;
 pub(crate) mod hasher;
 pub(crate) mod logger;
 pub(crate) mod stage;
 pub(crate) mod types;
+pub(crate) mod unfinished;
 pub(crate) mod wipe;
 
 use crate::error::AppError;
@@ -22,6 +25,17 @@ use types::{
     ImportPhase, ImportPhaseChange, ImportResult, ImportSource, ImportWarning, SourceResult,
     UnknownFileDecision,
 };
+
+/// What is being imported, and what may happen to the source.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImportKind {
+    /// Every file is offered, and the folder is never changed.
+    Folder,
+    /// Only footage is copied. `delete` is the user's choice to delete it from
+    /// the card once it is safely copied. `events_only` leaves everything but
+    /// events, and the clips around them, on the card.
+    Card { delete: bool, events_only: bool },
+}
 
 /// Managed state for the import pipeline.
 pub struct ImportState {
@@ -52,16 +66,46 @@ pub async fn discover_sources() -> Result<Vec<ImportSource>, AppError> {
     discovery::find_sd_cards()
 }
 
-/// Start the import pipeline in a background thread.
+/// Whether the user last chose to keep imported clips on the card.
+#[tauri::command]
+pub fn get_keep_clips_on_card(
+    settings: tauri::State<'_, crate::app_settings::AppSettingsHandle>,
+) -> bool {
+    settings.read().keep_clips_on_card
+}
+
+#[tauri::command]
+pub fn set_keep_clips_on_card(
+    keep: bool,
+    settings: tauri::State<'_, crate::app_settings::AppSettingsHandle>,
+) -> Result<(), AppError> {
+    settings.update(|s| s.keep_clips_on_card = keep)
+}
+
+/// Start the import pipeline in a background thread. `delete_from_card` is
+/// required, so a caller that leaves it out gets an error, not a deletion.
 #[tauri::command]
 pub async fn start_import(
     app: tauri::AppHandle,
     state: tauri::State<'_, ImportState>,
     root_path: String,
     sources: Vec<ImportSource>,
+    delete_from_card: bool,
+    events_only: bool,
 ) -> Result<(), AppError> {
     if state.running.swap(true, Ordering::SeqCst) {
         return Err(AppError::ImportAlreadyRunning);
+    }
+
+    // SD-card import deletes copied files from the source. Check every source
+    // before the pipeline starts, so an overlap can't delete files that are
+    // already in the library or let one card be wiped before another is refused.
+    let checked = guard_sd_sources(&root_path, &sources)
+        .and_then(|()| if events_only { guard_events_only(&sources) } else { Ok(()) });
+    if let Err(e) = checked {
+        // Release the running flag so the user can choose another library and retry.
+        state.running.store(false, Ordering::SeqCst);
+        return Err(e);
     }
 
     // Reset cancel flag
@@ -77,20 +121,33 @@ pub async fn start_import(
     let unknown_receiver = state.unknown_receiver.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
-        // SD-card import is destructive on success: wipe_eligible=true.
         let result = run_pipeline(
             &app,
             &cancel_flag,
             &unknown_receiver,
             &root_path,
             &sources,
-            true,
+            ImportKind::Card { delete: delete_from_card, events_only },
         );
         let _ = app.emit("import:complete", &result);
         running.store(false, Ordering::SeqCst);
     });
 
     Ok(())
+}
+
+/// Refuse an events-only import from a camera that doesn't mark its events. It
+/// would import nothing, and look as if there was nothing to import. The app
+/// doesn't offer it, so this is only a second check.
+fn guard_events_only(sources: &[ImportSource]) -> Result<(), AppError> {
+    match sources.iter().find(|s| !s.detected_kind.is_some_and(|k| k.marks_events())) {
+        None => Ok(()),
+        Some(source) => Err(AppError::Internal(format!(
+            "Trip Viewer can't tell which clips on {} are events, so it can't import only \
+             those. Nothing was imported.",
+            source.label
+        ))),
+    }
 }
 
 /// Cancel a running import.
@@ -159,6 +216,7 @@ pub async fn start_folder_import(
         file_count: 0,
         total_bytes: 0,
         detected_kind: None,
+        marks_events: false,
     };
 
     let cancel_flag = state.cancel_flag.clone();
@@ -167,14 +225,13 @@ pub async fn start_folder_import(
     let sources = vec![synthetic];
 
     tauri::async_runtime::spawn_blocking(move || {
-        // wipe_eligible=false → the source folder is never touched.
         let result = run_pipeline(
             &app,
             &cancel_flag,
             &unknown_receiver,
             &root_path,
             &sources,
-            false,
+            ImportKind::Folder,
         );
         let _ = app.emit("import:complete", &result);
         running.store(false, Ordering::SeqCst);
@@ -200,7 +257,32 @@ fn resolve_library_root(root_path: &str) -> PathBuf {
     }
 }
 
-/// Refuse a folder import that would re-import the library into
+/// Refuse an SD-card import if any of its sources overlaps the library.
+/// Takes the library path as the user opened it, which may be the `Videos`
+/// subfolder, and compares against the same root the pipeline will use.
+fn guard_sd_sources(root_path: &str, sources: &[ImportSource]) -> Result<(), AppError> {
+    // Opening `<library>/Videos` still imports into `<library>`; checking the
+    // unresolved path could miss a source inside the rest of that library.
+    let resolved_root = resolve_library_root(root_path);
+    for source in sources {
+        // Reuse the folder-import rule so both entry points reject the same,
+        // nested, and parent paths, including symlinks that point to them.
+        // Its messages are about picking a folder, which nobody did here.
+        let path = Path::new(&source.path);
+        guard_against_self_import(path, &resolved_root).map_err(|_| {
+            let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+            let card = source.label.clone();
+            if real(&resolved_root).starts_with(real(path)) {
+                AppError::LibraryOnCard { card }
+            } else {
+                AppError::CardInLibrary { card }
+            }
+        })?;
+    }
+    Ok(())
+}
+
+/// Refuse a folder or SD-card import that would re-import the library into
 /// itself: source IS the library root, source is INSIDE the library
 /// root, or source CONTAINS the library root. Any of those three
 /// would either re-stage already-imported files or stage files into
@@ -262,20 +344,15 @@ pub async fn resolve_unknowns(
 
 /// Run the full import pipeline against one or more sources.
 ///
-/// `wipe_eligible` controls whether the wipe phase may run on a source
-/// after staging completes. SD-card import passes `true` (the wipe is
-/// the whole point — free the card after verified copy, by deleting only the
-/// files that were copied). Folder import
-/// passes `false` (the user keeps the original folder; we never touch
-/// it). The wipe is *additionally* gated on `all_verified`, the cancel
-/// flag, and `source.read_only`, regardless of `wipe_eligible`.
+/// Imported files are only deleted from a card, only if the user chose that,
+/// and only if every check in `may_delete` passes.
 fn run_pipeline(
     app: &tauri::AppHandle,
     cancel_flag: &AtomicBool,
     unknown_receiver: &Arc<Mutex<Option<mpsc::Receiver<Vec<UnknownFileDecision>>>>>,
     root_path: &str,
     sources: &[ImportSource],
-    wipe_eligible: bool,
+    kind: ImportKind,
 ) -> ImportResult {
     // The user opens the Videos folder for playback, but the import root is
     // one level up (where Videos/, Photos/, .staging/, .logs/ live as siblings).
@@ -346,7 +423,7 @@ fn run_pipeline(
             unknown_receiver,
             app,
             &mut logger,
-            wipe_eligible,
+            kind,
         );
         results.push(sr);
         logger.flush();
@@ -354,7 +431,8 @@ fn run_pipeline(
 
     // Release lock
     release_lock(&lock_path);
-    logger.info("Import complete");
+    let stopped = results.iter().any(|r| r.error.is_some());
+    logger.info(if stopped { "Import ended with errors" } else { "Import complete" });
 
     ImportResult {
         sources: results,
@@ -375,7 +453,7 @@ fn process_source(
     unknown_receiver: &Arc<Mutex<Option<mpsc::Receiver<Vec<UnknownFileDecision>>>>>,
     app: &tauri::AppHandle,
     logger: &mut ImportLogger,
-    wipe_eligible: bool,
+    kind: ImportKind,
 ) -> SourceResult {
     let mut result = SourceResult {
         source_label: source.label.clone(),
@@ -383,11 +461,19 @@ fn process_source(
         files_staged: 0,
         bytes_staged: 0,
         source_wiped: false,
+        kept_on_card: false,
+        not_removed: vec![],
         files_left: 0,
+        events_only: false,
+        clips_left: 0,
+        photos_left: 0,
+        unreadable: vec![],
         read_only: source.read_only,
         videos_moved: 0,
         photos_moved: 0,
         dups_skipped: 0,
+        avis_kept: 0,
+        unfinished_trashed: 0,
         unknown_files: 0,
         no_files: false,
         earliest_date: None,
@@ -399,31 +485,44 @@ fn process_source(
     // Phase 1: Stage
     // An SD card's settings and other files stay on the card, so only
     // footage is copied. A folder import offers every file.
-    let footage_only = wipe_eligible;
-    let (manifest, files_left) = match stage::stage_source(
+    let is_card = matches!(kind, ImportKind::Card { .. });
+    let events_only = matches!(kind, ImportKind::Card { events_only: true, .. });
+    let footage_only = is_card;
+    let staged = match stage::stage_source(
         source,
         root_path,
         footage_only,
         cancel_flag,
+        events_only,
         app,
         logger,
     ) {
         Ok(m) => m,
         Err(e) => {
-            result.error = Some(e.to_string());
+            let e = match e {
+                AppError::Internal(why) => why,
+                e => e.to_string(),
+            };
+            logger.error(&format!("Import of {} stopped: {e}", source.label));
+            result.error = Some(e);
             return result;
         }
     };
+    result.unreadable = staged.unreadable;
+    result.events_only = events_only;
+    result.clips_left = staged.clips_left;
+    result.photos_left = staged.photos_left;
+    let manifest = staged.manifest;
 
-    if wipe_eligible {
-        result.files_left = files_left;
+    if is_card {
+        result.files_left = staged.left_out;
     }
 
     // Before anything is deleted, and even without new clips: the camera
     // overwrites its log, and it may hold routes of clips imported earlier.
     let gps_saved = save_gps_logs(Path::new(&source.path), root_path, app, logger);
     if let Err(e) = &gps_saved {
-        let kept = if wipe_eligible { " Nothing was removed from the card." } else { "" };
+        let kept = if is_card { " Nothing was removed from the card." } else { "" };
         logger.warn(&format!("Saving the GPS log failed: {e}"));
         result
             .warnings
@@ -431,26 +530,25 @@ fn process_source(
     }
 
     if manifest.is_empty() {
-        result.no_files = true;
+        if result.unreadable.is_empty() {
+            result.no_files = true;
+        } else {
+            result.error = Some("None of the files could be read.".into());
+        }
         return result;
     }
 
     result.files_staged = manifest.len() as u32;
     result.bytes_staged = manifest.iter().map(|e| e.size).sum();
 
-    // Phase 3: Wipe (only if eligible, all verified, not cancelled, not read-only)
-    let all_verified = manifest.iter().all(|e| e.verified);
-    if wipe_eligible
-        && all_verified
-        && gps_saved.is_ok()
-        && !cancel_flag.load(Ordering::Relaxed)
-        && !source.read_only
-    {
+    // Phase 3: Wipe
+    let cancelled = cancel_flag.load(Ordering::Relaxed);
+    if may_delete(kind, source, &manifest, &result.unreadable, gps_saved.is_ok(), cancelled) {
         match wipe::wipe_source(source, &manifest, cancel_flag, app, logger) {
-            Ok(0) => result.source_wiped = true,
-            Ok(n) => result.warnings.push(format!(
-                "{n} imported files couldn't be removed from the card. They were copied and checked first, so nothing is lost."
-            )),
+            Ok(not_removed) => {
+                result.source_wiped = not_removed.is_empty();
+                result.not_removed = not_removed;
+            }
             Err(e) => {
                 logger.warn(&format!("Removing imported files failed: {e}"));
                 result
@@ -458,23 +556,41 @@ fn process_source(
                     .push(format!("Removing imported files from the card failed: {e}"));
             }
         }
-    } else if wipe_eligible && source.read_only {
+    } else if matches!(kind, ImportKind::Card { delete: false, .. }) {
+        result.kept_on_card = true;
+        logger.info("Nothing was removed from the card: the user chose to keep the files");
+    } else if is_card && !result.unreadable.is_empty() {
+        logger.info("Nothing was removed from the card: some files couldn't be read");
+    } else if is_card && source.read_only {
         logger.info("Skipping wipe: source is read-only");
-    } else if !wipe_eligible {
-        // Folder import: source is left alone by design. No log line —
-        // a successful folder import shouldn't pretend a wipe was
-        // considered.
     }
 
     // Phase 4+5: Distribute
     if !cancel_flag.load(Ordering::Relaxed) {
-        match distribute::distribute_files(&manifest, root_path, config, cancel_flag, app, logger) {
+        match distribute::distribute_files(
+            &manifest, root_path, config, false, cancel_flag, app, logger,
+        ) {
             Ok((dr, unknowns)) => {
                 result.videos_moved = dr.videos_moved;
                 result.photos_moved = dr.photos_moved;
                 result.dups_skipped = dr.dups_skipped;
+                result.avis_kept = dr.avis_kept;
                 result.earliest_date = dr.earliest_date;
                 result.latest_date = dr.latest_date;
+                result.warnings.extend(dr.warnings);
+
+                // Only for SD cards: a folder import may hold clips someone
+                // is keeping on purpose.
+                // Not after a failed read either: the card's last clip may be
+                // one that was skipped. Nor after importing only events, when it
+                // may have stayed on the card.
+                if is_card
+                    && !events_only
+                    && result.unreadable.is_empty()
+                    && !cancel_flag.load(Ordering::Relaxed)
+                {
+                    trash_unfinished(&manifest, &dr.placed_videos, app, logger, &mut result);
+                }
 
                 if !unknowns.is_empty() {
                     result.unknown_files =
@@ -482,6 +598,7 @@ fn process_source(
                 }
             }
             Err(e) => {
+                logger.error(&format!("Distribute failed: {e}"));
                 result.error = Some(format!("Distribute failed: {e}"));
                 return result;
             }
@@ -500,6 +617,56 @@ fn process_source(
     }
 
     result
+}
+
+/// Whether the imported files may be deleted from the source: only from a card,
+/// only if the user chose it, and only if every file was copied and verified,
+/// nothing was unreadable, the GPS log is safe, and the import wasn't cancelled.
+/// A card with a file that can't be read may be failing, so all of it stays.
+fn may_delete(
+    kind: ImportKind,
+    source: &ImportSource,
+    manifest: &[types::FileEntry],
+    unreadable: &[String],
+    gps_saved: bool,
+    cancelled: bool,
+) -> bool {
+    matches!(kind, ImportKind::Card { delete: true, .. })
+        && manifest.iter().all(|e| e.verified)
+        && unreadable.is_empty()
+        && gps_saved
+        && !cancelled
+        && !source.read_only
+}
+
+/// If the user asked for it, move the clip that was cut off when the card was
+/// taken out to the trash.
+fn trash_unfinished(
+    manifest: &[types::FileEntry],
+    placed: &[(String, PathBuf)],
+    app: &tauri::AppHandle,
+    logger: &mut ImportLogger,
+    result: &mut SourceResult,
+) {
+    use tauri::Manager;
+    let settings = app.state::<crate::app_settings::AppSettingsHandle>();
+    if !settings.read().trash_unfinished_clips {
+        return;
+    }
+    for path in unfinished::find(manifest, placed) {
+        match crate::flatpak::move_to_trash(&path) {
+            Ok(()) => {
+                result.unfinished_trashed += 1;
+                logger.info(&format!("Moved unfinished clip to the trash: {}", path.display()));
+            }
+            Err(e) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let msg = format!("The unfinished clip {name} couldn't be moved to the trash: {e}");
+                logger.warn(&msg);
+                result.warnings.push(msg);
+            }
+        }
+    }
 }
 
 /// Add the camera's GPS log, if it keeps one, to the archive.
@@ -631,11 +798,19 @@ fn error_result(msg: String, log_path: Option<String>) -> ImportResult {
             files_staged: 0,
             bytes_staged: 0,
             source_wiped: false,
+            kept_on_card: false,
+            not_removed: vec![],
             files_left: 0,
+            events_only: false,
+            clips_left: 0,
+            photos_left: 0,
+            unreadable: vec![],
             read_only: false,
             videos_moved: 0,
             photos_moved: 0,
             dups_skipped: 0,
+            avis_kept: 0,
+            unfinished_trashed: 0,
             unknown_files: 0,
             no_files: false,
             earliest_date: None,
@@ -654,11 +829,19 @@ fn cancelled_result(source: &ImportSource) -> SourceResult {
         files_staged: 0,
         bytes_staged: 0,
         source_wiped: false,
+        kept_on_card: false,
+        not_removed: vec![],
         files_left: 0,
+        events_only: false,
+        clips_left: 0,
+        photos_left: 0,
+        unreadable: vec![],
         read_only: source.read_only,
         videos_moved: 0,
         photos_moved: 0,
         dups_skipped: 0,
+        avis_kept: 0,
+        unfinished_trashed: 0,
         unknown_files: 0,
         no_files: false,
         earliest_date: None,
@@ -726,6 +909,114 @@ mod folder_import_tests {
         assert!(result.is_ok(), "unrelated source and root must pass: {result:?}");
         let _ = fs::remove_dir_all(&a);
         let _ = fs::remove_dir_all(&b);
+    }
+
+    // Build only the fields needed to describe an SD source for the guard tests.
+    fn sd_source(path: &Path) -> ImportSource {
+        ImportSource {
+            path: path.to_string_lossy().into_owned(),
+            label: "test-sd".into(),
+            read_only: false,
+            file_count: 1,
+            total_bytes: 4,
+            detected_kind: None,
+            marks_events: false,
+        }
+    }
+
+    #[test]
+    fn events_only_is_refused_for_a_camera_that_does_not_mark_events() {
+        use crate::scan::naming::CameraKind;
+        let card = |kind| ImportSource { detected_kind: kind, ..sd_source(Path::new("/card")) };
+        let wolf = card(Some(CameraKind::WolfBox));
+        assert!(guard_events_only(std::slice::from_ref(&wolf)).is_ok());
+        assert!(guard_events_only(&[wolf.clone(), card(Some(CameraKind::Miltona))]).is_err());
+        assert!(guard_events_only(&[wolf, card(None)]).is_err());
+    }
+
+    #[test]
+    fn deletes_only_from_a_card_when_chosen_and_everything_is_safe() {
+        let delete = ImportKind::Card { delete: true, events_only: false };
+        let card = sd_source(Path::new("/card"));
+        let read_only = ImportSource { read_only: true, ..card.clone() };
+        let entry = |verified| types::FileEntry {
+            rel_path: "a.MP4".into(),
+            size: 4,
+            source_hash: [0; 32],
+            staged_path: PathBuf::new(),
+            verified,
+        };
+        let good = [entry(true)];
+        let bad = ["b.MP4: Input/output error".to_string()];
+
+        assert!(may_delete(delete, &card, &good, &[], true, false));
+
+        let keep = ImportKind::Card { delete: false, events_only: true };
+        assert!(!may_delete(keep, &card, &good, &[], true, false));
+        assert!(!may_delete(ImportKind::Folder, &card, &good, &[], true, false));
+        assert!(!may_delete(delete, &read_only, &good, &[], true, false));
+        assert!(!may_delete(delete, &card, &[entry(true), entry(false)], &[], true, false));
+        assert!(!may_delete(delete, &card, &good, &bad, true, false));
+        assert!(!may_delete(delete, &card, &good, &[], false, false));
+        assert!(!may_delete(delete, &card, &good, &[], true, true));
+    }
+
+    #[test]
+    fn sd_guard_rejects_every_kind_of_overlap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("library");
+        let inner = root.join("Normal");
+        fs::create_dir_all(root.join("Videos")).unwrap();
+        fs::create_dir_all(&inner).unwrap();
+        let clip = inner.join("clip.mp4");
+        fs::write(&clip, b"clip").unwrap();
+
+        // Users may open either the library itself or its Videos subfolder.
+        for opened in [root.clone(), root.join("Videos")] {
+            // The source may be the library, a folder inside it, or its parent.
+            for source in [root.as_path(), inner.as_path(), tmp.path()] {
+                let e = guard_sd_sources(&opened.to_string_lossy(), &[sd_source(source)])
+                    .expect_err(&format!("must refuse {source:?} for {opened:?}"));
+                // The message says which of the two is inside the other.
+                assert_eq!(matches!(e, AppError::CardInLibrary { .. }), source == inner, "{e}");
+            }
+        }
+        // Rejecting the import is read-only: the library's footage stays put.
+        assert_eq!(fs::read(&clip).unwrap(), b"clip");
+    }
+
+    #[test]
+    fn sd_guard_checks_all_sources_and_accepts_separate_cards() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("library");
+        let card = tmp.path().join("card");
+        // A shared name prefix is not a shared directory.
+        let sibling = tmp.path().join("library-card");
+        for dir in [&root, &card, &sibling] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let root_str = root.to_string_lossy();
+
+        // Separate removable cards must remain importable, including several at once.
+        assert!(guard_sd_sources(&root_str, &[sd_source(&card), sd_source(&sibling)]).is_ok());
+        // A safe first card must not hide an unsafe later one.
+        let mut on_library = sd_source(&root);
+        on_library.label = "second-card".into();
+        let e = guard_sd_sources(&root_str, &[sd_source(&card), on_library]).unwrap_err();
+        // The message says which card it is.
+        assert!(e.to_string().contains("second-card"), "{e}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sd_guard_rejects_symlink_to_library() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("library");
+        let link = tmp.path().join("card-link");
+        fs::create_dir_all(&root).unwrap();
+        // Different path strings can still refer to the same directory.
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        assert!(guard_sd_sources(&root.to_string_lossy(), &[sd_source(&link)]).is_err());
     }
 
     #[test]

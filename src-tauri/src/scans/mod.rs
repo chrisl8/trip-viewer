@@ -23,6 +23,7 @@ pub mod coverage;
 pub mod ee_normalize;
 pub mod gps_place;
 pub mod gps_stationary;
+pub mod trip_places;
 pub mod worker;
 
 /// Shared cancel flag visible to both the worker loop and individual

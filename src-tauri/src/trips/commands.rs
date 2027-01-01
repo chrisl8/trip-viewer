@@ -140,7 +140,7 @@ fn delete_trip_files(
     let segment_count = segments.len();
     for (id, files) in segments {
         let trashed = &mut report.segment_files_trashed;
-        if deletion::trash_files(&files, trash, trashed, &mut report.failures) {
+        if deletion::trash_files(&files, archive_root, trash, trashed, &mut report.failures) {
             report.removed_segment_ids.push(id);
         }
     }
@@ -148,7 +148,7 @@ fn delete_trip_files(
     let mut removed_jobs = Vec::new();
     for (tier, channel, files) in jobs {
         let trashed = &mut report.timelapse_files_trashed;
-        if deletion::trash_files(&files, trash, trashed, &mut report.failures) {
+        if deletion::trash_files(&files, archive_root, trash, trashed, &mut report.failures) {
             removed_jobs.push((tier, channel));
         }
     }
@@ -164,6 +164,7 @@ fn delete_trip_files(
         return Ok(report);
     }
     let tx = conn.transaction()?;
+    db::trip_changes::before_removing(&tx, &report.removed_segment_ids);
     for id in &report.removed_segment_ids {
         tx.execute("DELETE FROM tags WHERE segment_id = ?1", [id])?;
         tx.execute("DELETE FROM scan_runs WHERE segment_id = ?1", [id])?;

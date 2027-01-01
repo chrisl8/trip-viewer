@@ -13,6 +13,8 @@ export function usePausedZoom(
   videoRef: MutableRefObject<HTMLVideoElement | null>,
   enabled: boolean,
   source: string,
+  /** The picture is shown a quarter turn round. */
+  turned = false,
 ) {
   const [view, setView] = useState<ZoomView>(NORMAL_VIEW);
   const drag = useRef<{
@@ -25,13 +27,15 @@ export function usePausedZoom(
   const dimensions = useCallback(() => {
     const video = videoRef.current;
     const box = video?.parentElement?.getBoundingClientRect();
+    const mediaWidth = video?.videoWidth ?? 0;
+    const mediaHeight = video?.videoHeight ?? 0;
     return {
       width: box?.width ?? 0,
       height: box?.height ?? 0,
-      mediaWidth: video?.videoWidth ?? 0,
-      mediaHeight: video?.videoHeight ?? 0,
+      mediaWidth: turned ? mediaHeight : mediaWidth,
+      mediaHeight: turned ? mediaWidth : mediaHeight,
     };
-  }, [videoRef]);
+  }, [videoRef, turned]);
 
   const changeZoom = useCallback(
     (factor: number, anchor = { x: 0, y: 0 }) => {
@@ -51,7 +55,7 @@ export function usePausedZoom(
     }
     drag.current = null;
     suppressClick.current = false;
-  }, [enabled, source, videoRef]);
+  }, [enabled, source, turned, videoRef]);
 
   useEffect(() => {
     const video = videoRef.current;

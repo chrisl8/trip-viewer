@@ -9,12 +9,54 @@
 
 use std::path::Path;
 
+use crate::db::places::Place;
 use crate::error::AppError;
 use crate::gps::extract_for_kind;
+use crate::model::GpsPoint;
 use crate::scans::{CostTier, Scan, ScanContext};
 use crate::tags::{Tag, TagCategory, TagSource};
 
 pub struct GpsPlace;
+
+pub const SCAN_ID: &str = "gps_place";
+const VERSION: u32 = 1;
+
+/// The places that any of the points falls inside.
+pub fn matching_places<'a>(points: &[GpsPoint], places: &'a [Place]) -> Vec<&'a Place> {
+    places
+        .iter()
+        .filter(|place| {
+            points.iter().any(|p| {
+                p.fix_ok && haversine_m(p.lat, p.lon, place.lat, place.lon) <= place.radius_m
+            })
+        })
+        .collect()
+}
+
+/// The tag for passing a place, on a clip or on a whole trip.
+pub fn place_tag(place: &Place, segment_id: Option<String>, trip_id: Option<String>) -> Tag {
+    let metadata = serde_json::json!({
+        "place_id": place.id,
+        "place_name": place.name,
+        "radius_m": place.radius_m,
+    });
+    Tag {
+        id: None,
+        segment_id,
+        trip_id,
+        name: format!("place_{}", place.id),
+        category: TagCategory::Place,
+        source: TagSource::System,
+        scan_id: Some(SCAN_ID.to_string()),
+        scan_version: Some(VERSION),
+        confidence: None,
+        start_ms: None,
+        end_ms: None,
+        note: None,
+        metadata_json: Some(metadata.to_string()),
+        created_ms: chrono::Utc::now().timestamp_millis(),
+    }
+}
 
 /// Great-circle distance between two lat/lon pairs in meters.
 fn haversine_m(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
@@ -31,10 +73,10 @@ fn haversine_m(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
 
 impl Scan for GpsPlace {
     fn id(&self) -> &'static str {
-        "gps_place"
+        SCAN_ID
     }
     fn version(&self) -> u32 {
-        1
+        VERSION
     }
     fn cost_tier(&self) -> CostTier {
         CostTier::Medium
@@ -43,7 +85,7 @@ impl Scan for GpsPlace {
         "Places"
     }
     fn description(&self) -> &'static str {
-        "Tag segments that pass through any of your saved places (Home, Work, etc.). Does nothing if you haven't added any places yet. Re-run after adding, editing, or removing a place to update tags."
+        "Tag segments that pass through any of your saved places (Home, Work, etc.). Trips with only timelapses left are tagged from their saved route. Does nothing if you haven't added any places yet. Re-run after adding, editing, or removing a place to update tags."
     }
     fn emits(&self) -> &'static [&'static str] {
         // Tag names are dynamic (`place_<id>`) so we can't enumerate
@@ -61,39 +103,10 @@ impl Scan for GpsPlace {
             return Ok(vec![]);
         }
 
-        let mut tags = Vec::new();
-        for place in ctx.places {
-            let hit = points.iter().filter(|p| p.fix_ok).any(|p| {
-                haversine_m(p.lat, p.lon, place.lat, place.lon) <= place.radius_m
-            });
-            if !hit {
-                continue;
-            }
-            let tag_name = format!("place_{}", place.id);
-            let metadata = serde_json::json!({
-                "place_id": place.id,
-                "place_name": place.name,
-                "radius_m": place.radius_m,
-            })
-            .to_string();
-            tags.push(Tag {
-                id: None,
-                segment_id: Some(ctx.segment.id.clone()),
-                trip_id: None,
-                name: tag_name,
-                category: TagCategory::Place,
-                source: TagSource::System,
-                scan_id: Some(self.id().to_string()),
-                scan_version: Some(self.version()),
-                confidence: None,
-                start_ms: None,
-                end_ms: None,
-                note: None,
-                metadata_json: Some(metadata),
-                created_ms: chrono::Utc::now().timestamp_millis(),
-            });
-        }
-        Ok(tags)
+        Ok(matching_places(&points, ctx.places)
+            .into_iter()
+            .map(|place| place_tag(place, Some(ctx.segment.id.clone()), None))
+            .collect())
     }
 }
 

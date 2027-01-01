@@ -7,6 +7,9 @@ import {
   type UserApplicableTag,
 } from "../../ipc/tags";
 import { type TripCoverage, tripTimelapseCoverage } from "../../ipc/timelapse";
+import { type AviOriginal, listAviOriginals } from "../../ipc/library";
+import { avisToRemake, removableAvis, sumAvis } from "../../utils/aviOriginals";
+import { describeMissing, isComplete } from "../../utils/timelapseCoverage";
 import { useStore } from "../../state/store";
 import type { Segment, Tag, Trip } from "../../types/model";
 import type { DeleteItem, DeleteKind } from "../../utils/deletePlan";
@@ -28,6 +31,10 @@ import {
 import { keepVisible, selectionRange } from "../../utils/tripSelection";
 import { plural } from "../../utils/tripSummary";
 import { ConfirmDeleteDialog } from "./ConfirmDeleteDialog";
+import { ConfirmTagDialog } from "./ConfirmTagDialog";
+import { planTagChange, type TagPlan } from "../../utils/tagPlan";
+import { RemakeVideosDialog } from "./RemakeVideosDialog";
+import { RemoveAvisDialog } from "./RemoveAvisDialog";
 import { TagBadge } from "./TagBadge";
 
 const LENGTHS = [1, 2, 5, 10, 30];
@@ -82,8 +89,15 @@ export function ManageView() {
     kind: DeleteKind;
     items: DeleteItem[];
   } | null>(null);
+  const [avis, setAvis] = useState<AviOriginal[]>([]);
+  const [removingAvis, setRemovingAvis] = useState(false);
+  const [remaking, setRemaking] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [tagging, setTagging] = useState<{
+    tag: UserApplicableTag;
+    add: boolean;
+    plan: TagPlan;
+  } | null>(null);
 
   async function refreshTags() {
     setTags(await getAllTags());
@@ -112,6 +126,17 @@ export function ManageView() {
     };
   }, [trips, jobs]);
 
+  // Imports and deletes change the trips, and the AVI dialogs close when done.
+  useEffect(() => {
+    let active = true;
+    listAviOriginals()
+      .then((all) => active && setAvis(all))
+      .catch((e) => console.error("listAviOriginals failed", e));
+    return () => {
+      active = false;
+    };
+  }, [trips, removingAvis, remaking]);
+
   const tagsBySegment = useMemo(() => {
     const map = new Map<string, Tag[]>();
     for (const tag of tags) {
@@ -119,6 +144,14 @@ export function ManageView() {
       const list = map.get(tag.segmentId);
       if (list) list.push(tag);
       else map.set(tag.segmentId, [tag]);
+    }
+    return map;
+  }, [tags]);
+  const tagsByTrip = useMemo(() => {
+    const map = new Map<string, Tag[]>();
+    for (const tag of tags) {
+      if (tag.segmentId || !tag.tripId) continue;
+      map.set(tag.tripId, [...(map.get(tag.tripId) ?? []), tag]);
     }
     return map;
   }, [tags]);
@@ -134,12 +167,13 @@ export function ManageView() {
       buildManageRows(
         trips,
         tagsBySegment,
+        tagsByTrip,
         scans,
         filter,
         reclaimable ? reclaimableIds : null,
         sort,
       ),
-    [trips, tagsBySegment, scans, filter, reclaimable, reclaimableIds, sort],
+    [trips, tagsBySegment, tagsByTrip, scans, filter, reclaimable, reclaimableIds, sort],
   );
   const clipFilter = filtersClips(filter);
   const filtered =
@@ -235,19 +269,19 @@ export function ManageView() {
     i.segments.filter((s) => !s.isTombstone),
   );
 
-  async function changeTag(name: string, add: boolean) {
-    setBusy(true);
-    setError(null);
-    try {
-      const ids = tickedClips.map((s) => s.id);
-      await (add ? addUserTag(ids, name) : removeUserTag(ids, name));
-      await refreshTags();
-      await refreshTripTagCounts();
-    } catch (e) {
-      setError(`Couldn't change the tag: ${String(e)}`);
-    } finally {
-      setBusy(false);
-    }
+  function askTagChange(tag: UserApplicableTag, add: boolean) {
+    // Fixed at open, so what is confirmed is what gets changed.
+    const plan = planTagChange(items, tagsBySegment, tag.name, add);
+    setTagging({ tag, add, plan });
+  }
+
+  async function changeTag() {
+    if (!tagging) return;
+    const { tag, add, plan } = tagging;
+    await (add ? addUserTag : removeUserTag)(plan.changing, tag.name);
+    // The change is made, so a failed refresh isn't a failed change.
+    refreshTags().catch((e) => setError(String(e)));
+    void refreshTripTagCounts();
   }
 
   function watchClip(trip: Trip, clip: Segment) {
@@ -280,10 +314,52 @@ export function ManageView() {
         <h1 className="text-lg font-semibold">Manage</h1>
         <p className="text-xs text-neutral-500">
           Tick trips to delete or tag them whole, or open a trip with ▸ to pick
-          single segments. Shift-click ticks a range. Nothing is deleted until you
+          single segments. Shift-click ticks a range. Nothing changes until you
           confirm.
         </p>
       </header>
+
+      {avis.some((a) => a.tooShort) && (
+        <div className="flex items-center gap-3 border-b border-amber-900 bg-amber-950/60 px-4 py-2 text-xs text-amber-200">
+          <span>
+            {plural(avis.filter((a) => a.tooShort).length, "video")} in your
+            library {avis.filter((a) => a.tooShort).length === 1 ? "is" : "are"}{" "}
+            probably too short. An older version of Trip Viewer stopped at the
+            first damaged spot in a recording. The AVI files still have the
+            rest, so Trip Viewer can make the videos again. Don&apos;t delete
+            these trips before that, because the AVI files would go too.
+          </span>
+          <button
+            onClick={() => setRemaking(true)}
+            className="ml-auto shrink-0 rounded-md bg-amber-700 px-3 py-1 text-white hover:bg-amber-600"
+          >
+            Make videos again…
+          </button>
+        </div>
+      )}
+
+      {avis.length > 0 && (
+        <div className="flex items-center gap-3 border-b border-neutral-800 px-4 py-2 text-xs text-neutral-400">
+          <span>
+            {plural(avis.length, "original AVI file")} from your camera{" "}
+            {avis.length === 1 ? "takes" : "take"} up{" "}
+            {formatBytes(sumAvis(avis).bytes)}.{" "}
+            {removableAvis(avis).length > 0
+              ? "Trip Viewer plays the MP4 copies it made, so you can remove the AVI files without losing any trips."
+              : avis.some((a) => a.video)
+                ? "Keep them until Trip Viewer has made the videos again."
+                : `Trip Viewer has no MP4 of ${avis.length === 1 ? "it, so it" : "them, so they"} can only be deleted by hand, from the "AVI originals" folder.`}
+          </span>
+          {removableAvis(avis).length > 0 && (
+            <button
+              onClick={() => setRemovingAvis(true)}
+              className="ml-auto shrink-0 rounded-md border border-neutral-700 px-3 py-1 text-neutral-300 hover:bg-neutral-800"
+            >
+              Remove AVI files…
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center gap-2 border-b border-neutral-800 px-4 py-2 text-xs">
         <input
@@ -382,15 +458,13 @@ export function ManageView() {
                   ref={(el) => {
                     if (el) el.indeterminate = ticked.size > 0 && !allTicked;
                   }}
-                  disabled={!filtered || all.length === 0 || allBlocked}
+                  disabled={all.length === 0 || allBlocked}
                   title={
-                    !filtered
-                      ? "Set a filter first, so this can't tick your whole library"
-                      : allBlocked
-                        ? "Clear the current ticks first"
-                        : clipFilter
+                    allBlocked
+                      ? "Clear the current ticks first"
+                      : clipFilter
                         ? `Tick all ${plural(all.length, "matching segment")}`
-                        : `Tick all ${plural(all.length, "trip")} shown`
+                        : `Tick all ${plural(all.length, "trip")}${filtered ? " shown" : ""}`
                   }
                   onChange={() =>
                     (clipFilter ? setClipIds : setTripIds)(
@@ -426,6 +500,7 @@ export function ManageView() {
                 anyTripTicked={tripIds.size > 0}
                 clipIds={clipIds}
                 tagsBySegment={tagsBySegment}
+                tripTags={tagsByTrip.get(row.trip.id) ?? NO_TAGS}
                 onToggleOpen={() =>
                   setManage({ expanded: toggled(expanded, row.trip.id) })
                 }
@@ -486,14 +561,14 @@ export function ManageView() {
               <TagMenu
                 label="Add tag"
                 tags={userTags}
-                disabled={busy || tickedClips.length === 0}
-                onPick={(name) => void changeTag(name, true)}
+                disabled={tickedClips.length === 0}
+                onPick={(tag) => askTagChange(tag, true)}
               />
               <TagMenu
                 label="Remove tag"
                 tags={userTags}
-                disabled={busy || tickedClips.length === 0}
-                onPick={(name) => void changeTag(name, false)}
+                disabled={tickedClips.length === 0}
+                onPick={(tag) => askTagChange(tag, false)}
               />
               {clipIds.size > 0 ? (
                 <button
@@ -528,6 +603,28 @@ export function ManageView() {
         )}
       </footer>
 
+      {tagging && (
+        <ConfirmTagDialog
+          {...tagging}
+          onConfirm={changeTag}
+          onClose={() => setTagging(null)}
+        />
+      )}
+      {remaking && (
+        <RemakeVideosDialog
+          avis={avisToRemake(avis)}
+          onClose={() => setRemaking(false)}
+        />
+      )}
+      {removingAvis && (
+        <RemoveAvisDialog
+          avis={avis}
+          onClose={() => {
+            setRemovingAvis(false);
+            void useStore.getState().refreshLibrarySummary();
+          }}
+        />
+      )}
       {deleting && (
         <ConfirmDeleteDialog
           kind={deleting.kind}
@@ -579,7 +676,7 @@ function TagMenu({
   label: string;
   tags: UserApplicableTag[];
   disabled: boolean;
-  onPick: (name: string) => void;
+  onPick: (tag: UserApplicableTag) => void;
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -608,7 +705,7 @@ function TagMenu({
               key={t.name}
               onClick={() => {
                 setOpen(false);
-                onPick(t.name);
+                onPick(t);
               }}
               title={t.description}
               className="flex w-full items-center gap-2 px-3 py-1 text-left text-neutral-200 hover:bg-neutral-800"
@@ -644,12 +741,14 @@ function TimelapseCell({
   return (
     <span
       className={
-        done === coverage.expected ? "text-emerald-300" : "text-neutral-400"
+        isComplete(coverage) ? "text-emerald-300" : "text-neutral-400"
       }
       title={
-        done === coverage.expected
+        isComplete(coverage)
           ? "Complete: the originals can go without losing the trip"
-          : "Missing or out of date: the originals are the only full copy"
+          : done === coverage.expected
+            ? `The originals are the only full copy. ${describeMissing(coverage).join(". ")}.`
+            : "Missing or out of date: the originals are the only full copy"
       }
     >
       {done}/{coverage.expected}
@@ -668,6 +767,7 @@ function TripRows({
   anyTripTicked,
   clipIds,
   tagsBySegment,
+  tripTags,
   onToggleOpen,
   onTickTrip,
   onTickClip,
@@ -686,6 +786,7 @@ function TripRows({
   anyTripTicked: boolean;
   clipIds: Set<string>;
   tagsBySegment: Map<string, Tag[]>;
+  tripTags: Tag[];
   onToggleOpen: () => void;
   onTickTrip: (e: { nativeEvent: Event }) => void;
   onTickClip: (e: { nativeEvent: Event }, id: string) => void;
@@ -765,7 +866,10 @@ function TripRows({
                   : plural(row.totalClips, "segment")}
               </span>
             )}
-            {clipFilter && (
+            {tripTags.map((tag) => (
+              <TagBadge key={tag.id ?? tag.name} tag={tag} compact />
+            ))}
+            {clipFilter && clips.length > 0 && (
               <button
                 disabled={anyTripTicked}
                 onClick={() =>

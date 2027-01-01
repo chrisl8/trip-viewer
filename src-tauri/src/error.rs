@@ -50,6 +50,15 @@ pub enum AppError {
     #[error("not deleted, {0} of these segments are marked Keep")]
     KeptClips(usize),
 
+    /// An SD import takes every clip on the card and deletes it there, so it
+    /// would do that to the open library's own files.
+    #[error("Your library is on the SD card you're importing from (\"{card}\"). Importing moves videos off the card, so the library has to be somewhere else, such as on your computer. Click the folder name above to open or create a library there, then import again. Nothing was changed.")]
+    LibraryOnCard { card: String },
+
+    /// The same problem the other way round.
+    #[error("The SD card \"{card}\" is inside your library's folder. Click the folder name above to open or create a library somewhere else, then import again. Nothing was changed.")]
+    CardInLibrary { card: String },
+
     /// A command that operates on the active archive was invoked while
     /// no archive is open. The frontend's empty state catches this and
     /// prompts the user to open an archive.

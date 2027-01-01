@@ -16,7 +16,6 @@
 //!    dominates the throughput win and failure modes (NVENC session-
 //!    limit, fragmented disk reads) get harder to diagnose.
 
-use std::process::Command;
 
 use crate::timelapse::ffmpeg::Encoder;
 
@@ -37,7 +36,8 @@ pub fn detect_recommended_concurrency(encoder: Encoder) -> usize {
     let raw = match encoder {
         Encoder::HevcNvenc { .. } => detect_nvenc_concurrency(),
         Encoder::LibX265 => detect_libx265_concurrency(),
-        // TODO when VideoToolbox/AMF/QSV land — each has its own
+        Encoder::HevcAmf | Encoder::HevcQsv | Encoder::HevcVaapi { .. } => 1,
+        // TODO when VideoToolbox lands — it has its own
         // session/queue characteristics worth modeling here.
     };
     let encoder_capped = raw.clamp(1, MAX_CONCURRENCY);
@@ -92,7 +92,7 @@ fn detect_libx265_concurrency() -> usize {
 /// of the first line. Returns `None` if the binary is missing, exits
 /// non-zero, or produces output we can't parse.
 fn probe_nvidia_gpu_name() -> Option<String> {
-    let out = silent_command("nvidia-smi").arg("-L").output().ok()?;
+    let out = crate::outside_program::command("nvidia-smi").arg("-L").output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -141,23 +141,6 @@ fn classify_nvidia_gpu(name: &str) -> usize {
     // intentional: VRAM is the limiting reagent and we'd rather under-
     // utilize a 24 GB 4090 than OOM an 8 GB 3060.
     2
-}
-
-/// Spawn a child process without flashing a console window on Windows.
-/// Mirrors `ffmpeg::ffmpeg_command` — kept local so this module stays
-/// independent of the ffmpeg invocation path.
-#[cfg(windows)]
-fn silent_command(program: &str) -> Command {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut cmd = Command::new(program);
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd
-}
-
-#[cfg(not(windows))]
-fn silent_command(program: &str) -> Command {
-    Command::new(program)
 }
 
 /// Total physical RAM in bytes. Returns `None` on probe failure or on

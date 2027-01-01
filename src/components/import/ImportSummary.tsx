@@ -1,6 +1,26 @@
 import { useStore } from "../../state/store";
 import { scanFolder } from "../../ipc/scanner";
 import { formatBytes } from "../../utils/format";
+import { plural } from "../../utils/tripSummary";
+import type { SourceResult } from "../../types/import";
+
+/** After an events-only import, what someone would lose by clearing the card. */
+function LeftOnCard({ source }: { source: SourceResult }) {
+  const left = [
+    source.clipsLeft > 0 && plural(source.clipsLeft, "clip"),
+    source.photosLeft > 0 && plural(source.photosLeft, "photo"),
+  ].filter(Boolean);
+  if (left.length === 0) return null;
+  const one = source.clipsLeft + source.photosLeft === 1;
+  return (
+    <p className="mt-2 text-xs text-yellow-400">
+      {left.join(" and ")} {one ? "is" : "are"} still on the card and not in your
+      library, because you chose to import only events. To keep{" "}
+      {one ? "it" : "them"}, import again without that option before you format
+      the card or the camera records over {one ? "it" : "them"}.
+    </p>
+  );
+}
 
 export function ImportSummary() {
   const importStatus = useStore((s) => s.importStatus);
@@ -37,7 +57,13 @@ export function ImportSummary() {
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
       <div className="w-full max-w-md rounded-lg border border-neutral-700 bg-neutral-900 p-6">
         <h2 className="mb-4 text-lg font-semibold text-neutral-100">
-          Import Complete
+          {result.sources.some((src) => src.error)
+            ? "Import Didn't Finish"
+            : result.sources.some((src) => src.unreadable.length > 0)
+              ? "Import Finished With Problems"
+              : result.sources.some((src) => src.eventsOnly)
+                ? "Events Imported"
+                : "Import Complete"}
         </h2>
 
         <div className="space-y-3">
@@ -60,7 +86,11 @@ export function ImportSummary() {
               {src.error ? (
                 <div className="text-red-400">{src.error}</div>
               ) : src.noFiles ? (
-                <div className="text-neutral-500">No files found</div>
+                <div className="text-neutral-500">
+                  {src.eventsOnly && src.clipsLeft > 0
+                    ? "No events found, so nothing was imported"
+                    : "No files found"}
+                </div>
               ) : (
                 <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
                   <span className="text-neutral-400">Files staged</span>
@@ -75,6 +105,18 @@ export function ImportSummary() {
                     <>
                       <span className="text-neutral-400">Duplicates skipped</span>
                       <span className="text-neutral-200">{src.dupsSkipped}</span>
+                    </>
+                  )}
+                  {src.avisKept > 0 && (
+                    <>
+                      <span className="text-neutral-400">Original AVI files kept</span>
+                      <span className="text-neutral-200">{src.avisKept}</span>
+                    </>
+                  )}
+                  {src.unfinishedTrashed > 0 && (
+                    <>
+                      <span className="text-neutral-400">Unfinished clips moved to trash</span>
+                      <span className="text-neutral-200">{src.unfinishedTrashed}</span>
                     </>
                   )}
                   {src.unknownFiles > 0 && (
@@ -94,9 +136,13 @@ export function ImportSummary() {
                     </>
                   )}
                   <span className="text-neutral-400">Removed from source</span>
-                  <span className={src.sourceWiped ? "text-green-400" : "text-yellow-400"}>
-                    {src.sourceWiped ? "Yes" : "No"}
-                  </span>
+                  {src.keptOnCard ? (
+                    <span className="text-neutral-200">No, kept as you chose</span>
+                  ) : (
+                    <span className={src.sourceWiped ? "text-green-400" : "text-yellow-400"}>
+                      {src.sourceWiped ? "Yes" : src.notRemoved.length > 0 ? "Not all" : "No"}
+                    </span>
+                  )}
                   {src.filesLeft > 0 && (
                     <>
                       <span className="text-neutral-400">Other files left on card</span>
@@ -106,8 +152,53 @@ export function ImportSummary() {
                 </div>
               )}
 
+              {!src.error && src.eventsOnly && <LeftOnCard source={src} />}
+
+              {src.avisKept > 0 && (
+                <p className="mt-2 text-xs text-neutral-400">
+                  Trip Viewer plays the MP4 copies it made. Your AVI files are
+                  unchanged, in the "AVI originals" folder of your library. To
+                  free up space, you can remove them in the Manage tab.
+                </p>
+              )}
+
+              {src.unreadable.length > 0 && (
+                <div className="mt-2 text-xs text-yellow-400">
+                  <p>
+                    {src.unreadable.length === 1
+                      ? "1 item couldn't be read, so it was skipped."
+                      : `${src.unreadable.length} items couldn't be read, so they were skipped.`}{" "}
+                    Nothing was deleted from the card or folder. The card, its
+                    reader or the drive may be failing, so copy anything you
+                    want to keep to another drive soon.
+                  </p>
+                  <ul className="mt-1 max-h-32 space-y-0.5 overflow-y-auto break-all text-neutral-400">
+                    {src.unreadable.map((file) => (
+                      <li key={file}>{file}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {src.notRemoved.length > 0 && (
+                <div className="mt-2 text-xs text-yellow-400">
+                  <p>
+                    {src.notRemoved.length === 1
+                      ? "1 imported file couldn't be deleted from the card."
+                      : `${src.notRemoved.length} imported files couldn't be deleted from the card.`}{" "}
+                    Nothing is lost: everything was copied and checked first.
+                    You can delete what is still on the card yourself.
+                  </p>
+                  <ul className="mt-1 max-h-32 space-y-0.5 overflow-y-auto break-all text-neutral-400">
+                    {src.notRemoved.map((file) => (
+                      <li key={file}>{file}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
               {src.warnings.length > 0 && (
-                <div className="mt-2 space-y-1">
+                <div className="mt-2 max-h-40 space-y-1 overflow-y-auto">
                   {src.warnings.map((w, i) => (
                     <div key={i} className="text-xs text-yellow-400">
                       {w}

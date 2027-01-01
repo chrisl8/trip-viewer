@@ -21,37 +21,24 @@
 //! across the gaps (see `speed_curve::restrict_curve_to_coverage`).
 
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::error::AppError;
+use crate::export::runner::parse_progress_line;
 use crate::metadata::mp4_probe::{self, KeyframeSpacing};
 use crate::timelapse::gpu_gate::{GpuGate, RunError};
 use crate::timelapse::speed_curve::{self, CurveSegment};
 use crate::timelapse::types::{Channel, FfmpegCapabilities, Tier};
 use crate::timelapse::CancelFlag;
 
-// On Windows, a GUI-subsystem process (the installed build sets
-// `windows_subsystem = "windows"`) that spawns a console child via
-// `Command::new` gets a fresh console window unless `CREATE_NO_WINDOW`
-// is set on the creation flags. Route every ffmpeg invocation in the
-// crate through this helper so the installed build runs silently.
-#[cfg(windows)]
-pub(crate) fn ffmpeg_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut cmd = Command::new(program);
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd
-}
-
-#[cfg(not(windows))]
-pub(crate) fn ffmpeg_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
-    Command::new(program)
-}
+// Every ffmpeg in the crate is started through this.
+pub(crate) use crate::outside_program::command as ffmpeg_command;
 
 /// macOS only: returns true if the file at `path` has the
 /// `com.apple.quarantine` extended attribute. Files downloaded from
@@ -152,11 +139,55 @@ pub fn probe_ffmpeg(path: &str) -> Result<FfmpegCapabilities, AppError> {
         ));
     }
 
+    let additional_encoder = if nvenc_hevc {
+        None
+    } else {
+        probe_additional_encoder(path, &encoders_text)
+    };
+
     Ok(FfmpegCapabilities {
+        hardware_encoder: additional_encoder.map(|encoder| encoder.as_str().to_string()),
+        additional_encoder,
         version: version_line,
         nvenc_hevc,
         scale_cuda,
     })
+}
+
+pub(crate) fn probe_additional_encoder(path: &str, listing: &str) -> Option<Encoder> {
+    let listed = |encoder: Encoder| listing.lines().any(|line| {
+        line.split_whitespace().nth(1) == Some(encoder.as_str())
+    });
+    let candidates: Vec<Encoder> = if cfg!(target_os = "linux") {
+        let mut nodes: Vec<_> = fs::read_dir("/sys/class/drm").into_iter().flatten()
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let node = entry.file_name().to_str()?.strip_prefix("renderD")?.parse().ok()?;
+                let vendor = fs::read_to_string(entry.path().join("device/vendor")).ok()?;
+                matches!(vendor.trim(), "0x8086" | "0x1002").then_some(node)
+            }).collect();
+        nodes.sort_unstable();
+        nodes.into_iter().map(|node| Encoder::HevcVaapi { node }).collect()
+    } else if cfg!(windows) {
+        vec![Encoder::HevcAmf, Encoder::HevcQsv]
+    } else {
+        Vec::new()
+    };
+    candidates.into_iter().filter(|encoder| listed(*encoder))
+        .find(|&encoder| verify_additional_encoder(path, encoder))
+}
+
+fn verify_additional_encoder(path: &str, encoder: Encoder) -> bool {
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut cmd = ffmpeg_command(path);
+    apply_loglevel_flags(&mut cmd);
+    apply_input_flags(&mut cmd, encoder, false);
+    let filter = speed_curve::compose_window_filter("scale", 8);
+    cmd.args(["-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30:duration=1",
+        "-filter_complex", &encoder.output_filter(filter), "-map", "[out]", "-an"]);
+    apply_encoder_flags(&mut cmd, encoder, Some(1));
+    cmd.args(["-f", "null", "-"]);
+    run_ffmpeg_with_deadline(&mut cmd, &cancel, Some(Duration::from_secs(10))).is_ok()
 }
 
 fn has_filter(path: &str, name: &str) -> bool {
@@ -248,6 +279,9 @@ pub enum Encoder {
         /// between GPU decode and encode was just as fast (4K, RTX 3080 Ti).
         scale_cuda: bool,
     },
+    HevcAmf,
+    HevcQsv,
+    HevcVaapi { node: u32 },
     LibX265,
 }
 
@@ -255,6 +289,9 @@ impl Encoder {
     pub fn as_str(&self) -> &'static str {
         match self {
             Encoder::HevcNvenc { .. } => "hevc_nvenc",
+            Encoder::HevcAmf => "hevc_amf",
+            Encoder::HevcQsv => "hevc_qsv",
+            Encoder::HevcVaapi { .. } => "hevc_vaapi",
             Encoder::LibX265 => "libx265",
         }
     }
@@ -268,15 +305,28 @@ impl Encoder {
         }
     }
 
-    pub fn uses_gpu(&self) -> bool {
+    pub fn uses_nvenc(&self) -> bool {
         matches!(self, Encoder::HevcNvenc { .. })
+    }
+
+    pub fn has_cpu_retry(self) -> bool {
+        matches!(self, Encoder::HevcAmf | Encoder::HevcQsv | Encoder::HevcVaapi { .. })
+    }
+
+    fn output_filter(self, filter: String) -> String {
+        if matches!(self, Encoder::HevcVaapi { .. }) {
+            // Upload only the final CPU-scaled frames for VA-API encoding.
+            filter.replace("[out]", ",format=nv12,hwupload[out]")
+        } else {
+            filter
+        }
     }
 
     pub fn pick(caps: &FfmpegCapabilities) -> Self {
         if caps.nvenc_hevc {
             Encoder::HevcNvenc { scale_cuda: caps.scale_cuda }
         } else {
-            Encoder::LibX265
+            caps.additional_encoder.unwrap_or(Encoder::LibX265)
         }
     }
 }
@@ -331,6 +381,15 @@ pub struct EncodeArgs<'a> {
     pub software_input: bool,
     /// Holds GPU encodes back while VRAM is short. Unused on the CPU path.
     pub gpu_gate: &'a GpuGate<'a>,
+    /// Told how much of this encode is finished, from 0 to 1.
+    pub progress: &'a OnProgress<'a>,
+}
+
+pub type OnProgress<'a> = dyn Fn(f64) + Sync + 'a;
+
+/// How long the finished video plays, in seconds.
+fn output_length(curve: &[CurveSegment]) -> f64 {
+    curve.iter().map(|s| (s.concat_end - s.concat_start).max(0.0) / f64::from(s.rate.max(1))).sum()
 }
 
 /// Encode one (trip, tier, channel) output. Blocks until the encode
@@ -389,6 +448,7 @@ pub fn encode_trip_channel(
         cpu_pool_threads: args.cpu_pool_threads,
         software_input: args.software_input,
         gpu_gate: args.gpu_gate,
+        progress: args.progress,
     };
 
     let encode_result = if args.curve.len() <= 1 {
@@ -420,8 +480,12 @@ pub fn encode_trip_channel(
 ///
 /// All `outputs` must have the same sources. Nothing is put in place until
 /// every encode has succeeded, so on failure the caller can still encode
-/// them one by one.
-pub fn encode_shared(outputs: &[EncodeArgs<'_>], cancel: &CancelFlag) -> Result<(), AppError> {
+/// them one by one. `progress` covers all of them together.
+pub fn encode_shared(
+    outputs: &[EncodeArgs<'_>],
+    cancel: &CancelFlag,
+    progress: &OnProgress<'_>,
+) -> Result<(), AppError> {
     // Windows allows about 32,000 characters for a whole command line.
     const MAX_FILTER_LEN: usize = 20_000;
 
@@ -460,7 +524,9 @@ pub fn encode_shared(outputs: &[EncodeArgs<'_>], cancel: &CancelFlag) -> Result<
                 apply_encoder_flags(&mut cmd, o.encoder, o.cpu_pool_threads);
                 cmd.arg(temp);
             }
-            run_encode(cmd, first.encoder, first.gpu_gate, cancel)
+            // With several outputs, ffmpeg reports the one that is furthest.
+            let length = curves.iter().map(|c| output_length(c)).fold(0.0, f64::max);
+            run_encode(cmd, first.encoder, first.gpu_gate, cancel, length, progress)
         })
         .and_then(|()| {
             for (o, temp) in outputs.iter().zip(&temp_paths) {
@@ -514,7 +580,7 @@ fn encode_single_shot(args: &EncodeArgs<'_>, cancel: &CancelFlag) -> Result<Path
     // rate determines the speed factor.
     let rate = args.curve.first().map(|s| s.rate).unwrap_or(1);
     let scale_filter = args.encoder.scale_filter(args.software_input);
-    let filter = speed_curve::compose_window_filter(scale_filter, rate);
+    let filter = args.encoder.output_filter(speed_curve::compose_window_filter(scale_filter, rate));
 
     let mut cmd = ffmpeg_command(args.ffmpeg_path);
     apply_loglevel_flags(&mut cmd);
@@ -537,7 +603,8 @@ fn encode_single_shot(args: &EncodeArgs<'_>, cancel: &CancelFlag) -> Result<Path
 
     cmd.arg(args.output_path);
 
-    let result = run_encode(cmd, args.encoder, args.gpu_gate, cancel);
+    let length = output_length(args.curve);
+    let result = run_encode(cmd, args.encoder, args.gpu_gate, cancel, length, args.progress);
     let _ = fs::remove_file(&source_path);
 
     match result {
@@ -595,6 +662,8 @@ fn encode_multi_window(args: &EncodeArgs<'_>, cancel: &CancelFlag) -> Result<Pat
     // Each path comes with how long it should play.
     let mut window_paths: Vec<(PathBuf, f64)> = Vec::with_capacity(args.curve.len());
     let mut window_err: Option<AppError> = None;
+    let total_length = output_length(args.curve);
+    let mut finished_length = 0.0;
     for (i, seg) in args.curve.iter().enumerate() {
         let mut duration = (seg.concat_end - seg.concat_start).max(0.0);
         // Skip a window that starts at/after the real source end, and
@@ -616,6 +685,10 @@ fn encode_multi_window(args: &EncodeArgs<'_>, cancel: &CancelFlag) -> Result<Pat
             continue;
         }
         let window_path = args.scratch_dir.join(format!("__multi_window_{i}.mp4"));
+        let window_length = duration / f64::from(seg.rate);
+        let on_window = |fraction: f64| {
+            (args.progress)((finished_length + fraction * window_length) / total_length);
+        };
         match encode_window(
             &source_path,
             seg.concat_start,
@@ -629,8 +702,12 @@ fn encode_multi_window(args: &EncodeArgs<'_>, cancel: &CancelFlag) -> Result<Pat
             args.cpu_pool_threads,
             args.gpu_gate,
             cancel,
+            &on_window,
         ) {
-            Ok(()) => window_paths.push((window_path, duration / f64::from(seg.rate))),
+            Ok(()) => {
+                finished_length += window_length;
+                window_paths.push((window_path, window_length));
+            }
             Err(e) => {
                 window_err = Some(e);
                 break;
@@ -732,13 +809,14 @@ fn encode_window(
     cpu_pool_threads: Option<usize>,
     gpu_gate: &GpuGate<'_>,
     cancel: &CancelFlag,
+    progress: &OnProgress<'_>,
 ) -> Result<(), AppError> {
     if output.exists() {
         let _ = fs::remove_file(output);
     }
 
     let scale_filter = encoder.scale_filter(software_input);
-    let filter = speed_curve::compose_window_filter(scale_filter, rate);
+    let filter = encoder.output_filter(speed_curve::compose_window_filter(scale_filter, rate));
 
     let mut cmd = ffmpeg_command(ffmpeg_path);
     apply_loglevel_flags(&mut cmd);
@@ -767,7 +845,8 @@ fn encode_window(
 
     cmd.arg(output);
 
-    match run_encode(cmd, encoder, gpu_gate, cancel) {
+    let length = window_duration_s / f64::from(rate);
+    match run_encode(cmd, encoder, gpu_gate, cancel, length, progress) {
         Ok(()) => Ok(()),
         Err(e) => {
             if output.exists() {
@@ -856,8 +935,19 @@ fn apply_loglevel_flags(cmd: &mut Command) {
 /// Decode on the GPU when encoding there. Frames only stay in GPU memory
 /// if `scale_cuda` is going to resize them.
 fn apply_input_flags(cmd: &mut Command, encoder: Encoder, software_input: bool) {
-    if !encoder.uses_gpu() || software_input {
-        return;
+    match encoder {
+        Encoder::HevcVaapi { node } => {
+            cmd.args(["-init_hw_device", &format!("vaapi=tv:/dev/dri/renderD{node}"),
+                "-filter_hw_device", "tv"]);
+            return;
+        }
+        Encoder::HevcQsv => {
+            cmd.args(["-init_hw_device", "d3d11va=tv_intel:,vendor_id=0x8086",
+                "-init_hw_device", "qsv=tv_qsv@tv_intel"]);
+            return;
+        }
+        Encoder::HevcNvenc { .. } if !software_input => {}
+        _ => return,
     }
     cmd.args(["-hwaccel", "cuda"]);
     if encoder.scale_filter(software_input) == "scale_cuda" {
@@ -908,6 +998,17 @@ fn apply_encoder_flags(cmd: &mut Command, encoder: Encoder, cpu_pool_threads: Op
                 .arg("-cq")
                 .arg("26");
         }
+        Encoder::HevcAmf => {
+            cmd.args(["-c:v", "hevc_amf", "-usage", "transcoding", "-quality", "balanced",
+                "-rc", "cqp", "-qp_i", "26", "-qp_p", "26", "-pix_fmt", "nv12"]);
+        }
+        Encoder::HevcQsv => {
+            cmd.args(["-c:v", "hevc_qsv", "-preset", "medium", "-global_quality", "26",
+                "-pix_fmt", "nv12"]);
+        }
+        Encoder::HevcVaapi { .. } => {
+            cmd.args(["-c:v", "hevc_vaapi", "-qp", "26"]);
+        }
         Encoder::LibX265 => {
             // x265's `pools=N` sizes the encoder's internal worker
             // pool. Without it, every ffmpeg spawns x265 with all-cores;
@@ -938,16 +1039,27 @@ fn apply_encoder_flags(cmd: &mut Command, encoder: Encoder, cpu_pool_threads: Op
 /// Run an encode command, going through the GPU memory gate when the
 /// encoder uses the GPU. Relaunching the same command is safe because
 /// `-y` overwrites whatever a failed attempt left behind.
+/// `length_s` is how long the result plays, to turn ffmpeg's position into
+/// a fraction for `progress`.
 fn run_encode(
     mut cmd: Command,
     encoder: Encoder,
     gpu_gate: &GpuGate<'_>,
     cancel: &CancelFlag,
+    length_s: f64,
+    progress: &OnProgress<'_>,
 ) -> Result<(), AppError> {
-    if encoder.uses_gpu() {
-        gpu_gate.run(cancel, || run_ffmpeg_with_cancel(&mut cmd, cancel))
+    cmd.args(["-progress", "pipe:1"]);
+    let report = |position_s: f64| {
+        if length_s > 0.0 {
+            progress((position_s / length_s).clamp(0.0, 1.0));
+        }
+    };
+    let mut launch = || run_ffmpeg(&mut cmd, cancel, None, Some(&report));
+    if encoder.uses_nvenc() {
+        gpu_gate.run(cancel, launch)
     } else {
-        Ok(run_ffmpeg_with_cancel(&mut cmd, cancel)?)
+        Ok(launch()?)
     }
 }
 
@@ -958,7 +1070,8 @@ fn run_encode(
 /// matched by the worker to distinguish cancel from a real failure.
 /// On non-zero exit the error carries the last 8 lines of stderr.
 ///
-/// The child's stdout is wired to /dev/null and stderr is piped into
+/// The child's stdout is wired to /dev/null (`run_ffmpeg` can read progress
+/// from it instead) and stderr is piped into
 /// a `drain_to_tail` reader thread; this caps captured stderr at
 /// 64 KB regardless of how chatty the child gets, which is the fix
 /// for the parent-process OOM that hit when CUDA exhaustion made
@@ -972,8 +1085,20 @@ fn run_ffmpeg_with_deadline(
     cancel: &CancelFlag,
     timeout: Option<Duration>,
 ) -> Result<(), RunError> {
+    run_ffmpeg(cmd, cancel, timeout, None)
+}
+
+/// `on_position` gets the output position in seconds about twice a second.
+/// It needs `-progress pipe:1` on the command.
+fn run_ffmpeg(
+    cmd: &mut Command,
+    cancel: &CancelFlag,
+    timeout: Option<Duration>,
+    on_position: Option<&dyn Fn(f64)>,
+) -> Result<(), RunError> {
     let started = Instant::now();
-    cmd.stdout(Stdio::null()).stderr(Stdio::piped());
+    cmd.stdout(if on_position.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stderr(Stdio::piped());
 
     let mut child = cmd
         .spawn()
@@ -984,6 +1109,19 @@ fn run_ffmpeg_with_deadline(
         .stderr
         .take()
         .map(|s| thread::spawn(move || drain_to_tail(s, STDERR_TAIL_BYTES)));
+
+    // Read all the time, or ffmpeg would stall on a full pipe.
+    let position_ms = Arc::new(AtomicU64::new(0));
+    if let Some(stdout) = child.stdout.take() {
+        let position_ms = position_ms.clone();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Some(s) = parse_progress_line(&line) {
+                    position_ms.store((s * 1000.0) as u64, Ordering::Relaxed);
+                }
+            }
+        });
+    }
 
     // Poll for exit or cancel. 500ms is a compromise between cancel
     // responsiveness and CPU wakeups — the worker-level progress
@@ -998,7 +1136,12 @@ fn run_ffmpeg_with_deadline(
         }
         match child.try_wait() {
             Ok(Some(_status)) => break (false, false),
-            Ok(None) => thread::sleep(Duration::from_millis(500)),
+            Ok(None) => {
+                if let Some(report) = on_position {
+                    report(position_ms.load(Ordering::Relaxed) as f64 / 1000.0);
+                }
+                thread::sleep(Duration::from_millis(500));
+            }
             Err(e) => {
                 return Err(RunError::Other(AppError::Internal(format!(
                     "error waiting on ffmpeg: {e}"
@@ -1091,6 +1234,49 @@ mod tests {
     }
 
     #[test]
+    fn additional_encoders_keep_software_input() {
+        for encoder in [Encoder::HevcAmf, Encoder::HevcQsv, Encoder::HevcVaapi { node: 129 }] {
+            let mut command = Command::new("ffmpeg");
+            apply_input_flags(&mut command, encoder, false);
+            apply_encoder_flags(&mut command, encoder, None);
+            let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
+            assert!(args.iter().any(|arg| arg == encoder.as_str()));
+            assert!(!args.iter().any(|arg| arg == "-hwaccel"));
+            assert!(encoder.has_cpu_retry());
+        }
+        let vaapi = Encoder::HevcVaapi { node: 129 };
+        assert_eq!(
+            vaapi.output_filter("[0:v]scale=1920:-2[out]".into()),
+            "[0:v]scale=1920:-2,format=nv12,hwupload[out]",
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn additional_encoder_requires_a_successful_test_encode() {
+        let dir = tempfile::tempdir().unwrap();
+        let working = fake_ffmpeg(dir.path(), r#"#!/bin/sh
+encountered_codec=
+encountered_upload=
+encountered_fixture=
+for arg do
+    case "$arg" in
+        hevc_vaapi) encountered_codec=1;;
+        *hwupload*) encountered_upload=1;;
+        testsrc2=*) encountered_fixture=1;;
+        -hwaccel) exit 1;;
+    esac
+done
+test "$encountered_codec$encountered_upload$encountered_fixture" = 111
+"#);
+        let failing = tempfile::tempdir().unwrap();
+        let unavailable = fake_ffmpeg(failing.path(), "#!/bin/sh\nexit 1\n");
+        let encoder = Encoder::HevcVaapi { node: 128 };
+        assert!(verify_additional_encoder(&working, encoder));
+        assert!(!verify_additional_encoder(&unavailable, encoder));
+    }
+
+    #[test]
     #[cfg(unix)]
     fn compiled_nvenc_without_a_usable_device_falls_back_to_cpu() {
         let dir = tempfile::tempdir().unwrap();
@@ -1180,6 +1366,19 @@ if [ "$2" = -filters ]; then exit 0; fi
     }
 
     #[test]
+    #[cfg(unix)]
+    fn an_encode_reports_how_far_it_is() {
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "echo out_time_us=N/A; echo out_time_us=2500000; sleep 1.2"]);
+        let seen = std::sync::Mutex::new(Vec::new());
+        let gate = GpuGate::new(|_| {});
+        run_encode(cmd, Encoder::LibX265, &gate, &cancel, 10.0, &|f| seen.lock().unwrap().push(f))
+            .unwrap();
+        assert_eq!(seen.lock().unwrap().last(), Some(&0.25));
+    }
+
+    #[test]
     #[ignore = "requires explicit TRIPVIEWER_TEST_FFMPEG; synthetic external encode/decode"]
     fn real_ffmpeg_renders_two_hevc_segments_at_8x() {
         let binary = std::env::var("TRIPVIEWER_TEST_FFMPEG").expect("set TRIPVIEWER_TEST_FFMPEG");
@@ -1230,6 +1429,7 @@ if [ "$2" = -filters ]; then exit 0; fi
             cpu_pool_threads: Some(1),
             software_input: true,
             gpu_gate: &GpuGate::new(|_| {}),
+            progress: &|_| {},
         };
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         encode_trip_channel(&args, &cancel).unwrap();
@@ -1306,6 +1506,7 @@ if [ "$2" = -filters ]; then exit 0; fi
                 cpu_pool_threads: None,
                 software_input: false,
                 gpu_gate: &GpuGate::new(|_| {}),
+            progress: &|_| {},
             };
             let started = Instant::now();
             let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1354,12 +1555,14 @@ if [ "$2" = -filters ]; then exit 0; fi
             cpu_pool_threads: None,
             software_input: false,
             gpu_gate: &gate,
+            progress: &|_| {},
         };
         let started = Instant::now();
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         encode_shared(
             &[args(0, Tier::Tier8x, &fixed), args(1, Tier::Tier16x, &variable)],
             &cancel,
+            &|_| {},
         )
         .unwrap();
         eprintln!("shared encode took {:?}", started.elapsed());
@@ -1375,6 +1578,8 @@ if [ "$2" = -filters ]; then exit 0; fi
     #[test]
     fn encoder_picks_nvenc_when_available() {
         let caps = FfmpegCapabilities {
+            hardware_encoder: None,
+            additional_encoder: None,
             version: "ffmpeg version 7.0".into(),
             nvenc_hevc: true,
             scale_cuda: true,
@@ -1384,6 +1589,8 @@ if [ "$2" = -filters ]; then exit 0; fi
             Encoder::HevcNvenc { scale_cuda: true }
         ));
         let caps = FfmpegCapabilities {
+            hardware_encoder: None,
+            additional_encoder: None,
             version: "ffmpeg version 7.0".into(),
             nvenc_hevc: false,
             scale_cuda: false,

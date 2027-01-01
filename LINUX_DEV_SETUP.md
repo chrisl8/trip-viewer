@@ -126,7 +126,7 @@ rm -rf ~/.cache/gstreamer-1.0
 
 ### Ubuntu / Debian
 
-This mirrors what `.github/workflows/release.yml` installs in CI:
+This mirrors what `scripts/ci-linux-deps.sh` installs in CI:
 
 ```bash
 sudo apt install -y \

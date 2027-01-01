@@ -14,6 +14,7 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::archive::{require_db, ArchiveSlot};
+use crate::avi_originals::AviSizes;
 use crate::db;
 use crate::error::AppError;
 use crate::timelapse::coverage;
@@ -21,13 +22,15 @@ use crate::timelapse::coverage;
 #[derive(Debug, Default, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryStorageSummary {
-    /// Sum of all known segment sizes plus all known timelapse output
-    /// sizes. NULLs (unknown) contribute zero.
+    /// Sum of all known segment sizes, all known timelapse output sizes and
+    /// the AVI files. NULLs (unknown) contribute zero.
     pub total_bytes: i64,
     /// Originals (segments) only. Useful for the "X GB of originals" UI.
     pub originals_bytes: i64,
     /// Timelapse outputs only. Useful for the "Y MB of archive" UI.
     pub timelapse_bytes: i64,
+    /// Untouched AVI files, kept next to the MP4s made from them.
+    pub avi_bytes: i64,
     /// Bytes that would be freed by deleting originals on every
     /// reclaimable trip (see module-level comment for the definition).
     pub reclaimable_bytes: i64,
@@ -62,6 +65,7 @@ pub(crate) fn compute_summary(
         [],
         |r| r.get(0),
     )?;
+    let avis = AviSizes::read(archive_root);
     // A finished timelapse is necessary but not sufficient; use it to
     // narrow the list before the per-trip disk check.
     let mut stmt = conn.prepare(
@@ -89,16 +93,34 @@ pub(crate) fn compute_summary(
     {
         if trip.is_complete() {
             reclaimable_bytes += size;
+            if avis.total > 0 {
+                reclaimable_bytes += avi_bytes_of(conn, &avis, &trip.trip_id)?;
+            }
             reclaimable_trip_ids.push(trip.trip_id);
         }
     }
     Ok(LibraryStorageSummary {
-        total_bytes: originals_bytes + timelapse_bytes,
+        total_bytes: originals_bytes + timelapse_bytes + avis.total,
         originals_bytes,
         timelapse_bytes,
+        avi_bytes: avis.total,
         reclaimable_bytes,
         reclaimable_trip_ids,
     })
+}
+
+/// Deleting a trip's originals takes their AVIs along.
+fn avi_bytes_of(
+    conn: &rusqlite::Connection,
+    avis: &AviSizes,
+    trip_id: &str,
+) -> Result<i64, AppError> {
+    let mut stmt =
+        conn.prepare("SELECT master_path FROM segments WHERE trip_id = ?1 AND is_tombstone = 0")?;
+    let masters = stmt
+        .query_map([trip_id], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(masters.iter().map(|m| avis.beside(m)).sum())
 }
 
 #[cfg(test)]
@@ -195,6 +217,28 @@ mod tests {
         assert_eq!(s.reclaimable_trip_ids, vec!["complete".to_string()]);
         assert_eq!(s.reclaimable_bytes, 1_000);
         assert_eq!(s.originals_bytes, 3_000);
+    }
+
+    #[test]
+    fn avis_count_towards_the_total_and_their_trip() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        let archive = TestArchive::new();
+        archive.add_trip(&conn, "t", 1, "F");
+        std::fs::remove_file(archive.0.join(TestArchive::video(1, 'F'))).unwrap();
+        let video = "19068_20260809T010000_FR_NRML_NP.mp4";
+        let master = format!("Videos/{video}");
+        conn.execute("UPDATE segments SET master_path = ?1", [&master]).unwrap();
+        crate::avi_originals::tests::add(&archive.0, &video.replace(".mp4", ".avi"), Some(video), 1);
+        let avi = crate::avi::tests::sample(1).len() as i64;
+
+        let s = compute_summary(&conn, &archive.0).unwrap();
+        assert_eq!((s.avi_bytes, s.total_bytes), (avi, 1_000 + avi));
+        assert_eq!(s.reclaimable_bytes, 0);
+
+        archive.add_all_done(&conn, "t", "F");
+        let s = compute_summary(&conn, &archive.0).unwrap();
+        assert_eq!(s.reclaimable_bytes, 1_000 + avi);
     }
 
     #[test]

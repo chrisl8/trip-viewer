@@ -1,3 +1,11 @@
+const IS_LINUX =
+  typeof navigator !== "undefined" &&
+  navigator.userAgent.includes("Linux") &&
+  !navigator.userAgent.includes("Android");
+
+const NEAR_END_S = 1;
+const MAX_LOOP_MS = 1000;
+
 /**
  * Release a `<video>` element's media pipeline immediately.
  *
@@ -19,5 +27,56 @@ export function releaseVideo(video: HTMLVideoElement): void {
  * and React won't re-apply a `src` prop it believes is unchanged.
  */
 export function restoreVideo(video: HTMLVideoElement, src: string): void {
-  if (!video.hasAttribute("src")) video.setAttribute("src", src);
+  if (!video.hasAttribute("src")) loadVideo(video, src);
+}
+
+/**
+ * Load another file. Always use this instead of setting `src`.
+ *
+ * WebKitGTK normally copies the whole file to /var/tmp while it plays, as
+ * fast as it can. After a jump it skips ahead, and once it has reached the
+ * end it goes back for the part it skipped. From then on, GStreamer's
+ * downloadbuffer says it has too little data, although everything that will
+ * be played is there. WebKit believes it and stops the camera for 0.2-0.4 s.
+ *
+ * It doesn't make that copy of a video that loops, and only reads a few
+ * seconds ahead (`updateDownloadBufferingFlag` in WebKit's
+ * MediaPlayerPrivateGStreamer.cpp). It decides while loading, so the video
+ * loops only until then. Otherwise it would never end.
+ */
+export function loadVideo(video: HTMLVideoElement, src: string): void {
+  if (IS_LINUX) {
+    video.loop = true;
+    video.addEventListener("loadeddata", () => (video.loop = false), { once: true });
+  }
+  video.setAttribute("src", src);
+}
+
+/**
+ * Move a video. Always use this instead of setting `currentTime`.
+ *
+ * Without the copy (see `loadVideo`), WebKitGTK stops a video at every jump
+ * until its buffer is full, and can take seconds to notice that it plays
+ * again. If the video has reached its end by then, WebKitGTK mistakes that for
+ * a new play() and starts it over at 0:00. It doesn't stop a video that loops
+ * (`doSeek` in the same file), so this one loops until it has arrived.
+ *
+ * That must not be done near the end: a video that arrives there would start
+ * over, and WebKitGTK never moves one that has played to its end while it
+ * loops. Such a video doesn't always have `ended` set, so its position counts,
+ * and it never loops for long.
+ */
+export function seekVideo(video: HTMLVideoElement, time: number): void {
+  const last = video.duration - NEAR_END_S;
+  if (IS_LINUX && video.currentTime < last && time < last) {
+    video.loop = true;
+    const stopLooping = () => {
+      video.loop = false;
+      clearTimeout(timer);
+      video.removeEventListener("seeked", stopLooping);
+    };
+    const timer = setTimeout(stopLooping, MAX_LOOP_MS);
+    video.addEventListener("seeked", stopLooping);
+  }
+  video.currentTime = time;
 }

@@ -61,6 +61,8 @@ The secrets are stored in `~/.trip-viewer-release`, not in the login keychain, w
 
 ## Before tagging: pre-flight check
 
+The full list is in [TESTING.md](TESTING.md#before-a-release).
+
 Two workflows run automatically on pushes to `main` and on PRs. Before tagging, `Build and test` must be green on `main`, and so must the latest `Verify updater (dry run)`, which only runs when the updater files change. A new push cancels older runs of the same workflow on that branch.
 
 **`Build and test`** compiles the app and runs clippy and all tests on Windows and Linux. It skips changes that only touch Markdown files, and it doesn't build installers. See [github.com/chrisl8/trip-viewer/actions/workflows/ci.yml](https://github.com/chrisl8/trip-viewer/actions/workflows/ci.yml).
@@ -82,6 +84,25 @@ bash scripts/mac-test.sh main
 It downloads that branch from GitHub into a temporary folder, runs clippy and all tests, checks that the Intel target compiles, and ends with `ALL MAC CHECKS PASSED`. It takes about two minutes. It needs Rust with both Apple targets and Node, but no signing secrets.
 
 Nothing starts them for a pull request, so run them before merging one, with `refs/pull/<number>/merge` in place of `main`. That runs its code under your account on the Mac that holds the signing secrets, so read a stranger's pull request first.
+
+**Playback, imports, deletes, merges and exports** in the real app aren't covered by any of the above: none of them opens it. If you have the private test footage, run these on Linux before tagging. The first plays a real trip in a virtual display, at full speed and as on slower computers, and takes about 7 minutes. The second imports a card, deletes and merges trips and exports a clip, and takes about a minute:
+
+```bash
+python3 scripts/playback-test.py
+python3 scripts/library-test.py
+```
+
+`npm run release` runs the second one by itself, and stops if it fails. They must end with `ALL PLAYBACK CHECKS PASSED` and `ALL LIBRARY CHECKS PASSED`.
+
+**Updating** libraries made by old releases is tested by `python3 scripts/update-test.py`, in about a minute. `npm run release` runs it too. It must end with `ALL UPDATE CHECKS PASSED`.
+
+**The finished AppImage and Flatpak** are tested once the draft release has them, and before you publish it, in about 4 minutes:
+
+```bash
+python3 scripts/package-test.py vX.Y.Z
+```
+
+It downloads both, and must end with `ALL PACKAGE CHECKS PASSED`. To know before tagging, build them with `bash scripts/build-appimage.sh` and `bash flatpak/build.sh`, and give it the two files.
 
 **`Verify updater (dry run)`** runs when `scripts/verify-updater.sh`, `scripts/check-signing-key.sh`, `src-tauri/tauri.conf.json` or the workflow itself changes. You can also start it by hand from the Actions tab. It makes two checks:
 
@@ -142,6 +163,16 @@ If you re-run the release Action afterwards, run this again too.
 ### Review and publish
 
 The Action creates a **draft release**. Go to [github.com/chrisl8/trip-viewer/releases](https://github.com/chrisl8/trip-viewer/releases), edit the release notes if desired, and click **Publish release**.
+
+**Credit everyone whose code is in the release.** Thank them by GitHub name next to their change, and list them under a **Contributors** heading near the top of the notes. Add new people to Contributors in the README, and to the line above its screenshot, before tagging. To see who they are:
+
+```bash
+git shortlog -sn vPREVIOUS..main
+```
+
+Commits don't always show the GitHub name, so check the pull request. Include people whose pull request was reworked instead of merged.
+
+Credit people who shared samples, tested or suggested a change too. Look through the issues for them, because the commits don't name them.
 
 The draft will have these assets attached:
 
@@ -213,7 +244,7 @@ The NSIS installer should be ~3-6 MB. If it's much larger, check that `bundle.ta
 
 ### Linux build fails on the GitHub runner
 
-The Ubuntu job in `.github/workflows/release.yml` installs `webkit2gtk-4.1`, `gstreamer1.0-libav`, `gstreamer1.0-plugins-bad`, and the rest of Tauri's Linux build deps before running `tauri-action`. If the build fails during system-dep install, check whether the base Ubuntu image version still ships WebKit2GTK 4.1 — Tauri v2 needs 4.1, not the older 4.0. As of this release we target `ubuntu-22.04`.
+The Ubuntu job in `.github/workflows/release.yml` runs `scripts/ci-linux-deps.sh`, which installs `webkit2gtk-4.1`, `gstreamer1.0-libav`, `gstreamer1.0-plugins-bad`, and the rest of Tauri's Linux build deps before running `tauri-action`. If the build fails during system-dep install, check whether the base Ubuntu image version still ships WebKit2GTK 4.1 — Tauri v2 needs 4.1, not the older 4.0. As of this release we target `ubuntu-22.04`.
 
 ### AppImage won't start on user's machine
 

@@ -333,32 +333,17 @@ fn chronologically_sequential(
     Ok(true)
 }
 
-/// Trips among `trip_ids` with no live segments. Tombstones retain metadata
-/// for deleted originals; any timelapse render they still have is the
-/// only remaining copy of that content. Rebuild is impossible for
-/// these; see `compute_archive_only_risk`.
+/// Trips among `trip_ids` whose timelapses may be the only copy of some
+/// footage, so they must not be dropped; see `compute_archive_only_risk`.
 fn load_archive_only_ids(
     conn: &Connection,
     trip_ids: &[String],
 ) -> Result<HashSet<String>, AppError> {
-    if trip_ids.is_empty() {
-        return Ok(HashSet::new());
-    }
-    let placeholders = std::iter::repeat_n("?", trip_ids.len())
-        .collect::<Vec<_>>()
-        .join(",");
-    let sql = format!(
-        "SELECT t.id FROM trips t
-         WHERE t.id IN ({placeholders})
-           AND NOT EXISTS (SELECT 1 FROM segments s WHERE s.trip_id = t.id AND s.is_tombstone = 0)"
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(trip_ids.iter()), |r| {
-        r.get::<_, String>(0)
-    })?;
     let mut out = HashSet::new();
-    for r in rows {
-        out.insert(r?);
+    for id in trip_ids {
+        if crate::timelapse::coverage::may_hold_only_copy(conn, id)? {
+            out.insert(id.clone());
+        }
     }
     Ok(out)
 }
@@ -631,7 +616,7 @@ pub fn merge_trips(
             .map(|r| format!("{} ({}/{})", r.trip_id, r.tier, r.channel))
             .collect();
         return Err(AppError::Internal(format!(
-            "merge blocked: this trip's originals are already deleted, so its timelapse \
+            "merge blocked: some or all of this trip's originals are deleted, so its timelapse \
              is the only remaining copy and can't be rebuilt — merging with the chosen \
              strategy would destroy it for: {}",
             names.join(", ")
@@ -1264,7 +1249,7 @@ fn merge_speed_curves(inputs: &[&JobRow]) -> String {
     crate::timelapse::speed_curve::serialize_curve(&merged)
 }
 
-fn rewrite_trip_id_columns(
+pub(crate) fn rewrite_trip_id_columns(
     tx: &Connection,
     primary: &str,
     absorbed: &[String],
@@ -1290,6 +1275,16 @@ fn rewrite_trip_id_columns(
         }
         tx.execute(&sql, rusqlite::params_from_iter(params_vec))?;
     }
+
+    // Both trips may have been tagged with the same place.
+    tx.execute(
+        "DELETE FROM tags
+         WHERE trip_id = ?1 AND segment_id IS NULL AND source = 'system'
+           AND id NOT IN (SELECT MIN(id) FROM tags
+                          WHERE trip_id = ?1 AND segment_id IS NULL AND source = 'system'
+                          GROUP BY scan_id, name)",
+        params![primary],
+    )?;
 
     // timelapse_jobs PK is (trip_id, tier, channel); a naive UPDATE
     // could collide if the primary already has a row for the same
@@ -1345,7 +1340,7 @@ fn rebuild_primary_trip_row(tx: &Connection, primary: &str) -> Result<(), AppErr
     Ok(())
 }
 
-fn delete_absorbed_trip_rows(tx: &Connection, absorbed: &[String]) -> Result<(), AppError> {
+pub(crate) fn delete_absorbed_trip_rows(tx: &Connection, absorbed: &[String]) -> Result<(), AppError> {
     if absorbed.is_empty() {
         return Ok(());
     }
@@ -1707,6 +1702,27 @@ mod tests {
             )
             .unwrap();
         assert_eq!(still_exists, 1, "archive-only trip must not be deleted");
+    }
+
+    /// The same when only some of the originals are gone: the timelapse is
+    /// the last copy of those.
+    #[test]
+    fn merge_blocks_discard_all_when_some_originals_are_deleted() {
+        let db = open_in_memory().unwrap();
+        let ids = ["11111111-1111-1111-1111-111111111111", "33333333-3333-3333-3333-333333333333"];
+        for (id, seg) in ids.iter().zip(["seg-a", "seg-b"]) {
+            seed_trip_with_timelapses(&db, id, seg);
+        }
+        db.lock().unwrap().execute(
+            "INSERT INTO segments (id, trip_id, start_time_ms, duration_s, master_path, is_event,
+                                   camera_kind, gps_supported, last_seen_ms, is_tombstone)
+             VALUES ('gone', ?1, 1, 60, '', 0, 'wolfBox', 1, 0, 1)",
+            [ids[1]],
+        ).unwrap();
+        let merged =
+            merge_trips(&db, parse(ids[0]), &[parse(ids[1])], TimelapseMergeStrategy::DiscardAll, None);
+        assert!(merged.is_err());
+        assert_eq!(count_jobs(&db, ids[1]), 9);
     }
 
     /// `ConcatWherePossible` only preserves tuples with full coverage.

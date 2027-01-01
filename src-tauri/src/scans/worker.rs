@@ -16,7 +16,7 @@ use tauri::{AppHandle, Emitter};
 
 use crate::db::{self, DbHandle};
 use crate::error::AppError;
-use crate::scans::{find_scan, CancelFlag, ScanContext};
+use crate::scans::{find_scan, gps_place, trip_places, CancelFlag, ScanContext};
 
 pub fn new_cancel_flag() -> CancelFlag {
     Arc::new(AtomicBool::new(false))
@@ -103,7 +103,7 @@ fn run_inner(
     trip_ids: Option<&[String]>,
 ) -> Result<(), AppError> {
     let archive_root = db.archive_root().to_path_buf();
-    let (segments, places) = {
+    let (segments, places, trips_to_tag) = {
         let conn = db
             .lock()
             .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
@@ -125,7 +125,15 @@ fn run_inner(
         // flag so we don't even hit the filesystem for them.
         segs.retain(|s| !s.is_tombstone && std::path::Path::new(&s.master_path).exists());
         let pls = db::places::list_places(&conn).unwrap_or_default();
-        (segs, pls)
+        // Always redone, whatever the scope: it only reads the saved routes.
+        let mut to_tag = Vec::new();
+        if scan_ids.iter().any(|id| id == gps_place::SCAN_ID) {
+            to_tag = trip_places::trips_to_tag(&conn)?;
+            if let Some(ids) = trip_ids {
+                to_tag.retain(|t| ids.contains(t));
+            }
+        }
+        (segs, pls, to_tag)
     };
 
     // Plan all (segment, scan) pairs upfront so `total` is accurate.
@@ -138,7 +146,7 @@ fn run_inner(
         }
     }
 
-    let total = work.len() as u64;
+    let total = (work.len() + trips_to_tag.len()) as u64;
     let _ = app.emit(
         "scan:start",
         ScanStartEvent {
@@ -220,6 +228,42 @@ fn run_inner(
                         now_ms,
                     );
                 }
+            }
+        }
+    }
+
+    // After the clips, because a place already tagged on a clip isn't
+    // repeated on its trip.
+    for trip_id in &trips_to_tag {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        if last_emit.elapsed() >= EMIT_INTERVAL {
+            let _ = app.emit(
+                "scan:progress",
+                ScanProgressEvent {
+                    total,
+                    done,
+                    failed,
+                    current_segment_id: None,
+                    current_scan_id: Some(gps_place::SCAN_ID.to_string()),
+                },
+            );
+            last_emit = Instant::now();
+        }
+        let mut conn = db
+            .lock()
+            .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
+        let tx = conn.transaction()?;
+        match trip_places::retag_trip(&tx, trip_id, &places) {
+            Ok(n) => {
+                tx.commit()?;
+                tags_emitted += n as u64;
+                done += 1;
+            }
+            Err(e) => {
+                eprintln!("[scans] place tags for trip {trip_id} failed: {e}");
+                failed += 1;
             }
         }
     }

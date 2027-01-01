@@ -40,6 +40,7 @@ install -Dm755 "$target/release/tripviewer" "$app/files/bin/tripviewer"
 install -Dm644 "$repo/flatpak/$app_id.desktop" "$app/files/share/applications/$app_id.desktop"
 install -Dm644 "$repo/src-tauri/icons/128x128.png" \
   "$app/files/share/icons/hicolor/128x128/apps/$app_id.png"
+install -Dm644 "$repo/flatpak/fonts.conf" "$app/files/etc/fonts/local.conf"
 
 # Files: libraries and SD cards can be anywhere in home or on another drive,
 # and imports have to write to both.

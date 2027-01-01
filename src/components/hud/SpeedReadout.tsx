@@ -4,22 +4,20 @@ import {
   interpolateGps,
 } from "../../engine/interpolate";
 import { useStore } from "../../state/store";
-import type { GpsPoint, Segment } from "../../types/model";
+import type { GpsPoint } from "../../types/model";
 import { speedInUnit } from "../../utils/speedUnit";
 
 interface Props {
   gpsPoints: GpsPoint[];
   /** Time to interpolate at — segment-local in Original mode, concat-time in tiered. */
   interpolationTime: number;
-  activeSegment: Segment | null;
 }
 
-export function SpeedReadout({ gpsPoints, interpolationTime, activeSegment }: Props) {
+export function SpeedReadout({ gpsPoints, interpolationTime }: Props) {
   const unit = useStore((s) => s.speedUnit);
   const interp = useMemo(
-    () =>
-      activeSegment ? interpolateGps(gpsPoints, interpolationTime) : null,
-    [gpsPoints, interpolationTime, activeSegment],
+    () => interpolateGps(gpsPoints, interpolationTime),
+    [gpsPoints, interpolationTime],
   );
 
   if (!interp) return null;

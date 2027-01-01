@@ -6,9 +6,10 @@ import { useStore } from "../../state/store";
 import type { ScanError, ScanErrorKind } from "../../types/model";
 import { basename, formatBytes, formatTimestamp } from "../../utils/format";
 import { KIND_META, kindCounts } from "../../utils/issueKinds";
+import { RepairDialog } from "./RepairDialog";
 
 const GRID_COLS =
-  "grid-cols-[minmax(14rem,2fr)_6rem_10rem_6rem_minmax(12rem,3fr)_7rem]";
+  "grid-cols-[minmax(14rem,2fr)_6rem_10rem_6rem_minmax(12rem,3fr)_10rem]";
 
 type SortCol = "name" | "size" | "modified" | "type" | "reason";
 type SortDir = "asc" | "desc";
@@ -60,6 +61,8 @@ export function IssuesView() {
 
   const [filterKind, setFilterKind] = useState<ScanErrorKind | null>(null);
   const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
+  const [repairing, setRepairing] = useState<string[] | null>(null);
+  const repairable = scanErrors.filter((e) => e.repairable).map((e) => e.path);
 
   // If the active filter has no rows left (all deleted), auto-clear it.
   useEffect(() => {
@@ -138,13 +141,23 @@ export function IssuesView() {
                 } flagged`}
           </span>
         </div>
-        <button
-          onClick={onRescan}
-          className="rounded-md px-2 py-1 text-xs text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200"
-          title="Rescan the current folder"
-        >
-          ⟳ Rescan
-        </button>
+        <div className="flex items-center gap-2">
+          {repairable.length > 1 && (
+            <button
+              onClick={() => setRepairing(repairable)}
+              className="rounded-md bg-sky-900 px-2 py-1 text-xs text-sky-100 hover:bg-sky-800"
+            >
+              Attempt to repair {repairable.length} files
+            </button>
+          )}
+          <button
+            onClick={onRescan}
+            className="rounded-md px-2 py-1 text-xs text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200"
+            title="Rescan the current folder"
+          >
+            ⟳ Rescan
+          </button>
+        </div>
       </header>
 
       {scanErrors.length === 0 ? (
@@ -165,10 +178,20 @@ export function IssuesView() {
             rows={filtered}
             onSetFilter={setFilterKind}
             onDelete={onDelete}
+            onRepair={(path) => setRepairing([path])}
           />
         </>
       )}
 
+      {repairing && (
+        <RepairDialog
+          paths={repairing}
+          onClose={(repaired) => {
+            setRepairing(null);
+            if (repaired) void onRescan();
+          }}
+        />
+      )}
       {bulkConfirmOpen && (
         <BulkDeleteConfirm
           rows={filtered}
@@ -252,10 +275,12 @@ function IssuesTable({
   rows,
   onSetFilter,
   onDelete,
+  onRepair,
 }: {
   rows: ScanError[];
   onSetFilter: (k: ScanErrorKind | null) => void;
   onDelete: (path: string) => void | Promise<void>;
+  onRepair: (path: string) => void;
 }) {
   const [sortCol, setSortCol] = useState<SortCol>("name");
   const [sortDir, setSortDir] = useState<SortDir>(DEFAULT_DIR.name);
@@ -339,7 +364,11 @@ function IssuesTable({
               <div className="truncate text-neutral-300" title={e.message}>
                 {e.message}
               </div>
-              <RowActions path={e.path} onDelete={() => onDelete(e.path)} />
+              <RowActions
+                path={e.path}
+                onDelete={() => onDelete(e.path)}
+                onRepair={e.repairable ? () => onRepair(e.path) : null}
+              />
             </div>
           );
         })}
@@ -351,9 +380,12 @@ function IssuesTable({
 function RowActions({
   path,
   onDelete,
+  onRepair,
 }: {
   path: string;
   onDelete: () => void | Promise<void>;
+  /** Null if the app can't repair this file. */
+  onRepair: (() => void) | null;
 }) {
   const [copied, setCopied] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -414,6 +446,16 @@ function RowActions({
 
   return (
     <div className="flex items-center justify-end gap-1">
+      {onRepair && (
+        <button
+          type="button"
+          onClick={onRepair}
+          className={`${btn} text-sky-300`}
+          title="Attempt to repair this clip"
+        >
+          Repair
+        </button>
+      )}
       <button
         type="button"
         onClick={onReveal}

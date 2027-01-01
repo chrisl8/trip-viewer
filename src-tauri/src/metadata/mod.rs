@@ -1,3 +1,4 @@
+pub(crate) mod cache;
 pub mod mp4_probe;
 
 use crate::error::AppError;

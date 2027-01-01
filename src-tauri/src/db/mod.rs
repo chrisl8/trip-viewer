@@ -12,7 +12,11 @@ pub mod segments;
 pub mod settings;
 pub mod tags;
 pub mod timelapse_jobs;
+pub(crate) mod trip_changes;
 pub mod trip_gps;
+
+#[cfg(test)]
+mod rescan_tests;
 
 /// Bundles a per-archive SQLite connection with the archive root path it
 /// applies to. Path columns in the DB are stored *relative* to this

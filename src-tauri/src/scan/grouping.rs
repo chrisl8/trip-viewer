@@ -62,7 +62,11 @@ pub fn group(
     // and share an event_mode. This catches cases where two parsers
     // generated slightly different group_keys for what should be one segment
     // (e.g. filename clock skew pushing across a second boundary).
-    segments.sort_by_key(|(s, _)| s.start_time);
+    // An import copy starts at the same time as the original. The buckets come
+    // in random order, and the first segment gives the trip its ID, so break
+    // ties by path, which puts the original first. Timelapses do the same (see
+    // `trip_segment_info_from_conn`), so both play in the same order.
+    segments.sort_by_cached_key(|(s, _)| (s.start_time, s.channels[0].file_path.clone()));
     let segments = merge_fuzzy_neighbors(segments);
 
     let trips = merge_into_trips(segments, trip_gap_s);
@@ -392,7 +396,11 @@ pub fn find_sibling_in_listing(
         return Ok(None);
     };
 
-    let mut best: Option<(i64, PathBuf)> = None;
+    // An import copy starts at the same time as the clip it is named after, so
+    // match copies with each other first. Otherwise a copy's timelapse would
+    // show the other clip, and the copy would count as safe to delete.
+    let copy = naming::copy_number(front_path);
+    let mut best: Option<((bool, i64), PathBuf)> = None;
     // Note: don't skip when `entry.path == front_path`. When the
     // caller is asking for a channel that *equals* the anchor's
     // channel (e.g. the timelapse worker's Front job probing a
@@ -416,8 +424,9 @@ pub fn find_sibling_in_listing(
         if delta > SEGMENT_FUZZY_WINDOW_S {
             continue;
         }
-        if best.as_ref().map(|(d, _)| delta < *d).unwrap_or(true) {
-            best = Some((delta, entry.path.clone()));
+        let rank = (naming::copy_number(&entry.path) != copy, delta);
+        if best.as_ref().map(|(r, _)| rank < *r).unwrap_or(true) {
+            best = Some((rank, entry.path.clone()));
         }
     }
     Ok(best.map(|(_, p)| p))
@@ -426,6 +435,37 @@ pub fn find_sibling_in_listing(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_copies_form_their_own_segment_and_find_each_other() {
+        let names = ["F", "R", "F_1", "R_1"].map(|c| format!("NO20260103-120010-000001{c}.MP4"));
+        let listing: Vec<ListingEntry> = names
+            .iter()
+            .map(|n| ListingEntry { path: n.into(), parsed: naming::parse(n).unwrap() })
+            .collect();
+        let items = listing
+            .iter()
+            .map(|e| GroupingInput { path: e.path.clone(), parsed: e.parsed.clone() })
+            .collect();
+        let items: Vec<GroupingInput> = items;
+        // Repeated, because the order used to be random.
+        for _ in 0..20 {
+            let trips = group(items.clone(), DEFAULT_TRIP_GAP_SECONDS, Path::new("/a")).trips;
+            assert_eq!(trips[0].segments[0].channels[0].file_path, names[0]);
+        }
+        let trips = group(items, DEFAULT_TRIP_GAP_SECONDS, Path::new("/a")).trips;
+        assert_eq!(trips.len(), 1);
+        assert_eq!(trips[0].segments.len(), 2);
+        assert!(trips[0].segments.iter().all(|s| s.channels.len() == 2));
+
+        for (from, label, to) in [(0, "Front", 0), (0, "Rear", 1), (2, "Front", 2), (2, "Rear", 3)] {
+            let found = find_sibling_in_listing(Path::new(&names[from]), label, &listing).unwrap();
+            assert_eq!(found, Some(PathBuf::from(&names[to])));
+        }
+        // Without a copy of its own, the other camera's clip still matches.
+        let found = find_sibling_in_listing(Path::new(&names[2]), "Rear", &listing[..3]).unwrap();
+        assert_eq!(found, Some(PathBuf::from(&names[1])));
+    }
     use crate::model::{LABEL_FRONT, LABEL_INTERIOR, LABEL_REAR};
     use crate::scan::naming;
 

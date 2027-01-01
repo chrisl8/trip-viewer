@@ -10,6 +10,18 @@ const LIBRARY_TASK: StartupTask = {
   status: "running",
 };
 
+function openingTask(name: string): StartupTask {
+  return {
+    id: "open_archive",
+    label: `Opening ${name}`,
+    description:
+      "Getting your archive ready. This can take a while on a slow or sleeping drive.",
+    current: 0,
+    total: null,
+    status: "running",
+  };
+}
+
 function pickActive(tasks: StartupTask[]): StartupTask | null {
   if (tasks.length === 0) return null;
   return (
@@ -52,20 +64,24 @@ function statusColor(status: StartupTask["status"]): string {
 export function StartupSplash({
   snapshot,
   libraryLoading = false,
+  openingArchive = null,
 }: {
   snapshot: StartupSnapshot;
   /** True while the initial library scan is in-flight. Keeps the splash
    *  up after backend startup tasks finish, so the user can't click
    *  Import or switch archives until trips are loaded. */
   libraryLoading?: boolean;
+  /** Name of the folder being opened, before its library can be read. */
+  openingArchive?: string | null;
 }) {
   const realActive = pickActive(snapshot.tasks);
   // Once all backend startup tasks are done (or there were none) and
   // the library is still loading, switch to a synthetic task so the
   // splash explains what's still blocking. With backend tasks still
   // running, show those first.
-  const active =
-    libraryLoading && !hasPendingWork(snapshot.tasks)
+  const active = openingArchive
+    ? openingTask(openingArchive)
+    : libraryLoading && !hasPendingWork(snapshot.tasks)
       ? LIBRARY_TASK
       : realActive;
   const determinate =
@@ -86,7 +102,7 @@ export function StartupSplash({
         {active && (
           <div className="mt-6">
             <div className="flex items-baseline justify-between">
-              <span className="text-sm font-medium text-neutral-200">
+              <span className="min-w-0 break-words text-sm font-medium text-neutral-200">
                 {active.label}
               </span>
               {active.total != null && (

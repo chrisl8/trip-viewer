@@ -12,7 +12,7 @@
 //! The worker signature doesn't change between stages.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -27,7 +27,7 @@ use crate::gps;
 use crate::model::GpsPoint;
 use crate::scan::naming::CameraKind;
 use crate::timelapse::events;
-use crate::timelapse::ffmpeg::{self, EncodeArgs, Encoder};
+use crate::timelapse::ffmpeg::{self, EncodeArgs, Encoder, OnProgress};
 use crate::timelapse::gpu_gate::GpuGate;
 use crate::timelapse::types::{Channel, EventWindow, FfmpegCapabilities, JobScope, Tier};
 use crate::timelapse::CancelFlag;
@@ -61,6 +61,11 @@ pub struct TimelapseProgressEvent {
     pub total: u64,
     pub done: u64,
     pub failed: u64,
+    /// See `TimelapseDoneEvent::cpu_retries`.
+    pub cpu_retries: u64,
+    /// How much of the running jobs is finished, counted in jobs: two jobs
+    /// that are half done make 1.
+    pub in_progress: f64,
     pub current_trip_id: Option<String>,
     pub current_tier: Option<String>,
     pub current_channel: Option<String>,
@@ -72,6 +77,8 @@ pub struct TimelapseDoneEvent {
     pub total: u64,
     pub done: u64,
     pub failed: u64,
+    /// Part of `done`: the graphics card failed and the CPU made it instead.
+    pub cpu_retries: u64,
     pub cancelled: bool,
 }
 
@@ -156,9 +163,9 @@ fn run_inner(
     // CPU when N>1 ffmpegs run in parallel; otherwise each x265
     // invocation spawns all-cores and N of them thrash the OS
     // scheduler. NVENC's encode threads live on the GPU, so the cap
-    // doesn't apply there.
-    let cpu_pool_threads: Option<usize> = if matches!(encoder, Encoder::LibX265) && concurrency > 1
-    {
+    // doesn't apply there. AMD and Intel encodes can be retried on the CPU.
+    let may_use_cpu = matches!(encoder, Encoder::LibX265) || encoder.has_cpu_retry();
+    let cpu_pool_threads: Option<usize> = if may_use_cpu && concurrency > 1 {
         let cores = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4);
@@ -167,20 +174,13 @@ fn run_inner(
         None
     };
 
-    // Cross-worker progress state. `last_emit` gates the 250 ms
-    // throttle that keeps IPC traffic down when many workers report
-    // simultaneously; counters are summed at the end for the closing
-    // emit.
-    let done = AtomicU64::new(0);
-    let failed = AtomicU64::new(0);
-    let last_emit = Mutex::new(Instant::now());
-    const EMIT_INTERVAL: Duration = Duration::from_millis(250);
+    let pool_size = concurrency.max(1);
+    let progress = RunProgress::new(app, total, pool_size);
 
     // Group the flat work list into per-trip slices. The list is
     // already trip-grouped (build_work_list's outer loop is trips),
     // so we walk it once and slice on trip_id boundaries.
     let chunks = group_work_by_trip(&work);
-    let pool_size = concurrency.max(1);
 
     // Shared by all workers: lets the UI show the batch as paused rather
     // than stalled while encodes wait for GPU memory.
@@ -204,17 +204,8 @@ fn run_inner(
                 let msg = format!("trip lookup failed: {e}");
                 for item in *chunk {
                     let _ = record_failed(db, item, &msg);
-                    failed.fetch_add(1, Ordering::Relaxed);
                 }
-                emit_progress_throttled(
-                    app,
-                    total,
-                    &done,
-                    &failed,
-                    &last_emit,
-                    EMIT_INTERVAL,
-                    None,
-                );
+                progress.skip_failed(chunk.len());
                 continue;
             }
         };
@@ -222,17 +213,8 @@ fn run_inner(
         if ctx.front_sources.is_empty() {
             for item in *chunk {
                 let _ = record_failed(db, item, "no segments found for trip");
-                failed.fetch_add(1, Ordering::Relaxed);
             }
-            emit_progress_throttled(
-                app,
-                total,
-                &done,
-                &failed,
-                &last_emit,
-                EMIT_INTERVAL,
-                None,
-            );
+            progress.skip_failed(chunk.len());
             continue;
         }
 
@@ -243,10 +225,12 @@ fn run_inner(
         // `ctx` borrow stays live for every reader.
         let next_index = AtomicUsize::new(0);
         let ctx_ref: &TripEncodeContext = &ctx;
-        let jobs = group_shared_decodes(chunk, encoder.uses_gpu());
+        let jobs = group_shared_decodes(chunk, encoder.uses_nvenc());
         thread::scope(|s| {
-            for _ in 0..pool_size {
-                s.spawn(|| {
+            for worker in 0..pool_size {
+                let (progress, jobs) = (&progress, &jobs);
+                let (next_index, gpu_gate, output_root) = (&next_index, &gpu_gate, &output_root);
+                s.spawn(move || {
                     loop {
                         if cancel.load(Ordering::Relaxed) {
                             break;
@@ -256,19 +240,7 @@ fn run_inner(
                             break;
                         };
 
-                        // Top-of-loop emit so failure paths (which return
-                        // ProcessOutcome::Failed without doing IO) still
-                        // surface a "now working on…" event rather than
-                        // hiding behind a stale current_*.
-                        emit_progress_throttled(
-                            app,
-                            total,
-                            &done,
-                            &failed,
-                            &last_emit,
-                            EMIT_INTERVAL,
-                            job.first().copied(),
-                        );
+                        progress.start_job(job[0]);
 
                         let outcomes = process_job(
                             db,
@@ -278,23 +250,12 @@ fn run_inner(
                             encoder,
                             ffmpeg_path,
                             caps,
-                            &output_root,
+                            output_root,
                             cpu_pool_threads,
-                            &gpu_gate,
+                            gpu_gate,
+                            &|jobs| progress.update_job(worker, jobs),
                         );
-                        for outcome in outcomes {
-                            match outcome {
-                                ProcessOutcome::Done => {
-                                    done.fetch_add(1, Ordering::Relaxed);
-                                }
-                                ProcessOutcome::Failed => {
-                                    failed.fetch_add(1, Ordering::Relaxed);
-                                }
-                                // The cancel flag is already set, so the
-                                // check at the top of the loop stops us.
-                                ProcessOutcome::Cancelled => {}
-                            }
-                        }
+                        progress.finish_job(worker, &outcomes);
                     }
                 });
             }
@@ -307,23 +268,7 @@ fn run_inner(
     let tmp_root = output_root.join(".tmp");
     let _ = std::fs::remove_dir(&tmp_root);
 
-    let final_done = done.load(Ordering::Relaxed);
-    let final_failed = failed.load(Ordering::Relaxed);
-
-    // Final progress emit with closing tallies. The throttle gate
-    // would otherwise swallow this — there's no next iteration to
-    // unblock it.
-    let _ = app.emit(
-        "timelapse:progress",
-        TimelapseProgressEvent {
-            total,
-            done: final_done,
-            failed: final_failed,
-            current_trip_id: None,
-            current_tier: None,
-            current_channel: None,
-        },
-    );
+    let (final_done, final_failed, cpu_retries) = progress.finish();
 
     let cancelled = cancel.load(Ordering::Relaxed);
     let _ = app.emit(
@@ -332,6 +277,7 @@ fn run_inner(
             total,
             done: final_done,
             failed: final_failed,
+            cpu_retries,
             cancelled,
         },
     );
@@ -378,54 +324,131 @@ fn group_shared_decodes(chunk: &[WorkItem], on_gpu: bool) -> Vec<Vec<&WorkItem>>
     jobs
 }
 
-/// Emit a `timelapse:progress` event if the throttle interval has
-/// elapsed since the previous emit. Counters are read with
-/// `Relaxed`: the IPC payload is for human-paced UI, so a frame-
-/// level race between done/failed updates and the emit produces
-/// numbers stale by at most one increment, which the next emit
-/// corrects.
-fn emit_progress_throttled(
-    app: &AppHandle,
+/// Counts what a run has finished and tells the frontend, shared by all
+/// workers.
+struct RunProgress<'a> {
+    app: &'a AppHandle,
     total: u64,
-    done: &AtomicU64,
-    failed: &AtomicU64,
-    last_emit: &Mutex<Instant>,
-    interval: Duration,
-    item: Option<&WorkItem>,
-) {
-    {
-        let mut guard = match last_emit.lock() {
-            Ok(g) => g,
-            Err(_) => return,
-        };
-        if guard.elapsed() < interval {
-            return;
-        }
-        *guard = Instant::now();
+    state: Mutex<ProgressState>,
+}
+
+struct ProgressState {
+    done: u64,
+    failed: u64,
+    cpu_retries: u64,
+    /// How much of its current job each worker has finished. A job that
+    /// makes two timelapses goes up to 2.
+    in_progress: Vec<f64>,
+    /// The job that started last: trip, tier and channel.
+    current: Option<(String, Tier, Channel)>,
+    last_emit: Instant,
+}
+
+impl<'a> RunProgress<'a> {
+    /// Keeps many workers from flooding the frontend.
+    const EMIT_INTERVAL: Duration = Duration::from_millis(250);
+
+    fn new(app: &'a AppHandle, total: u64, workers: usize) -> Self {
+        let state = Mutex::new(ProgressState {
+            done: 0,
+            failed: 0,
+            cpu_retries: 0,
+            in_progress: vec![0.0; workers],
+            current: None,
+            last_emit: Instant::now(),
+        });
+        Self { app, total, state }
     }
 
-    let _ = app.emit(
-        "timelapse:progress",
-        TimelapseProgressEvent {
-            total,
-            done: done.load(Ordering::Relaxed),
-            failed: failed.load(Ordering::Relaxed),
-            current_trip_id: item.map(|i| i.trip_id.clone()),
-            current_tier: item.map(|i| i.tier.as_str().to_string()),
-            current_channel: item.map(|i| i.channel.as_str().to_string()),
-        },
-    );
+    /// Count jobs that failed before any worker got them.
+    fn skip_failed(&self, jobs: usize) {
+        self.change(|s| {
+            s.failed += jobs as u64;
+            s.current = None;
+        });
+    }
+
+    fn start_job(&self, item: &WorkItem) {
+        self.change(|s| s.current = Some((item.trip_id.clone(), item.tier, item.channel)));
+    }
+
+    fn update_job(&self, worker: usize, finished: f64) {
+        self.change(|s| s.in_progress[worker] = finished);
+    }
+
+    fn finish_job(&self, worker: usize, outcomes: &[ProcessOutcome]) {
+        self.change(|s| s.finish_job(worker, outcomes));
+    }
+
+    /// Send the final numbers, whenever the last ones went out.
+    fn finish(&self) -> (u64, u64, u64) {
+        let mut s = self.lock();
+        s.current = None;
+        self.emit(&s);
+        (s.done, s.failed, s.cpu_retries)
+    }
+
+    fn change(&self, change: impl FnOnce(&mut ProgressState)) {
+        let mut s = self.lock();
+        change(&mut s);
+        if s.last_emit.elapsed() >= Self::EMIT_INTERVAL {
+            s.last_emit = Instant::now();
+            self.emit(&s);
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ProgressState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn emit(&self, s: &ProgressState) {
+        let current = s.current.as_ref();
+        let _ = self.app.emit(
+            "timelapse:progress",
+            TimelapseProgressEvent {
+                total: self.total,
+                done: s.done,
+                failed: s.failed,
+                cpu_retries: s.cpu_retries,
+                in_progress: s.in_progress.iter().sum(),
+                current_trip_id: current.map(|c| c.0.clone()),
+                current_tier: current.map(|c| c.1.as_str().to_string()),
+                current_channel: current.map(|c| c.2.as_str().to_string()),
+            },
+        );
+    }
+}
+
+impl ProgressState {
+    fn finish_job(&mut self, worker: usize, outcomes: &[ProcessOutcome]) {
+        self.in_progress[worker] = 0.0;
+        for outcome in outcomes {
+            match outcome {
+                ProcessOutcome::Done => self.done += 1,
+                ProcessOutcome::DoneOnCpu => {
+                    self.done += 1;
+                    self.cpu_retries += 1;
+                }
+                ProcessOutcome::Failed => self.failed += 1,
+                // The cancel flag is already set, so the worker stops.
+                ProcessOutcome::Cancelled => {}
+            }
+        }
+    }
 }
 
 enum ProcessOutcome {
     Done,
+    /// The graphics card failed, and the CPU made it instead.
+    DoneOnCpu,
     Failed,
     Cancelled,
 }
 
 /// Run one job end-to-end: a single (trip, tier, channel) encode, or
 /// several of one channel that share a decode. Returns an outcome per item;
-/// the caller owns the progress counters.
+/// the caller owns the progress counters. `progress` gets how many of the
+/// items are finished so far, including part of the running one.
 #[allow(clippy::too_many_arguments)]
 fn process_job(
     db: &DbHandle,
@@ -438,6 +461,7 @@ fn process_job(
     output_root: &Path,
     cpu_pool_threads: Option<usize>,
     gpu_gate: &GpuGate<'_>,
+    progress: &OnProgress<'_>,
 ) -> Vec<ProcessOutcome> {
     let mut outcomes = Vec::with_capacity(items.len());
     let mut prepared = Vec::with_capacity(items.len());
@@ -447,9 +471,16 @@ fn process_job(
             Err(outcome) => outcomes.push(outcome),
         }
     }
+    let count = prepared.len() as f64;
+    let on_shared = |fraction: f64| progress(fraction * count);
+    // Worked out before `args`, which borrow them.
+    let on_single: Vec<_> = (0..prepared.len())
+        .map(|i| move |fraction: f64| progress(i as f64 + fraction))
+        .collect();
     let args: Vec<EncodeArgs> = prepared
         .iter()
-        .map(|(item, p)| EncodeArgs {
+        .zip(&on_single)
+        .map(|((item, p), on_single)| EncodeArgs {
             ffmpeg_path,
             source_paths: &p.sources,
             output_path: &p.output_path,
@@ -463,12 +494,13 @@ fn process_job(
             // not filled with black), which the GPU decoder handles.
             software_input: false,
             gpu_gate,
+            progress: on_single,
         })
         .collect();
 
     if args.len() > 1 {
         let started = Instant::now();
-        match ffmpeg::encode_shared(&args, cancel) {
+        match ffmpeg::encode_shared(&args, cancel, &on_shared) {
             Ok(()) => {
                 for (item, p) in &prepared {
                     let result = Ok(p.output_path.clone());
@@ -488,14 +520,42 @@ fn process_job(
 
     for ((item, p), args) in prepared.iter().zip(&args) {
         let started = Instant::now();
-        let result = if cancel.load(Ordering::Relaxed) {
-            Err(AppError::Internal("cancelled".into()))
-        } else {
-            ffmpeg::encode_trip_channel(args, cancel)
-        };
-        outcomes.push(finish_item(db, item, p, encoder, caps, started.elapsed(), result));
+        let (used_encoder, result) = encode_with_cpu_retry(args, cancel);
+        let outcome = finish_item(db, item, p, used_encoder, caps, started.elapsed(), result);
+        // Only counts when the CPU succeeds: a damaged clip fails on both,
+        // and that isn't the graphics card's fault.
+        let retried = encoder.has_cpu_retry() && matches!(used_encoder, Encoder::LibX265);
+        outcomes.push(match outcome {
+            ProcessOutcome::Done if retried => ProcessOutcome::DoneOnCpu,
+            other => other,
+        });
     }
     outcomes
+}
+
+fn encode_with_cpu_retry(
+    args: &EncodeArgs<'_>,
+    cancel: &CancelFlag,
+) -> (Encoder, Result<PathBuf, AppError>) {
+    if cancel.load(Ordering::Relaxed) {
+        return (args.encoder, Err(AppError::Internal("cancelled".into())));
+    }
+    let result = ffmpeg::encode_trip_channel(args, cancel);
+    if args.encoder.has_cpu_retry() && result.is_err() && !cancel.load(Ordering::Relaxed) {
+        if let Err(error) = &result {
+            eprintln!(
+                "[timelapse] {} encode failed for {} {}; retrying with libx265: {error}",
+                args.encoder.as_str(), args.tier.as_str(), args.channel.as_str(),
+            );
+        }
+        (args.progress)(0.0);
+        let fallback = EncodeArgs {
+            encoder: Encoder::LibX265,
+            ..*args
+        };
+        return (fallback.encoder, ffmpeg::encode_trip_channel(&fallback, cancel));
+    }
+    (args.encoder, result)
 }
 
 /// Everything one encode needs, worked out from the trip.
@@ -871,8 +931,11 @@ fn camera_kind_from_str(s: &str) -> CameraKind {
         "wolfBox" => CameraKind::WolfBox,
         "thinkware" => CameraKind::Thinkware,
         "miltona" => CameraKind::Miltona,
-        "mai70" => CameraKind::Mai70,
+        // Timelapses read camera kinds separately from the library views;
+        // keep the legacy fork identifier working here too.
+        "mai70" | "seventyMai" => CameraKind::Mai70,
         "viofo" => CameraKind::Viofo,
+        "gm" => CameraKind::Gm,
         _ => CameraKind::Generic,
     }
 }
@@ -907,7 +970,7 @@ pub(crate) fn trip_segment_info_from_conn(
         "SELECT master_path, duration_s, camera_kind, id, start_time_ms
          FROM segments
          WHERE trip_id = ?1 AND is_tombstone = 0
-         ORDER BY start_time_ms ASC, id ASC",
+         ORDER BY start_time_ms ASC, master_path ASC, id ASC",
     )?;
     let rows = stmt.query_map(params![trip_id], |r| {
         Ok((
@@ -1216,12 +1279,16 @@ fn build_work_list(
         // "no segments found for trip" and the on-disk timelapse
         // becomes invisible in the UI even though the file is still
         // there. Skip entirely so the existing row stays intact.
-        if !trip_has_source_segments(db, trip_id)? {
+        let kinds = source_camera_kinds(db, trip_id)?;
+        if kinds.is_empty() {
             skipped_archive_only += 1;
             continue;
         }
         for tier in tiers {
             for channel in channels {
+                if !kinds.iter().any(|kind| channel.possible_for(*kind)) {
+                    continue;
+                }
                 if should_enqueue(db, trip_id, *tier, *channel, scope)? {
                     // Create or reset the row so progress tracking has
                     // a home for each unit. `upsert_pending` resets
@@ -1254,21 +1321,21 @@ fn build_work_list(
     Ok(work)
 }
 
-/// True when at least one non-tombstone segment row exists for the
-/// trip. Mirrors the filter that `trip_segment_info` applies so the
-/// guard in `build_work_list` matches the worker's source-resolution
-/// semantics exactly.
-fn trip_has_source_segments(db: &DbHandle, trip_id: &str) -> Result<bool, AppError> {
+/// The cameras that recorded the trip's remaining originals. Empty without
+/// any. Uses the same filter as `trip_segment_info`, so the guard in
+/// `build_work_list` matches the worker's source resolution.
+fn source_camera_kinds(db: &DbHandle, trip_id: &str) -> Result<Vec<CameraKind>, AppError> {
     let conn = db
         .lock()
         .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
-    let count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM segments
-         WHERE trip_id = ?1 AND is_tombstone = 0",
-        params![trip_id],
-        |r| r.get(0),
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT camera_kind FROM segments WHERE trip_id = ?1 AND is_tombstone = 0",
     )?;
-    Ok(count > 0)
+    let kinds = stmt
+        .query_map([trip_id], |r| r.get::<_, String>(0))?
+        .map(|kind| Ok(camera_kind_from_str(&kind?)))
+        .collect();
+    kinds
 }
 
 fn should_enqueue(
@@ -1295,6 +1362,11 @@ fn should_enqueue(
         (JobScope::NewOnly, Some(row)) => row.status != db::timelapse_jobs::STATUS_DONE,
         (JobScope::FailedOnly, Some(row)) => row.status == db::timelapse_jobs::STATUS_FAILED,
         (JobScope::FailedOnly, None) => false,
+        // A finished one may be the only copy of originals that were deleted.
+        // Encoding it again from what is left would lose them.
+        (JobScope::RebuildAll, Some(row)) if row.status == db::timelapse_jobs::STATUS_DONE => {
+            !crate::timelapse::coverage::may_hold_only_copy(&conn, trip_id)?
+        }
         (JobScope::RebuildAll, _) => true,
     })
 }
@@ -1397,6 +1469,86 @@ mod tests {
             altitude_m: 0.0,
             fix_ok: true,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_encoder_retries_on_cpu_but_does_not_retry_after_cancel() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("mock-ffmpeg");
+        std::fs::write(&executable, r#"#!/bin/sh
+for arg do
+    [ "$arg" != hevc_vaapi ] || exit 1
+    case "$arg" in *pools=3) pool=1;; *.mp4) output=$arg;; esac
+done
+case "$*" in *libx265*) [ "$pool" = 1 ] || exit 1;; esac
+printf 'software output' > "$output"
+"#).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let sources = [dir.path().join("source.mp4").to_string_lossy().into_owned()];
+        let output = dir.path().join("output.mp4");
+        let gate = GpuGate::new(|_| {});
+        let cancel = new_cancel_flag();
+        let args = EncodeArgs {
+            ffmpeg_path: executable.to_str().unwrap(),
+            source_paths: &sources,
+            output_path: &output,
+            tier: Tier::Tier8x,
+            channel: Channel::Front,
+            encoder: Encoder::HevcVaapi { node: 128 },
+            curve: &[],
+            scratch_dir: &dir.path().join("scratch"),
+            cpu_pool_threads: Some(3),
+            software_input: false,
+            gpu_gate: &gate,
+            progress: &|_| {},
+        };
+        let (used, result) = encode_with_cpu_retry(&args, &cancel);
+        assert!(matches!(used, Encoder::LibX265));
+        assert_eq!(result.unwrap(), output);
+        assert_eq!(std::fs::read(&output).unwrap(), b"software output");
+        cancel.store(true, Ordering::Relaxed);
+        let (used, result) = encode_with_cpu_retry(&args, &cancel);
+        assert!(matches!(used, Encoder::HevcVaapi { .. }));
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&output).unwrap(), b"software output");
+    }
+
+    /// Points VA-API at a graphics card that doesn't exist, so it fails the
+    /// same way on every computer.
+    #[test]
+    #[ignore = "requires TRIPVIEWER_TEST_FFMPEG and TRIPVIEWER_TEST_CLIP"]
+    fn real_ffmpeg_retries_on_the_cpu() {
+        let binary = std::env::var("TRIPVIEWER_TEST_FFMPEG").expect("set TRIPVIEWER_TEST_FFMPEG");
+        let clip = std::env::var("TRIPVIEWER_TEST_CLIP").expect("set TRIPVIEWER_TEST_CLIP");
+        let end = crate::metadata::mp4_probe::probe(Path::new(&clip)).unwrap().duration_s;
+        let seg = |concat_start, concat_end, rate| {
+            crate::timelapse::speed_curve::CurveSegment { concat_start, concat_end, rate }
+        };
+        let curve = [seg(0.0, end - 1.0, 60), seg(end - 1.0, end, 8)];
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out.mp4");
+        let args = EncodeArgs {
+            ffmpeg_path: &binary,
+            source_paths: std::slice::from_ref(&clip),
+            output_path: &output,
+            tier: Tier::Tier60x,
+            channel: Channel::Front,
+            encoder: Encoder::HevcVaapi { node: 9999 },
+            curve: &curve,
+            scratch_dir: &dir.path().join("scratch"),
+            cpu_pool_threads: None,
+            software_input: false,
+            gpu_gate: &GpuGate::new(|_| {}),
+            progress: &|_| {},
+        };
+        let (used, result) = encode_with_cpu_retry(&args, &new_cancel_flag());
+        result.unwrap();
+        assert!(matches!(used, Encoder::LibX265));
+        let actual = crate::metadata::mp4_probe::probe(&output).unwrap().duration_s;
+        let expected = (end - 1.0) / 60.0 + 1.0 / 8.0;
+        assert!((actual - expected).abs() < 0.1, "{actual} vs {expected}");
     }
 
     #[test]
@@ -1748,6 +1900,35 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn only_cameras_the_trip_can_have_are_enqueued() {
+        let db = crate::db::open_in_memory().unwrap();
+        for (trip, kind) in [("gm", "gm"), ("wolf", "wolfBox")] {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO trips (id, start_time_ms, end_time_ms, camera_kind, gps_supported, last_seen_ms)
+                 VALUES (?1, 0, 60000, ?2, 0, 0)",
+                params![trip, kind],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO segments (id, trip_id, start_time_ms, duration_s, master_path, is_event,
+                                       camera_kind, gps_supported, last_seen_ms)
+                 VALUES (?1, ?1, 0, 60.0, 'x.mp4', 0, ?2, 0, 0)",
+                params![trip, kind],
+            )
+            .unwrap();
+        }
+        for (trip, expected) in [("gm", "F R ML MR"), ("wolf", "F I R")] {
+            let ids = [trip.to_string()];
+            let work =
+                build_work_list(&db, Some(&ids), &[Tier::Tier8x], &Channel::ALL, JobScope::NewOnly)
+                    .unwrap();
+            let codes: Vec<_> = work.iter().map(|w| w.channel.as_str()).collect();
+            assert_eq!(codes.join(" "), expected);
+        }
+    }
+
     /// Regression for the upsert_pending bug. An archive-only trip
     /// (only tombstone segments, but a `done` timelapse_jobs row
     /// pointing at an on-disk MP4) must be skipped entirely by
@@ -1871,7 +2052,49 @@ mod tests {
         assert_eq!(work.len(), 1);
         assert_eq!(work[0].trip_id, trip_id);
 
+        // Once an original is deleted, a finished timelapse is kept, and only
+        // what isn't finished is made.
+        {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO segments (id, trip_id, start_time_ms, duration_s, master_path,
+                    is_event, camera_kind, gps_supported, last_seen_ms, is_tombstone)
+                 VALUES ('seg-gone', ?1, 0, 60.0, '', 0, 'wolfbox', 1, 0, 1)",
+                params![trip_id],
+            )
+            .unwrap();
+            conn.execute("UPDATE timelapse_jobs SET status = 'done'", []).unwrap();
+        }
+        let tiers = [Tier::Tier8x, Tier::Tier16x];
+        let work =
+            build_work_list(&db, None, &tiers, &[Channel::Front], JobScope::RebuildAll).unwrap();
+        assert_eq!(work.len(), 1);
+        assert_eq!(work[0].tier, Tier::Tier16x);
+
         let _ = fs::remove_dir_all(&scan_dir);
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    #[test]
+    fn finishing_a_job_swaps_its_share_for_whole_jobs() {
+        let mut s = ProgressState {
+            done: 1,
+            failed: 0,
+            cpu_retries: 0,
+            in_progress: vec![1.8, 0.5],
+            current: None,
+            last_emit: Instant::now(),
+        };
+        s.finish_job(0, &[ProcessOutcome::Done, ProcessOutcome::Failed]);
+        assert_eq!((s.done, s.failed, &s.in_progress), (2, 1, &vec![0.0, 0.5]));
+        // A timelapse the CPU had to make is still a finished one.
+        let done = s.done;
+        s.finish_job(0, &[ProcessOutcome::DoneOnCpu]);
+        assert_eq!((s.done, s.cpu_retries), (done + 1, 1));
     }
 }
 
@@ -2153,4 +2376,10 @@ mod gps_cache_tests {
         assert_eq!(row(&db), before);
     }
 
+    #[test]
+    fn timelapse_reads_legacy_seventy_mai_camera_kind() {
+        // Both identifiers must select the 70mai decoder for timelapse GPS.
+        assert_eq!(camera_kind_from_str("seventyMai"), CameraKind::Mai70);
+        assert_eq!(camera_kind_from_str("mai70"), CameraKind::Mai70);
+    }
 }

@@ -140,6 +140,9 @@ export interface PlaybackSlice {
   /** Label of the currently-primary channel, or null if no segment is
    *  loaded yet. Any string label is valid ("Front", "Interior", "Channel A", etc.). */
   primaryChannel: string | null;
+  /** Show a surround-view camera's four pictures around each other instead of
+   *  one large. Ignored for other cameras. */
+  surroundView: boolean;
 }
 
 export type ImportStatus =
@@ -198,6 +201,8 @@ export interface AppState
    *  on a stale issues list. */
   mainView: MainView;
   currentArchive: CurrentArchive | null;
+  /** Set while the user's newly picked archive opens, to show the splash. */
+  archiveSwitch: { name: string; phase: "opening" | "scanning" } | null;
 
   setStatus: (s: AppStatus) => void;
   setError: (e: string | null) => void;
@@ -284,16 +289,18 @@ export interface AppState
    *  doesn't lose the filters or ticks. */
   manage: ManageState;
   setManage: (patch: Partial<ManageState>) => void;
-  /** Read-only assessment of what's possible for the selected trips'
-   *  existing timelapse outputs. Returns null when nothing is selected
-   *  or only one is selected (need 2+ for a merge). */
-  assessMergeMarked: () => Promise<TimelapseMergeAssessment | null>;
+  /** Read-only assessment of what's possible for these trips'
+   *  existing timelapse outputs. Returns null for fewer than 2. */
+  assessMergeMarked: (trips: Trip[]) => Promise<TimelapseMergeAssessment | null>;
   /** Perform the merge. Returns the backend report. The primary is
-   *  chosen as the earliest-starting selected trip (its segments come
+   *  chosen as the earliest-starting of `trips` (its segments come
    *  first in the merged timeline). On success, the in-memory trip
    *  list is rewritten to reflect the merge and `selectedTripIds` is
    *  cleared. */
-  mergeMarkedTrips: (strategy: TimelapseMergeStrategy) => Promise<MergeReport>;
+  mergeMarkedTrips: (
+    trips: Trip[],
+    strategy: TimelapseMergeStrategy,
+  ) => Promise<MergeReport>;
 
   /** Whether the timeline is in multi-select mode. While on, segment
    *  clicks toggle selection instead of seeking. */
@@ -320,6 +327,7 @@ export interface AppState
   setDrift: (d: { label: string; driftMs: number }[]) => void;
   toggleDriftHud: () => void;
   setPrimaryChannel: (label: string | null) => void;
+  setSurroundView: (on: boolean) => void;
   /** Switch the playback source. Pass `mode="original"` with a null
    *  curve to go back to the segment-walking stack. Passing a tier
    *  (`"8x"/"16x"/"60x"`) requires the caller to have already loaded
@@ -454,6 +462,7 @@ export const useStore = create<AppState>((set) => ({
   // Primary channel is null until a segment is loaded; VideoGrid initializes
   // it to channels[0].label (the canonical master) on first render.
   primaryChannel: null,
+  surroundView: true,
   sourceMode: "original",
   activeSpeedCurve: null,
   gappedChannels: {},
@@ -505,6 +514,7 @@ export const useStore = create<AppState>((set) => ({
   videoPort: null,
   mainView: "player",
   currentArchive: null,
+  archiveSwitch: null,
 
   setImportStatus: (importStatus) => set({ importStatus }),
   setImportSources: (importSources) => set({ importSources }),
@@ -698,6 +708,8 @@ export const useStore = create<AppState>((set) => ({
       );
     }
     void useStore.getState().refreshTripTagCounts();
+    const { selectedTripId, refreshTripTags } = useStore.getState();
+    if (selectedTripId) void refreshTripTags(selectedTripId);
     return { failures: report.failures };
   },
   mergeArchiveOnlyTrips: async () => {
@@ -792,31 +804,26 @@ export const useStore = create<AppState>((set) => ({
     return outcome;
   },
 
-  assessMergeMarked: async () => {
-    const state = useStore.getState();
-    if (state.selectedTripIds.size < 2) return null;
+  assessMergeMarked: async (trips) => {
     // Earliest-start wins — the resulting merged trip's UUID matches
     // the natural earliest trip's, so its segments come first in any
     // chronological view and the player resumes there naturally.
-    const marked: Trip[] = state.trips.filter((t) =>
-      state.selectedTripIds.has(t.id),
+    const marked = [...trips].sort((a, b) =>
+      a.startTime.localeCompare(b.startTime),
     );
-    marked.sort((a, b) => a.startTime.localeCompare(b.startTime));
     const primaryId = marked[0]?.id;
     const absorbedIds = marked.slice(1).map((t) => t.id);
     if (!primaryId || absorbedIds.length === 0) return null;
     return ipcAssessTripMerge(primaryId, absorbedIds);
   },
 
-  mergeMarkedTrips: async (strategy) => {
-    const state = useStore.getState();
-    if (state.selectedTripIds.size < 2) {
+  mergeMarkedTrips: async (trips, strategy) => {
+    if (trips.length < 2) {
       throw new Error("Need at least 2 trips selected to merge");
     }
-    const marked: Trip[] = state.trips.filter((t) =>
-      state.selectedTripIds.has(t.id),
+    const marked = [...trips].sort((a, b) =>
+      a.startTime.localeCompare(b.startTime),
     );
-    marked.sort((a, b) => a.startTime.localeCompare(b.startTime));
     const primaryId = marked[0].id;
     const absorbedIds = new Set(marked.slice(1).map((t) => t.id));
     const report = await ipcMergeTrips(
@@ -981,6 +988,7 @@ export const useStore = create<AppState>((set) => ({
   setDrift: (drift) => set({ drift }),
   toggleDriftHud: () => set((s) => ({ showDriftHud: !s.showDriftHud })),
   setPrimaryChannel: (primaryChannel) => set({ primaryChannel }),
+  setSurroundView: (surroundView) => set({ surroundView }),
   /** Switch between Original and a pre-rendered tier. The caller is
    *  responsible for converting the current playback position into
    *  the new mode's time axis *before* calling this — that extra

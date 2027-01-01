@@ -1,10 +1,10 @@
 [package]
-authors = ["chrisl8"]
+authors = ["chrisl8", "Trip Viewer contributors"]
 description = "Multi-channel dashcam viewer with GPS tracking"
 edition = "2021"
 license = "MIT"
 name = "tripviewer"
-version = "0.8.0"
+version = "0.10.1"
 
 [lib]
 # The `_lib` suffix may seem redundant but it is necessary

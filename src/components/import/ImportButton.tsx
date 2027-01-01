@@ -1,7 +1,8 @@
 import { useStore } from "../../state/store";
 import { discoverSources, startFolderImport } from "../../ipc/importer";
 import { pickFolder } from "../../ipc/dialog";
-import { openArchive } from "../../ipc/archive";
+import { listenForImport } from "../../utils/importEvents";
+import { switchArchive } from "../../utils/switchArchive";
 
 export function ImportButton() {
   const importStatus = useStore((s) => s.importStatus);
@@ -11,7 +12,6 @@ export function ImportButton() {
   const setImportRootPath = useStore((s) => s.setImportRootPath);
   const resetImport = useStore((s) => s.resetImport);
   const currentArchive = useStore((s) => s.currentArchive);
-  const setCurrentArchive = useStore((s) => s.setCurrentArchive);
 
   const busy = importStatus !== "idle" && importStatus !== "complete" && importStatus !== "error";
 
@@ -23,9 +23,7 @@ export function ImportButton() {
     const chosen = await pickFolder(prompt);
     if (!chosen) return null;
     try {
-      const info = await openArchive(chosen);
-      setCurrentArchive(info);
-      return info.root;
+      return (await switchArchive(chosen)).root;
     } catch (e) {
       setImportError(e instanceof Error ? e.message : String(e));
       return null;
@@ -68,10 +66,10 @@ export function ImportButton() {
     setImportRootPath(rootPath);
     // Folder import has no confirm step — the user already picked the
     // single source folder, there's nothing to deselect. Go straight
-    // to running so the existing event listeners in ImportConfirmDialog
-    // attach and the progress UI takes over.
+    // to running so the progress UI takes over.
     setImportStatus("running");
     try {
+      await listenForImport();
       await startFolderImport(rootPath, sourcePath);
     } catch (e) {
       setImportError(e instanceof Error ? e.message : String(e));

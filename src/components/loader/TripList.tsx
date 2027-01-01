@@ -8,7 +8,15 @@ import { TripActionsMenu } from "../trip/TripActionsMenu";
 import { MergeTripsDialog } from "../trip/MergeTripsDialog";
 import { ConfirmDeleteDialog } from "../manage/ConfirmDeleteDialog";
 import { formatBytes, formatTripStart } from "../../utils/format";
+import { channelsFor } from "../../utils/timelapseChannels";
 import { keepVisible } from "../../utils/tripSelection";
+import {
+  availableRecordingModes,
+  countTripsWithoutMode,
+  filterTripsByRecordingMode,
+  MODE_LABELS,
+  type RecordingModeFilter,
+} from "../../utils/recordingMode";
 
 function formatDuration(trip: Trip): string {
   const total = trip.segments.reduce((sum, s) => sum + s.durationS, 0);
@@ -43,13 +51,13 @@ function tripTimelapseBytes(
   return tripJobs.reduce((sum, j) => sum + (j.outputSizeBytes ?? 0), 0);
 }
 
-/** 3 tiers (8x/16x/60x) × 3 channels (F/I/R) — the full set of renders
- *  a trip can have. Matches the fixed universe the timelapse encoder
- *  and merge backend both key off of. */
-const TOTAL_TIMELAPSE_TUPLES = 9;
+/** 3 tiers (8x/16x/60x) for each camera this kind of dashcam can have. */
+function possibleTimelapses(trip: Trip): number {
+  return 3 * channelsFor([trip]).length;
+}
 
 /** Count of distinct (tier, channel) tuples with a `done` render for
- *  this trip, out of `TOTAL_TIMELAPSE_TUPLES` possible. There's no
+ *  this trip, out of `possibleTimelapses`. There's no
  *  sidebar signal for this otherwise — a merge can silently cost you
  *  finished renders with nothing here to warn you first. */
 function tripTimelapseCoverage(
@@ -83,7 +91,22 @@ export function TripList() {
     (s) => s.librarySummary?.reclaimableTripIds ?? null,
   );
   const libraryFirstLoadDone = useStore((s) => s.libraryFirstLoadDone);
-  const [showMergeDialog, setShowMergeDialog] = useState(false);
+  const archiveRoot = useStore((s) => s.currentArchive?.root);
+  // Session-only filter: every library initially shows all of its trips.
+  const [modeFilter, setModeFilter] = useState<RecordingModeFilter>("all");
+  const [filterArchive, setFilterArchive] = useState(archiveRoot);
+  const presentModes = useMemo(() => availableRecordingModes(trips), [trips]);
+
+  // Reset when switching libraries or when deletion removes the selected mode,
+  // so the sidebar can't remain filtered by a control that is no longer visible.
+  if (
+    filterArchive !== archiveRoot ||
+    (modeFilter !== "all" && !presentModes.includes(modeFilter))
+  ) {
+    setFilterArchive(archiveRoot);
+    setModeFilter("all");
+  }
+  const [merging, setMerging] = useState<Trip[] | null>(null);
   const [deleting, setDeleting] = useState<{
     kind: "trips" | "originals";
     trips: Trip[];
@@ -93,11 +116,29 @@ export function TripList() {
   const canMerge = selectedTrips.length >= 2;
   const originalsSelectable = selectedTrips.filter((t) => !t.archiveOnly);
 
-  const visibleTrips = useMemo(() => {
+  const activeModeFilter: RecordingModeFilter =
+    filterArchive === archiveRoot &&
+    (modeFilter === "all" || presentModes.includes(modeFilter))
+      ? modeFilter
+      : "all";
+
+  const reclaimableTrips = useMemo(() => {
     if (!reclaimableFilter || !reclaimableIds) return trips;
     const allow = new Set(reclaimableIds);
     return trips.filter((t) => allow.has(t.id));
   }, [trips, reclaimableFilter, reclaimableIds]);
+
+  // Apply both filters together; the existing selection effect then removes
+  // hidden trips from selection, keeping bulk merge and delete actions safe.
+  const visibleTrips = useMemo(
+    () => filterTripsByRecordingMode(reclaimableTrips, activeModeFilter),
+    [reclaimableTrips, activeModeFilter],
+  );
+  const withoutMode = useMemo(
+    () =>
+      activeModeFilter === "all" ? 0 : countTripsWithoutMode(reclaimableTrips),
+    [reclaimableTrips, activeModeFilter],
+  );
 
   // Never leave hidden trips selected: merge and delete act on the whole
   // selection, so the user must be able to see all of it.
@@ -156,6 +197,50 @@ export function TripList() {
 
   return (
     <>
+      {/* A filter is useful only when the library has more than one recording mode. */}
+      {presentModes.length > 1 && (
+        <div
+          role="group"
+          aria-label="Filter trips by recording mode"
+          className="flex flex-wrap gap-1 border-b border-neutral-800 px-2 py-2"
+        >
+          {(["all", ...presentModes] as RecordingModeFilter[]).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              aria-pressed={activeModeFilter === mode}
+              onClick={() => setModeFilter(mode)}
+              title={
+                mode === "all"
+                  ? "Show all trips"
+                  : `Show trips containing ${MODE_LABELS[mode].toLowerCase()} recordings`
+              }
+              className={clsx(
+                "rounded px-2 py-0.5 text-xs font-medium",
+                activeModeFilter === mode
+                  ? "bg-blue-600 text-white"
+                  : "bg-neutral-800 text-neutral-300 hover:bg-neutral-700",
+              )}
+            >
+              {MODE_LABELS[mode]}
+            </button>
+          ))}
+        </div>
+      )}
+      {/* Explain an empty result without changing the existing library-empty message. */}
+      {activeModeFilter !== "all" && visibleTrips.length === 0 && (
+        <p className="px-3 py-4 text-sm text-neutral-500">
+          No matching {MODE_LABELS[activeModeFilter].toLowerCase()} recordings.
+        </p>
+      )}
+      {withoutMode > 0 && (
+        <p className="mx-2 mt-2 px-2 py-1.5 text-xs text-neutral-400">
+          {withoutMode === 1
+            ? "1 trip with only timelapses isn't shown. Its original clips were deleted, so it can't be filtered by recording mode."
+            : `${withoutMode} trips with only timelapses aren't shown. Their original clips were deleted, so they can't be filtered by recording mode.`}{" "}
+          Choose All to see {withoutMode === 1 ? "it" : "them"}.
+        </p>
+      )}
       {reclaimableFilter && (
         <div className="mx-2 mt-2 flex items-center gap-2 rounded-md border border-emerald-800 bg-emerald-950/60 px-2 py-1.5 text-xs text-emerald-200">
           <span className="flex-1">
@@ -197,7 +282,7 @@ export function TripList() {
           </div>
           <div className="mt-1.5 flex flex-wrap gap-1.5">
             <button
-              onClick={() => setShowMergeDialog(true)}
+              onClick={() => setMerging(selectedTrips)}
               disabled={!canMerge}
               className={clsx(
                 "rounded px-2 py-0.5 font-medium",
@@ -211,7 +296,7 @@ export function TripList() {
                   : "Select at least one more trip to enable merge"
               }
             >
-              Merge
+              Merge…
             </button>
             <button
               onClick={() =>
@@ -314,9 +399,9 @@ export function TripList() {
                     {timelapseCoverage != null && timelapseCoverage > 0 && (
                       <span
                         className="rounded-sm bg-sky-900/60 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-sky-200"
-                        title={`${timelapseCoverage} of ${TOTAL_TIMELAPSE_TUPLES} possible timelapse renders done. Merging this trip with another may delete finished renders if their coverage doesn't match.`}
+                        title={`${timelapseCoverage} of ${possibleTimelapses(trip)} possible timelapse renders done. Merging this trip with another may delete finished renders if their coverage doesn't match.`}
                       >
-                        Timelapse {timelapseCoverage}/{TOTAL_TIMELAPSE_TUPLES}
+                        Timelapse {timelapseCoverage}/{possibleTimelapses(trip)}
                       </span>
                     )}
                   </div>
@@ -335,7 +420,7 @@ export function TripList() {
                       Couldn&apos;t delete everything
                     </div>
                   )}
-                  <TripBadges tripId={trip.id} />
+                  <TripBadges tripId={trip.id} archiveOnly={archive} />
                 </button>
                 <div className="absolute right-1 top-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                   <TripActionsMenu trip={trip} />
@@ -346,10 +431,10 @@ export function TripList() {
         })}
       </ul>
 
-      {showMergeDialog && canMerge && (
+      {merging && (
         <MergeTripsDialog
-          marked={selectedTrips}
-          onClose={() => setShowMergeDialog(false)}
+          marked={merging}
+          onClose={() => setMerging(null)}
         />
       )}
       {deleting && (

@@ -51,6 +51,8 @@ pub fn classify(err: &AppError) -> Classification {
         | AppError::ArchiveSchemaTooNew { .. }
         | AppError::IncompleteTimelapses(_)
         | AppError::KeptClips(_)
+        | AppError::LibraryOnCard { .. }
+        | AppError::CardInLibrary { .. }
         | AppError::NoArchiveOpen => Classification {
             kind: ScanErrorKind::Mp4Other,
             message: "Unexpected error during scan.".to_string(),

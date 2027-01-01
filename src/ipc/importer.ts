@@ -17,8 +17,24 @@ export function discoverSources(): Promise<ImportSource[]> {
 export function startImport(
   rootPath: string,
   sources: ImportSource[],
+  deleteFromCard: boolean,
+  eventsOnly: boolean,
 ): Promise<void> {
-  return invoke("start_import", { rootPath, sources });
+  return invoke("start_import", {
+    rootPath,
+    sources,
+    deleteFromCard,
+    eventsOnly,
+  });
+}
+
+/** The last choice in the SD card import dialog. */
+export function getKeepClipsOnCard(): Promise<boolean> {
+  return invoke<boolean>("get_keep_clips_on_card");
+}
+
+export function setKeepClipsOnCard(keep: boolean): Promise<void> {
+  return invoke("set_keep_clips_on_card", { keep });
 }
 
 /**

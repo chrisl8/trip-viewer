@@ -1,9 +1,15 @@
+import type { CameraKind } from "./model";
+
 export interface ImportSource {
   path: string;
   label: string;
   readOnly: boolean;
   fileCount: number;
   totalBytes: number;
+  /** Camera the card was recognized as, or null. */
+  detectedKind?: CameraKind | null;
+  /** Whether "Only import events" can be used with this camera. */
+  marksEvents: boolean;
 }
 
 export type ImportPhase =
@@ -59,11 +65,20 @@ export interface SourceResult {
   filesStaged: number;
   bytesStaged: number;
   sourceWiped: boolean;
+  keptOnCard: boolean;
+  notRemoved: string[];
   filesLeft: number;
+  /** Only events were imported, and these clips and photos are still there. */
+  eventsOnly: boolean;
+  clipsLeft: number;
+  photosLeft: number;
+  unreadable: string[];
   readOnly: boolean;
   videosMoved: number;
   photosMoved: number;
   dupsSkipped: number;
+  avisKept: number;
+  unfinishedTrashed: number;
   unknownFiles: number;
   noFiles: boolean;
   earliestDate: string | null;

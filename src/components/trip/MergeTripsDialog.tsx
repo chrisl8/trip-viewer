@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
+import { channelLabel } from "../../utils/timelapseChannels";
 import { useStore } from "../../state/store";
 import {
   type MergeReport,
@@ -10,6 +11,8 @@ import type { Trip } from "../../types/model";
 import { formatBytes, formatTripStart } from "../../utils/format";
 
 interface Props {
+  /** The trips as they were when the dialog opened. Merging unticks them and
+   *  removes all but one from the list, and the result still has to show. */
   marked: Trip[];
   onClose: () => void;
 }
@@ -51,7 +54,7 @@ export function MergeTripsDialog({ marked, onClose }: Props) {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    void assessMergeMarked()
+    void assessMergeMarked(marked)
       .then((a) => {
         if (cancelled) return;
         setAssessment(a);
@@ -65,7 +68,7 @@ export function MergeTripsDialog({ marked, onClose }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [assessMergeMarked]);
+  }, [assessMergeMarked, marked]);
 
   // Sorted earliest-first so the user sees which trip becomes the
   // primary (it's the first row in this list). The store action uses
@@ -110,7 +113,7 @@ export function MergeTripsDialog({ marked, onClose }: Props) {
           ? assessment.tuples.length
           : assessment.tuples.filter((t) => t.status === "partialOutputs")
               .length;
-      const report = await mergeMarkedTrips(effective);
+      const report = await mergeMarkedTrips(marked, effective);
       setResult({ report, rebuildCount });
       setBusy(false);
     } catch (e) {
@@ -172,7 +175,7 @@ export function MergeTripsDialog({ marked, onClose }: Props) {
                   <span className="font-medium">
                     {trip ? formatTripStart(trip.startTime) : tripId}
                   </span>{" "}
-                  — originals already deleted; {tupleCount}{" "}
+                  — some or all originals are deleted; {tupleCount}{" "}
                   {tupleCount === 1 ? "render is" : "renders are"} the only
                   remaining copy and can&apos;t be rebuilt.
                 </li>
@@ -218,7 +221,7 @@ export function MergeTripsDialog({ marked, onClose }: Props) {
                     className="border-t border-neutral-800"
                   >
                     <td className="px-2 py-1 text-neutral-300">{t.tier}</td>
-                    <td className="px-2 py-1 text-neutral-300">{t.channel}</td>
+                    <td className="px-2 py-1 text-neutral-300">{channelLabel(t.channel)}</td>
                     <td className="px-2 py-1">
                       {t.status === "concatenable" ? (
                         <span className="text-emerald-300">
@@ -265,8 +268,7 @@ export function MergeTripsDialog({ marked, onClose }: Props) {
                   <span className="text-neutral-500">
                     Splice eligible tuples losslessly into the merged trip.
                     Partial tuples will be deleted — you&apos;ll need to
-                    click Rebuild on the merged trip afterward to fill them
-                    back in.
+                    create them again for the merged trip afterward.
                   </span>
                 </span>
               </label>
@@ -287,7 +289,7 @@ export function MergeTripsDialog({ marked, onClose }: Props) {
                       Every existing render will be deleted
                     </span>{" "}
                     — the merged trip starts with nothing encoded; you
-                    click Rebuild to re-encode from originals.
+                    create them again from the originals.
                   </span>
                 </span>
               </label>
@@ -416,8 +418,8 @@ function MergeResultView({
         )}
         {rebuildCount > 0 && (
           <p className="mt-2 text-xs text-neutral-500">
-            Click Rebuild on the merged trip in the Timelapse Library to
-            re-encode the renders that couldn&apos;t be combined.
+            To make the missing ones, open the Timelapse tab and click the
+            Create button next to the merged trip.
           </p>
         )}
         <div className="mt-4 flex justify-end">

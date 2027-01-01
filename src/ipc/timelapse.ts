@@ -1,15 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
+import { oneFileWindow } from "../utils/oneFileWindow";
 
 export type TimelapseTier = "8x" | "16x" | "60x";
-export type TimelapseChannel = "F" | "I" | "R";
+export type TimelapseChannel = "F" | "I" | "R" | "ML" | "MR";
 export type TimelapseJobStatus = "pending" | "running" | "done" | "failed";
 export type TimelapseJobScope = "newOnly" | "failedOnly" | "rebuildAll";
 
 export interface FfmpegCapabilities {
   version: string;
   nvencHevc: boolean;
+  /** ffmpeg's name for the AMD or Intel encoder that passed its test. */
+  hardwareEncoder: string | null;
 }
 
 export interface TimelapseSettings {
@@ -54,6 +57,10 @@ export interface TimelapseProgressEvent {
   total: number;
   done: number;
   failed: number;
+  /** See `TimelapseDoneEvent`. */
+  cpuRetries: number;
+  /** How much of the running jobs is finished, counted in jobs. */
+  inProgress: number;
   currentTripId: string | null;
   currentTier: string | null;
   currentChannel: string | null;
@@ -63,6 +70,8 @@ export interface TimelapseDoneEvent {
   total: number;
   done: number;
   failed: number;
+  /** Part of `done`: the graphics card failed and the CPU made it instead. */
+  cpuRetries: number;
   cancelled: boolean;
 }
 
@@ -102,7 +111,7 @@ export function clearFfmpegQuarantine(path: string): Promise<void> {
   return invoke<void>("clear_ffmpeg_quarantine", { path });
 }
 
-/** `gpuFellBack`: NVENC worked when ffmpeg was set up but not now, so
+/** `gpuFellBack`: the graphics card worked when ffmpeg was set up but not now, so
  *  this run uses the much slower CPU encoder. */
 export function startTimelapse(
   args: StartTimelapseArgs,
@@ -120,7 +129,8 @@ export function listTimelapseJobs(): Promise<TimelapseJobRow[]> {
 
 /** Timelapse completeness of one trip. `expected` covers every speed for
  *  every camera that recorded; `missing` is what isn't finished, whose
- *  file is gone from disk, or (`outdated`) lacks some of the footage. */
+ *  file is gone from disk, or (`outdated`) lacks some of the footage.
+ *  `unsupported` names cameras that timelapses can't show, like "Channel A". */
 export interface TripCoverage {
   tripId: string;
   expected: number;
@@ -129,6 +139,7 @@ export interface TripCoverage {
     channel: TimelapseChannel;
     outdated: boolean;
   }[];
+  unsupported: string[];
 }
 
 export function tripTimelapseCoverage(
@@ -163,14 +174,16 @@ export function countOrphanTimelapseFiles(): Promise<number> {
  */
 export async function pickFfmpegBinary(): Promise<string | null> {
   const isWindows = navigator.userAgent.toLowerCase().includes("windows");
-  const selected = await open({
-    multiple: false,
-    directory: false,
-    title: "Locate your ffmpeg executable",
-    filters: isWindows
-      ? [{ name: "Executable", extensions: ["exe"] }]
-      : undefined,
-  });
+  const selected = await oneFileWindow(() =>
+    open({
+      multiple: false,
+      directory: false,
+      title: "Locate your ffmpeg executable",
+      filters: isWindows
+        ? [{ name: "Executable", extensions: ["exe"] }]
+        : undefined,
+    }),
+  );
   if (typeof selected === "string") return selected;
   return null;
 }

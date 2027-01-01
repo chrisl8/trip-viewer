@@ -4,6 +4,8 @@ An open-source, multi-channel, GPS-aware dashcam viewer with hardware-accelerate
 
 **Repository:** [github.com/chrisl8/trip-viewer](https://github.com/chrisl8/trip-viewer)
 
+**Contributors:** see [the README](README.md#contributors)
+
 ---
 
 ## Problem Statement
@@ -45,7 +47,7 @@ There is **no open-source, multi-channel, GPS-aware dashcam viewer** that uses h
 - **N HTML5 `<video>` elements** — one per channel, synchronized via `requestVideoFrameCallback` against a stable master ref (front when present, otherwise the first channel). The grid adapts to the dashcam's channel count (1 for Miltona, 2 for Thinkware, 3 for Wolf Box, up to 4 for the generic format). Hardware-accelerated decoding via the browser's native HEVC decoder.
 - **Leaflet + OpenStreetMap** — live GPS map with track polyline and interpolated vehicle marker. Auto-pans to follow the vehicle, but holds during user drag/zoom gestures.
 - **Pure Rust container parsing** — `mp4` crate for metadata, custom binary parser for ShenShu GPS format. No ffprobe dependency.
-- **Optional ffmpeg for timelapse** — the timelapse feature shells out to a user-supplied ffmpeg binary (configured in-app, not bundled) to pre-render fast-playback MP4s with GPS-driven variable speed. NVENC/NVDEC is used when available. Distinct from the rejected "ffprobe for metadata" decision below — playback and import remain ffmpeg-free; timelapse is opt-in.
+- **Optional ffmpeg for timelapse** — the timelapse feature shells out to a user-supplied ffmpeg binary (configured in-app, not bundled) to pre-render fast-playback MP4s with GPS-driven variable speed. NVIDIA (NVENC/NVDEC), AMD or Intel hardware encoding is used when available. Distinct from the rejected "ffprobe for metadata" decision below — playback and import remain ffmpeg-free; timelapse is opt-in.
 
 ### Why this architecture
 
@@ -83,7 +85,7 @@ On Windows the app renders front, interior, and rear simultaneously by default. 
 | File hashing | `sha2` crate (SHA-256, optimized in dev builds) |
 | Tag + Place store | SQLite via `rusqlite` (bundled) + `rusqlite_migration` |
 | File deletion | `trash` crate — OS recycle bin (recoverable) |
-| Timelapse encoding | ffmpeg (user-supplied, opt-in) with NVENC + NVDEC when available |
+| Timelapse encoding | ffmpeg (user-supplied, opt-in) with NVIDIA, AMD or Intel hardware encoding when available |
 | Parallelism | `rayon` (metadata probing, scan workers, parallel timelapse rebuild with bounded per-job memory) |
 | Platform APIs | `windows-sys` on Windows (drive enumeration, disk space); `libc::statvfs` on Linux |
 | Installer | NSIS on Windows, DMG on macOS (dual-arch), AppImage on Linux, via `tauri-action`; Flatpak on Linux, via `flatpak/build.sh` |
@@ -166,6 +168,7 @@ File detection uses Wolf Box naming: `YYYY_MM_DD_HHMMSS_EE_C.MP4` where `EE` is 
 
 - **Pre-render pipeline** — ffmpeg-driven background encoder that produces 8× / 16× / 60× fast-playback MP4s per (trip, tier, channel). 8× is constant; 16× and 60× use GPS-derived event detection (hard braking, hard acceleration, sharp turns) plus the dashcam's own event flag to slow down through interesting moments.
 - **NVENC + NVDEC path** — used automatically when the configured ffmpeg binary reports the capability
+- **AMD and Intel path** — tried when NVENC isn't usable: VA-API on Linux, AMF then Quick Sync on Windows. Each must pass a short test encode first. Decoding and scaling stay on the CPU. A job that fails is retried once with libx265, and the Timelapse tab says how many were.
 - **Parallel rebuild** — multi-job rebuild with bounded per-job memory so a "rebuild all" pass doesn't oversubscribe the GPU
 - **Timelapse Library view** — per-trip status table with per-trip Rebuild button and scope picker (new & unfinished / retry failed / rebuild all)
 - **Originals-as-cache** — timelapses are an archival format, not a cache. Deleting originals leaves timelapses; the trip stays in the library and plays from the timelapse tier. Only "Delete trip…" removes everything.

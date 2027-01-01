@@ -25,7 +25,6 @@ use crate::timelapse::types::{Channel, Tier};
 use crate::timelapse::worker::is_covering_sibling;
 
 const TIERS: [Tier; 3] = [Tier::Tier8x, Tier::Tier16x, Tier::Tier60x];
-const CHANNELS: [Channel; 3] = [Channel::Front, Channel::Interior, Channel::Rear];
 
 /// Slack when comparing summed durations. Only absorbs rounding; an
 /// encode's curve otherwise matches its footage exactly.
@@ -49,12 +48,50 @@ pub struct TripCoverage {
     /// Expected timelapses that aren't finished, whose file is gone, or
     /// that lack some of the footage.
     pub missing: Vec<MissingTimelapse>,
+    /// Cameras that recorded but that no timelapse can show, such as "Channel
+    /// A". Their originals are always the only copy.
+    pub unsupported: Vec<String>,
 }
 
 impl TripCoverage {
     pub fn is_complete(&self) -> bool {
-        self.missing.is_empty()
+        self.missing.is_empty() && self.unsupported.is_empty()
     }
+}
+
+/// Slack for `may_hold_only_copy`. Losing less than this isn't worth refusing
+/// a merge or a rebuild for.
+const ONLY_COPY_TOLERANCE_S: f64 = 1.0;
+
+/// Whether the trip's finished timelapses may show footage whose originals
+/// are gone, so that replacing or dropping them would lose it for good. True
+/// if all or some originals were deleted, or if a timelapse is longer than
+/// the clips that are left. That happens when one clip of a trip is imported
+/// again after all of them were deleted.
+pub fn may_hold_only_copy(conn: &Connection, trip_id: &str) -> Result<bool, AppError> {
+    let (live, deleted, live_s): (i64, i64, f64) = conn.query_row(
+        "SELECT COUNT(*) FILTER (WHERE is_tombstone = 0),
+                COUNT(*) FILTER (WHERE is_tombstone = 1),
+                TOTAL(duration_s) FILTER (WHERE is_tombstone = 0)
+         FROM segments WHERE trip_id = ?1",
+        [trip_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    if live == 0 || deleted > 0 {
+        return Ok(true);
+    }
+    let mut stmt = conn.prepare(
+        "SELECT speed_curve_json FROM timelapse_jobs
+         WHERE trip_id = ?1 AND status = ?2 AND speed_curve_json IS NOT NULL",
+    )?;
+    let curves = stmt.query_map([trip_id, STATUS_DONE], |r| r.get::<_, String>(0))?;
+    for curve in curves {
+        let end_s = deserialize_curve(&curve?).and_then(|c| c.last().map(|l| l.concat_end));
+        if end_s.is_some_and(|end| end > live_s + ONLY_COPY_TOLERANCE_S) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Directory listings, sorted by start time and shared across lookups, so
@@ -76,7 +113,8 @@ pub fn assess_trips(
 /// How much of the trip's timeline a finished timelapse shows.
 struct Encoded {
     footage_s: f64,
-    end_s: f64,
+    /// The stretches of the timeline it shows, in order.
+    spans: Vec<(f64, f64)>,
 }
 
 fn assess_trip(
@@ -107,7 +145,7 @@ fn assess_trip(
                 key,
                 Encoded {
                     footage_s: curve.iter().map(|c| c.concat_end - c.concat_start).sum(),
-                    end_s: curve.last().map_or(0.0, |c| c.concat_end),
+                    spans: curve.iter().map(|c| (c.concat_start, c.concat_end)).collect(),
                 },
             );
         }
@@ -143,15 +181,15 @@ fn assess_trip(
                 Some(encoded) => {
                     // Already-deleted originals still count towards the
                     // timelapse's footage and could hide an addition, so
-                    // there also check the timeline's overall length.
-                    // Any channel may end early because its camera was
-                    // off, hence the longest one.
+                    // there also check that the timelapses together show
+                    // the timeline's whole length. Any one channel may
+                    // have gaps because its camera was off.
                     let outgrown = deleted_s > 0.0 && {
-                        let end_s = done
+                        let spans = done
                             .iter()
                             .filter(|((t, _), _)| *t == key.0)
-                            .fold(0.0, |end: f64, (_, e)| end.max(e.end_s));
-                        timeline_s > end_s + DURATION_TOLERANCE_S
+                            .flat_map(|(_, e)| e.spans.iter().copied());
+                        timeline_s > shown_s(spans.collect()) + DURATION_TOLERANCE_S
                     };
                     if !outgrown && shows_all(encoded, &clips) {
                         continue;
@@ -166,7 +204,19 @@ fn assess_trip(
         trip_id: trip_id.to_string(),
         expected,
         missing,
+        unsupported: unsupported_cameras(&originals, listings)?,
     })
+}
+
+/// How much of the timeline these stretches cover together.
+fn shown_s(mut spans: Vec<(f64, f64)>) -> f64 {
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut total, mut reached) = (0.0, 0.0_f64);
+    for (start, end) in spans {
+        total += (end - start.max(reached)).max(0.0);
+        reached = reached.max(end);
+    }
+    total
 }
 
 struct Clip {
@@ -211,7 +261,7 @@ fn recorded_clips(
 ) -> Result<Vec<(Channel, Vec<CameraClip>)>, AppError> {
     let reachable = originals.iter().any(|c| c.master.exists());
     let mut out: Vec<(Channel, Vec<CameraClip>)> =
-        CHANNELS.iter().map(|c| (*c, Vec::new())).collect();
+        Channel::ALL.iter().map(|c| (*c, Vec::new())).collect();
     for clip in originals {
         let nearby = nearby_files(&clip.master, listings);
         let mut claimed = false;
@@ -226,10 +276,31 @@ fn recorded_clips(
             out[0].1.push(CameraClip { file: None, duration_s: clip.duration_s });
         }
     }
-    if reachable {
-        out.retain(|(_, clips)| !clips.is_empty());
-    }
+    // Only one kind of camera has mirror channels, so don't guess those.
+    let mirror = |c: Channel| matches!(c, Channel::LeftMirror | Channel::RightMirror);
+    out.retain(|(channel, clips)| !clips.is_empty() || (!reachable && !mirror(*channel)));
     Ok(out)
+}
+
+/// Labels of the cameras that recorded but aren't in `Channel::ALL`.
+fn unsupported_cameras(
+    originals: &[Clip],
+    listings: &mut Listings,
+) -> Result<Vec<String>, AppError> {
+    let mut found = BTreeSet::new();
+    for clip in originals {
+        let nearby = nearby_files(&clip.master, listings);
+        for file in nearby {
+            let label = &file.parsed.channel_label;
+            if Channel::ALL.iter().any(|c| c.label() == label) || found.contains(label) {
+                continue;
+            }
+            if find_sibling_in_listing(&clip.master, label, nearby)?.is_some() {
+                found.insert(label.clone());
+            }
+        }
+    }
+    Ok(found.into_iter().collect())
 }
 
 /// Files in the clip's camera folders that start close enough to belong to it.
@@ -304,7 +375,16 @@ pub fn ensure_originals_deletable(
     let incomplete: Vec<String> = assess_trips(conn, archive_root, &trip_ids)?
         .iter()
         .filter(|c| !c.is_complete())
-        .map(|c| format!("{} of {} missing or out of date", c.missing.len(), c.expected))
+        .map(|c| {
+            let mut why = Vec::new();
+            if !c.missing.is_empty() {
+                why.push(format!("{} of {} missing or out of date", c.missing.len(), c.expected));
+            }
+            if !c.unsupported.is_empty() {
+                why.push(format!("none can show: {}", c.unsupported.join(", ")));
+            }
+            why.join(", ")
+        })
         .collect();
     if incomplete.is_empty() {
         Ok(())
@@ -509,6 +589,46 @@ mod tests {
     }
 
     #[test]
+    fn mirror_cameras_are_expected() {
+        let (db, a) = (open_in_memory().unwrap(), TestArchive::new());
+        let conn = db.lock().unwrap();
+        a.add_trip(&conn, "t", 4, "F");
+        std::fs::remove_file(a.0.join(TestArchive::video(4, 'F'))).unwrap();
+        let clip = |c: &str| format!("Videos/19068_20260809T040000_{c}_NRML_NP.mp4");
+        for c in ["FR", "RR", "ML", "MR"] {
+            std::fs::write(a.0.join(clip(c)), b"x").unwrap();
+        }
+        conn.execute("UPDATE segments SET master_path = ?1", [clip("FR")]).unwrap();
+        a.add_all_done(&conn, "t", "FR");
+        let c = assess(&conn, &a, "t");
+        assert_eq!((c.expected, c.missing.len()), (12, 6));
+        assert!(!check(&conn, &a, &["t"], false));
+
+        for (tier, c) in TIERS.iter().flat_map(|t| [(t, "ML"), (t, "MR")]) {
+            a.add_done(&conn, "t", tier.as_str(), c);
+        }
+        assert!(check(&conn, &a, &["t"], false));
+    }
+
+    /// A 4-camera format whose labels no timelapse can show.
+    #[test]
+    fn cameras_without_timelapses_keep_the_originals() {
+        let (db, a) = (open_in_memory().unwrap(), TestArchive::new());
+        let conn = db.lock().unwrap();
+        a.add_trip(&conn, "t", 4, "F");
+        std::fs::remove_file(a.0.join(TestArchive::video(4, 'F'))).unwrap();
+        for c in ["A", "B"] {
+            std::fs::write(a.0.join(format!("Videos/2026_08_09_040000_{c}.MP4")), b"x").unwrap();
+        }
+        conn.execute("UPDATE segments SET master_path = 'Videos/2026_08_09_040000_A.MP4'", [])
+            .unwrap();
+        a.add_all_done(&conn, "t", "F");
+        assert_eq!(assess(&conn, &a, "t").unsupported, ["Channel A", "Channel B"]);
+        assert!(!check(&conn, &a, &["t"], false));
+        assert!(check(&conn, &a, &["t"], true));
+    }
+
+    #[test]
     fn files_in_folders_the_timelapses_skip_are_refused() {
         let (db, a) = (open_in_memory().unwrap(), TestArchive::new());
         let conn = db.lock().unwrap();
@@ -635,6 +755,25 @@ mod tests {
         assert!(assess(&conn, &a, "t").is_complete());
 
         a.add_clip(&conn, "t", 2, &["2026_08_09_040200_00_F.MP4"]);
+        assert_eq!(outdated(&assess(&conn, &a, "t")), "F");
+    }
+
+    /// The curve then ends where the trip does, but skips the added clip.
+    #[test]
+    fn deleted_originals_do_not_hide_footage_added_before_them() {
+        let (db, a) = (open_in_memory().unwrap(), TestArchive::new());
+        let conn = db.lock().unwrap();
+        a.add_trip(&conn, "t", 4, "F");
+        a.add_clip(&conn, "t", 1, &["2026_08_09_040100_00_F.MP4"]);
+        a.add_all_done(&conn, "t", "F");
+        a.set_shown(&conn, "t", "F", &[(0.0, 120.0)]);
+        conn.execute(
+            "UPDATE segments SET is_tombstone = 1, master_path = '' WHERE id = 'seg-t'",
+            [],
+        )
+        .unwrap();
+        a.add_clip(&conn, "t", 2, &["2026_08_09_035900_00_F.MP4"]);
+        a.set_shown(&conn, "t", "F", &[(60.0, 180.0)]);
         assert_eq!(outdated(&assess(&conn, &a, "t")), "F");
     }
 

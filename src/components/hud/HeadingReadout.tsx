@@ -4,13 +4,12 @@ import {
   interpolateGps,
   lastMovingHeading,
 } from "../../engine/interpolate";
-import type { GpsPoint, Segment } from "../../types/model";
+import type { GpsPoint } from "../../types/model";
 
 interface Props {
   gpsPoints: GpsPoint[];
   /** Time to interpolate at — segment-local in Original mode, concat-time in tiered. */
   interpolationTime: number;
-  activeSegment: Segment | null;
 }
 
 const COMPASS: [number, string][] = [
@@ -30,12 +29,10 @@ function degreesToCompass(deg: number): string {
 export function HeadingReadout({
   gpsPoints,
   interpolationTime,
-  activeSegment,
 }: Props) {
   const interp = useMemo(
-    () =>
-      activeSegment ? interpolateGps(gpsPoints, interpolationTime) : null,
-    [gpsPoints, interpolationTime, activeSegment],
+    () => interpolateGps(gpsPoints, interpolationTime),
+    [gpsPoints, interpolationTime],
   );
 
   // GPS-derived heading is unreliable below the moving threshold —

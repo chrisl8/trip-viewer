@@ -1,4 +1,5 @@
 import {
+  type CSSProperties,
   forwardRef,
   useCallback,
   useEffect,
@@ -9,7 +10,8 @@ import {
 import clsx from "clsx";
 import { usePausedZoom } from "./usePausedZoom";
 import { useStore } from "../../state/store";
-import { releaseVideo, restoreVideo } from "../../utils/videoLifecycle";
+import { holdFrame } from "../../utils/heldFrame";
+import { loadVideo, releaseVideo, restoreVideo } from "../../utils/videoLifecycle";
 
 // Diagnostic toggles. Both default off so production builds stay silent.
 //
@@ -49,14 +51,17 @@ interface Props {
   label: string;
   src: string;
   isMaster: boolean;
+  positioning?: boolean;
   /** Cover the whole app window (Linux fullscreen, see useWindowFullscreen). */
   fillWindow?: boolean;
+  /** Show the picture turned. The size is the panel's, before turning. */
+  turned?: { degrees: -90 | 90; width: number; height: number };
   onClick?: () => void;
   onDoubleClick?: () => void;
 }
 
 export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
-  function ChannelPanel({ label, src, isMaster, fillWindow = false, onClick, onDoubleClick }, ref) {
+  function ChannelPanel({ label, src, isMaster, positioning = false, fillWindow = false, turned, onClick, onDoubleClick }, ref) {
     const [error, setError] = useState<string | null>(null);
     const [ready, setReady] = useState(false);
     // True while this channel is in a coverage gap (camera was off for
@@ -71,6 +76,13 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
     // without a flash of "Loading…". Genuinely slow loads still show it.
     const [showLoading, setShowLoading] = useState(false);
     const localRef = useRef<HTMLVideoElement | null>(null);
+    // The last picture of the previous clip covers the <video> until the new
+    // one has a picture, which takes up to about a second. Without it every
+    // camera goes black at each clip change.
+    const heldRef = useRef<HTMLCanvasElement | null>(null);
+    const [holding, setHolding] = useState(false);
+    const tripId = useStore((s) => s.loadedTripId);
+    const heldTripRef = useRef(tripId);
 
     // Merge the forwarded ref with our local ref so we can attach debug
     // listeners without disturbing whatever the parent is doing with the ref.
@@ -97,11 +109,44 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
 
     const isPlaying = useStore((s) => s.isPlaying);
     const canZoom = !isPlaying && ready && !error && !gapped;
-    const zoom = usePausedZoom(localRef, canZoom, src);
+    const zoom = usePausedZoom(localRef, canZoom, src, turned !== undefined);
 
-    useEffect(() => {
+    // `src` is set here instead of in the JSX, because React would replace it
+    // before the old picture can be copied. Another trip's picture is never
+    // held, so nobody mistakes it for the trip they just picked.
+    useLayoutEffect(() => {
+      const video = localRef.current;
+      const sameTrip = heldTripRef.current === tripId;
+      heldTripRef.current = tripId;
+      if (!video || video.getAttribute("src") === src) return;
+      // If the last clip never got to show its picture, keep the older one.
+      setHolding(
+        sameTrip &&
+          (holding ||
+            (!gapped && !!heldRef.current && holdFrame(video, heldRef.current))),
+      );
+      loadVideo(video, src);
       setError(null);
       setReady(false);
+      // Only a new `src` changes what the panel shows.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [src]);
+
+    // Two frames later the new picture has been painted.
+    useEffect(() => {
+      if (!holding) return;
+      if (error) {
+        setHolding(false);
+        return;
+      }
+      if (!ready || positioning) return;
+      let frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => setHolding(false));
+      });
+      return () => cancelAnimationFrame(frame);
+    }, [holding, ready, positioning, error]);
+
+    useEffect(() => {
       if (DEBUG_MEDIA) {
         console.log(`[media/${label}] boundary src=…${src.slice(-50)}`);
       }
@@ -140,10 +185,10 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
         setShowLoading(false);
         return;
       }
-      const LOADING_OVERLAY_DELAY_MS = 150;
+      const LOADING_OVERLAY_DELAY_MS = holding ? 2000 : 150;
       const t = window.setTimeout(() => setShowLoading(true), LOADING_OVERLAY_DELAY_MS);
       return () => window.clearTimeout(t);
-    }, [ready]);
+    }, [ready, holding]);
 
     useEffect(() => {
       if (!DEBUG_MEDIA && !DEBUG_MEDIA_VERBOSE) return;
@@ -239,6 +284,15 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
       };
     }, [label]);
 
+    const turnedBox: CSSProperties | undefined = turned && {
+      position: "absolute",
+      left: "50%",
+      top: "50%",
+      maxWidth: "none",
+      width: turned.width,
+      height: turned.height,
+    };
+
     return (
       <div
         onPointerDownCapture={zoom.onPointerDownCapture}
@@ -255,20 +309,28 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
       >
         <video
           ref={setRefs}
-          src={src}
           onPointerDown={zoom.onPointerDown}
           onPointerMove={zoom.onPointerMove}
           onPointerUp={zoom.onPointerUp}
           onPointerCancel={zoom.onPointerCancel}
           onLostPointerCapture={zoom.onLostPointerCapture}
           style={{
-            transform: zoom.view.scale > 1
-              ? `translate(${zoom.view.x}px, ${zoom.view.y}px) scale(${zoom.view.scale})`
-              : undefined,
+            // Turned first and moved last, so zooming and dragging follow the
+            // screen.
+            transform:
+              [
+                turned && "translate(-50%, -50%)",
+                zoom.view.scale > 1 &&
+                  `translate(${zoom.view.x}px, ${zoom.view.y}px) scale(${zoom.view.scale})`,
+                turned && `rotate(${turned.degrees}deg)`,
+              ]
+                .filter(Boolean)
+                .join(" ") || undefined,
+            ...turnedBox,
             touchAction: canZoom && zoom.view.scale > 1 ? "none" : "auto",
             cursor: canZoom && zoom.view.scale > 1 ? "grab" : undefined,
           }}
-          className="h-full w-full object-contain"
+          className={clsx("h-full w-full object-contain", positioning && "invisible")}
           muted={!isMaster}
           preload="auto"
           playsInline
@@ -290,6 +352,19 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
               4: "source not supported (load or codec failure)",
             };
             setError(map[code] ?? `playback error ${code}`);
+          }}
+        />
+
+        <canvas
+          ref={heldRef}
+          aria-hidden
+          className={clsx(
+            "pointer-events-none absolute inset-0 h-full w-full bg-black object-contain",
+            !holding && "hidden",
+          )}
+          style={{
+            ...turnedBox,
+            transform: turned && `translate(-50%, -50%) rotate(${turned.degrees}deg)`,
           }}
         />
 

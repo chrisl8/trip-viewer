@@ -7,7 +7,8 @@
 #   bash scripts/test-data.sh archive <name> [<set>...] [--processed|--partial]
 #                                     [--no-originals] [--damaged]
 #   bash scripts/test-data.sh app     <archive> [--card <name>[:ro]]...
-#                                     [--limit <size>] [-- command...]
+#                                     [--limit <size>] [--own-settings]
+#                                     [-- command...]
 #   bash scripts/test-data.sh clean   <name>|--all
 #   bash scripts/test-data.sh verify
 #   bash scripts/test-data.sh generate
@@ -22,6 +23,8 @@
 #           its own settings and trash, only the given cards, real archives
 #           hidden and the master footage read-only. --limit starts with an
 #           empty archive on a disk of that size (kept in RAM, lost on exit).
+#           --own-settings leaves the app's settings as the app saved them, so
+#           at first there are none, and it opens no archive by itself.
 # generate  Rebuilds the made-up clips for cameras we have no footage from.
 #
 # Cards and archives share disk space with the footage until they change.
@@ -35,6 +38,7 @@ MASTER=$ROOT/master
 WORK=$ROOT/work
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 SETTINGS=${XDG_DATA_HOME:-$HOME/.local/share}/com.tripviewer.app/settings.json
+CONFIG=${XDG_CONFIG_HOME:-$HOME/.config}/com.tripviewer.app
 ME=$(id -un)
 
 die() { echo "test-data: $*" >&2; exit 1; }
@@ -176,6 +180,10 @@ make_archive() {
   [[ ! $db ]] || ((${#sets[@]})) || die "which sets should be in the archive?"
   a=$WORK/archives/$name
   [[ ! -e $a ]] || die "archive '$name' exists; clean it first"
+  # A subvolume, if possible, because GLib only looks for a trash folder where
+  # another file system starts. A Flatpak's deletes use GLib (see run_app).
+  mkdir -p "$WORK/archives"
+  btrfs subvolume create "$a" &>/dev/null || mkdir "$a"
   mkdir -p "$a"/{Videos,Photos}
 
   if [[ $originals ]]; then
@@ -214,12 +222,13 @@ make_archive() {
 }
 
 run_app() {
-  local name=${1:-} cards=() limit='' a profile c src mode real box=()
+  local name=${1:-} cards=() limit='' own='' a profile c src mode real mount root box=()
   check_name "$name"; shift
   while (($#)); do
     case $1 in
       --card) cards+=("${2:?--card needs a name}"); shift ;;
       --limit) limit=$(numfmt --from=iec "${2:?--limit needs a size}"); shift ;;
+      --own-settings) own=1 ;;
       --) shift; break ;;
       *) die "unknown option $1" ;;
     esac
@@ -248,11 +257,25 @@ run_app() {
     box+=(--size "$limit" --tmpfs "$a")
   else
     [[ -d $a ]] || die "no archive called '$name'"
+    # As a drive of its own, it gets its own trash. Deleted test files would
+    # otherwise land in the real one.
+    box+=(--bind "$a" "$a")
   fi
-  mkdir -p "$profile"/{data/com.tripviewer.app,cache}
+  mkdir -p "$profile"/{data/com.tripviewer.app,cache,config}
+  # GLib doesn't trash on such a mount without this mark.
+  if [[ -d /run/mount && ! $limit ]]; then
+    read -r mount root < <(findmnt -nro TARGET,FSROOT -T "$a")
+    echo "SRC=$(findmnt -nvo SOURCE -T "$a") TARGET=$a ROOT=${root%/}${a#"${mount%/}"} OPTS=x-gvfs-trash" \
+      >"$profile/utab"
+    box+=(--tmpfs /run/mount --ro-bind "$profile/utab" /run/mount/utab)
+  fi
+  # The app saves its window size here. Only this folder is replaced, so the
+  # desktop's own settings still apply.
+  mkdir -p "$CONFIG"
+  box+=(--bind "$profile/config" "$CONFIG")
   while IFS= read -r real; do
     [[ ! -d $real ]] || box+=(--tmpfs "$real")
-  done < <(python3 -I - "$SETTINGS" "$profile/data/com.tripviewer.app/settings.json" "$a" <<'PY'
+  done < <(python3 -I - "$SETTINGS" "$profile/data/com.tripviewer.app/settings.json" "$a" "$own" <<'PY'
 import json, sys
 def load(path):
     try:
@@ -267,8 +290,9 @@ for key in ("ffmpeg_path", "ffmpeg_version", "nvenc_hevc"):
     if test.get(key) is None:
         test[key] = real.get(key)
 test["last_archive"] = sys.argv[3]
-with open(sys.argv[2], "w") as f:
-    json.dump(test, f, indent=2)
+if not sys.argv[4]:
+    with open(sys.argv[2], "w") as f:
+        json.dump(test, f, indent=2)
 for path in {real.get("last_archive"), *(r["path"] for r in real.get("recent_archives", []))}:
     if path:
         print(path)
