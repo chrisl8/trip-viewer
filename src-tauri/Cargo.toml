@@ -17,7 +17,6 @@ name = "tripviewer_lib"
 tauri-build = {version = "2", features = [] }
 
 [dependencies]
-nmea = "0.8"
 chrono = {version = "0.4", features = ["serde"] }
 dunce = "1.0.5"
 mp4 = "0.14.0"

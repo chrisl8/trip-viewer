@@ -1,286 +1,191 @@
-//! WolfBox G930 GPS extractor.
+//! Wolf Box G930 GPS decoder.
 //!
-//! Reads companion .nmea files and parses NMEA sentences to extract GPS points.
+//! Unlike other Wolf Box cameras, the G930 has two `meta` tracks: one with a
+//! single JPEG thumbnail, and one with a 120-byte little-endian record about
+//! every second. Worked out from 276 clips, by comparing them with the
+//! `.NMEA` files the camera writes beside them:
+//!
+//! ```text
+//! 0x10  i16  altitude, metres
+//! 0x14  u16  speed, km/h
+//! 0x19  u8   hour, minute, second, one byte each
+//! 0x1c  u8   heading / 2, degrees
+//! 0x1d  u8   1 with a satellite fix
+//! 0x68  f64  latitude,  signed `ddmm.mmmm`
+//! 0x70  f64  longitude, signed `dddmm.mmmm`
+//! ```
+//!
+//! - Speed and heading are one record late: they belong to the position before.
+//! - Time points by the sample's place in the video. The record's own clock
+//!   can jump by hours at the first fix.
 
-use nmea::parse_str;
-use nmea::ParseResult;
-use std::fs;
-use std::path::{Path, PathBuf};
-
+use super::mp4_samples::{read_moov, read_sample, timed_tracks};
 use crate::error::AppError;
 use crate::model::GpsPoint;
+use std::fs::File;
+use std::path::Path;
 
-/// Extract GPS points from a WolfBox G930 file.
-///
-/// This function reads the companion .nmea file (same basename, .nmea extension)
-/// and parses NMEA sentences to extract GPS data.
-///
-/// # Arguments
-///
-/// * `path` - Path to the MP4 video file
-///
-/// # Returns
-///
-/// * `Result<Vec<GpsPoint>, AppError>` - Vector of GPS points or an error
+const RECORD_LEN: u32 = 120;
+const KMH_TO_MPS: f64 = 1.0 / 3.6;
+
+/// Tolerant read: a damaged file yields the points before the damage.
 pub fn extract(path: &Path) -> Result<Vec<GpsPoint>, AppError> {
-    // Look for NMEA file with case-insensitive extension matching
-    let nmea_path = find_nmea_file(path)?;
-
-    // If .nmea file doesn't exist, return empty vec (fallback to shenshu)
-    if !nmea_path.exists() {
-        println!("DEBUG: NMEA file does not exist at {:?}", nmea_path);
-        return Ok(vec![]);
-    }
-
-    println!("DEBUG: Reading NMEA file from {:?}", nmea_path);
-
-    let nmea_content = fs::read_to_string(&nmea_path)
-        .map_err(|e| AppError::Internal(format!("Failed to read NMEA file: {}", e)))?;
-
-    println!("DEBUG: NMEA content length: {}", nmea_content.len());
-    println!("DEBUG: NMEA content:\n{}", nmea_content);
-
-    let mut points: Vec<GpsPoint> = Vec::new();
-    let mut rmc_data: Option<ParseResult> = None;
-    let mut gga_data: Option<ParseResult> = None;
-
-    // Parse NMEA sentences
-    for (line_num, line) in nmea_content.lines().enumerate() {
-        println!("DEBUG: Processing line {}: '{}'", line_num, line.trim());
-
-        // Skip empty lines and lines that don't start with $
-        if line.trim().is_empty() || !line.starts_with('$') {
-            println!(
-                "DEBUG: Skipping line {} (empty or doesn't start with $)",
-                line_num
-            );
-            continue;
-        }
-
-        // Try to parse the NMEA sentence using nmea crate
-        match parse_str(line) {
-            Ok(parse_result) => {
-                println!(
-                    "DEBUG: Successfully parsed line {} as {:?}",
-                    line_num, parse_result
-                );
-                // Store RMC and GGA data for later processing
-                match &parse_result {
-                    ParseResult::RMC(_) => {
-                        rmc_data = Some(parse_result);
-                        println!("DEBUG: Stored RMC data");
-                    }
-                    ParseResult::GGA(_) => {
-                        gga_data = Some(parse_result);
-                        println!("DEBUG: Stored GGA data");
-                    }
-                    _ => {
-                        println!("DEBUG: Ignored non-RMC/GGA data");
-                    }
-                }
-            }
-            Err(e) => {
-                println!("DEBUG: Failed to parse line {} - {}", line_num, e);
-                // Skip invalid sentences but continue processing others
-                continue;
-            }
-        }
-    }
-
-    println!(
-        "DEBUG: After parsing - RMC: {:?}, GGA: {:?}",
-        rmc_data.is_some(),
-        gga_data.is_some()
-    );
-
-    // If we have both RMC and GGA data, create a GPS point with full information
-    if let (Some(rmc_result), Some(gga_result)) = (&rmc_data, &gga_data) {
-        println!("DEBUG: Creating GPS point from RMC and GGA data");
-        match (rmc_result, gga_result) {
-            (ParseResult::RMC(rmc_data), ParseResult::GGA(gga_data)) => {
-                // Handle the case where we have valid data
-                if let (Some(lat), Some(lon)) = (rmc_data.lat, rmc_data.lon) {
-                    let speed_mps = rmc_data.speed_over_ground.unwrap_or(0.0) * 0.514444; // Convert knots to m/s
-                    let heading_deg = rmc_data.true_course.unwrap_or(0.0);
-
-                    // Use GGA altitude if available, otherwise default to 0
-                    let altitude_m = gga_data.altitude.unwrap_or(0.0);
-
-                    points.push(GpsPoint {
-                        t_offset_s: 0.0, // We'll need to set this properly based on timestamp
-                        lat,
-                        lon,
-                        speed_mps: speed_mps as f64,
-                        heading_deg: heading_deg as f64,
-                        altitude_m: altitude_m as f64,
-                        fix_ok: true, // Simplified for now - we can improve this later
-                    });
-                    println!("DEBUG: Created GPS point successfully from RMC and GGA data");
-                } else {
-                    println!("DEBUG: No valid lat/lon in RMC data");
-                }
-            }
-            _ => {
-                println!("DEBUG: Unexpected match pattern");
-            }
-        }
-    // If we only have GGA data, create a point with basic information
-    } else if let Some(gga_result) = &gga_data {
-        println!("DEBUG: Creating GPS point from GGA data only");
-        match gga_result {
-            ParseResult::GGA(gga_data) => {
-                // Handle the case where we have valid GGA data
-                if let (Some(lat), Some(lon)) = (gga_data.latitude, gga_data.longitude) {
-                    // Use default values for missing RMC data
-                    let speed_mps = 0.0; // No speed available from GGA alone
-                    let heading_deg = 0.0; // No heading available from GGA alone
-
-                    // Use GGA altitude if available, otherwise default to 0
-                    let altitude_m = gga_data.altitude.unwrap_or(0.0);
-
-                    points.push(GpsPoint {
-                        t_offset_s: 0.0, // We'll need to set this properly based on timestamp
-                        lat,
-                        lon,
-                        speed_mps: speed_mps as f64,
-                        heading_deg: heading_deg as f64,
-                        altitude_m: altitude_m as f64,
-                        fix_ok: true, // Simplified for now - we can improve this later
-                    });
-                    println!("DEBUG: Created GPS point successfully from GGA data");
-                } else {
-                    println!("DEBUG: No valid lat/lon in GGA data");
-                }
-            }
-            _ => {
-                println!("DEBUG: Unexpected match pattern for GGA");
-            }
-        }
-    } else {
-        println!("DEBUG: Missing required data - not creating GPS point");
-    }
-
-    println!("DEBUG: Returning {} points", points.len());
-    Ok(points)
+    extract_with_policy(path, false)
 }
 
-/// Find the NMEA file with case-insensitive extension matching
-fn find_nmea_file(path: &Path) -> Result<PathBuf, AppError> {
-    let base_path = path.with_extension("");
-    let filename = base_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| AppError::Internal("Invalid file path".to_string()))?;
+/// Archival callers must not mistake a partial read for a complete track.
+pub(crate) fn extract_complete(path: &Path) -> Result<Vec<GpsPoint>, AppError> {
+    extract_with_policy(path, true)
+}
 
-    // Try to find a file with the same basename but case-insensitive extension
-    let parent = base_path
-        .parent()
-        .ok_or_else(|| AppError::Internal("Invalid file path - no parent directory".to_string()))?;
+fn extract_with_policy(path: &Path, complete: bool) -> Result<Vec<GpsPoint>, AppError> {
+    let mut file = File::open(path)?;
+    let Some(moov) = read_moov(&mut file)? else {
+        if complete {
+            return Err(AppError::Parse("G930 GPS: missing or unreadable moov box".into()));
+        }
+        eprintln!("g930 gps: no moov box in {}", path.display());
+        return Ok(vec![]);
+    };
+    let records = timed_tracks(&moov, b"meta")
+        .into_iter()
+        .find(|samples| samples.iter().all(|s| s.size == RECORD_LEN))
+        .unwrap_or_default();
 
-    // Check for files with the same basename and any case variation of .nmea extension
-    for entry in fs::read_dir(parent)
-        .map_err(|e| AppError::Internal(format!("Failed to read directory: {}", e)))?
-    {
-        let entry = entry
-            .map_err(|e| AppError::Internal(format!("Failed to read directory entry: {}", e)))?;
-
-        let file_path = entry.path();
-        if let Some(file_name) = file_path.file_name() {
-            if let Some(file_name_str) = file_name.to_str() {
-                // Check if this file has the same basename and .nmea/.NMEA extension
-                if file_name_str
-                    .to_lowercase()
-                    .starts_with(&filename.to_lowercase())
-                    && (file_name_str.ends_with(".nmea") || file_name_str.ends_with(".NMEA"))
-                {
-                    return Ok(file_path);
-                }
-            }
+    let mut fixes = Vec::with_capacity(records.len());
+    for sample in records {
+        match read_sample(&mut file, sample.offset, sample.size) {
+            Ok(record) => fixes.push(parse_record(&record, sample.time_s)),
+            Err(e) if complete => return Err(e.into()),
+            Err(_) => break,
         }
     }
+    for i in 1..fixes.len() {
+        let (before, after) = fixes.split_at_mut(i);
+        if let (Some(point), Some(next)) = (&mut before[i - 1], &after[0]) {
+            point.speed_mps = next.speed_mps;
+            point.heading_deg = next.heading_deg;
+        }
+    }
+    Ok(fixes.into_iter().flatten().collect())
+}
 
-    // If no case-insensitive match found, fall back to the original approach
-    Ok(path.with_extension("nmea"))
+/// `None` without a satellite fix.
+fn parse_record(record: &[u8], t_offset_s: f64) -> Option<GpsPoint> {
+    let float = |at: usize| Some(f64::from_le_bytes(record.get(at..at + 8)?.try_into().ok()?));
+    let lat = to_degrees(float(0x68)?);
+    let lon = to_degrees(float(0x70)?);
+    let on_earth = (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon);
+    if record[0x1d] != 1 || !on_earth || (lat == 0.0 && lon == 0.0) {
+        return None;
+    }
+    Some(GpsPoint {
+        t_offset_s,
+        lat,
+        lon,
+        speed_mps: f64::from(u16::from_le_bytes([record[0x14], record[0x15]])) * KMH_TO_MPS,
+        heading_deg: f64::from(record[0x1c]) * 2.0 % 360.0,
+        altitude_m: f64::from(i16::from_le_bytes([record[0x10], record[0x11]])),
+        fix_ok: true,
+    })
+}
+
+/// Signed `dddmm.mmmm` as decimal degrees.
+fn to_degrees(value: f64) -> f64 {
+    let degrees = (value / 100.0).trunc();
+    degrees + (value - degrees * 100.0) / 60.0
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
-    use std::io::Write;
-    use tempfile::NamedTempFile;
+    use crate::gps::mp4_samples::test_support::{write_clip, write_tracks};
+
+    /// A record with a fix. Coordinates are `ddmm.mmmm`.
+    pub(crate) fn record(lat: f64, lon: f64, kmh: u16, heading: u16) -> Vec<u8> {
+        let mut r = vec![0u8; RECORD_LEN as usize];
+        r[0x10..0x12].copy_from_slice(&(-12i16).to_le_bytes());
+        r[0x14..0x16].copy_from_slice(&kmh.to_le_bytes());
+        r[0x1c] = (heading / 2) as u8;
+        r[0x1d] = 1;
+        r[0x68..0x70].copy_from_slice(&lat.to_le_bytes());
+        r[0x70..0x78].copy_from_slice(&lon.to_le_bytes());
+        r
+    }
+
+    /// What the camera writes while it looks for satellites.
+    fn no_fix() -> Vec<u8> {
+        let mut r = record(4_294_967_295.0, 4_294_967_295.0, 0, 0);
+        r[0x10..0x14].fill(0xff);
+        r[0x1c..0x1e].copy_from_slice(&[0xff, 0]);
+        r
+    }
 
     #[test]
-    fn test_extract_with_valid_nmea() {
-        // Create a temporary directory structure to simulate real usage
-        let temp_dir = tempfile::tempdir().unwrap();
-        let nmea_path = temp_dir.path().join("test.nmea");
-        let mp4_path = temp_dir.path().join("test.mp4");
-
-        // Write test NMEA content with correct checksums (calculated properly)
-        std::fs::write(
-            &nmea_path,
-            "$GPGGA,123456.000,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*53\n\
-             $GPRMC,123456.000,A,4807.038,N,01131.000,E,022.4,084.4,230394,,,A*68\n",
-        )
-        .unwrap();
-
-        println!("Created NMEA file at: {:?}", nmea_path);
-        println!("NMEA file exists: {}", nmea_path.exists());
-        println!("NMEA content:");
-        let content = std::fs::read_to_string(&nmea_path).unwrap();
-        println!("{}", content);
-
-        // Now test the extract function
-        let result = extract(&mp4_path);
-
-        println!("Extract result: {:?}", result);
-        assert!(result.is_ok());
-        let points = result.unwrap();
-        println!("Got {} GPS points", points.len());
-        if !points.is_empty() {
-            println!("First point: lat={}, lon={}", points[0].lat, points[0].lon);
-        } else {
-            println!("No points returned - this is the issue!");
+    fn decodes_position_and_altitude_on_every_side_of_the_globe() {
+        let records = [record(4530.0, 1030.0, 0, 0), record(-4530.3, -12315.0, 0, 0)];
+        let clip = write_clip(b"meta", &records, 2000);
+        for points in [extract(clip.path()), extract_complete(clip.path())] {
+            let points = points.unwrap();
+            assert_eq!((points[0].lat, points[0].lon), (45.5, 10.5));
+            assert!((points[1].lat + 45.505).abs() < 1e-9);
+            assert!((points[1].lon + 123.25).abs() < 1e-9);
+            assert_eq!(points[0].altitude_m, -12.0);
+            assert!(points[0].fix_ok);
         }
     }
 
     #[test]
-    fn test_extract_with_missing_nmea() {
-        let path = std::path::Path::new("/nonexistent.mp4");
-        let result = extract(path);
-
-        // Should return empty vec for missing file (not error)
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap(), vec![]);
+    fn speed_and_heading_come_from_the_next_record() {
+        let records = [
+            record(4530.0, 1030.0, 0, 0),
+            record(4530.1, 1030.0, 36, 90),
+            no_fix(),
+            record(4530.2, 1030.0, 72, 270),
+        ];
+        let clip = write_clip(b"meta", &records, 4000);
+        let motion: Vec<(f64, f64)> = extract(clip.path())
+            .unwrap()
+            .iter()
+            .map(|p| (p.speed_mps.round(), p.heading_deg))
+            .collect();
+        // The last two have no fix after them, so they keep their own.
+        assert_eq!(motion, [(10.0, 90.0), (10.0, 90.0), (20.0, 270.0)]);
     }
 
     #[test]
-    fn test_extract_empty_nmea() {
-        let mut temp_file = NamedTempFile::new().unwrap();
-        writeln!(temp_file, "").unwrap();
-
-        let path = temp_file.path().with_extension("mp4");
-        let result = extract(&path);
-
-        // Should return empty vec for empty file
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap(), vec![]);
+    fn a_late_fix_keeps_its_place_in_the_video() {
+        let records = [no_fix(), no_fix(), record(4530.0, 1030.0, 0, 0), record(4530.1, 1030.0, 0, 0)];
+        let thumbnail = [b"\xff\xd8\xff\xe0 JFIF".to_vec()];
+        let clip = write_tracks(&[
+            (b"meta", &thumbnail, &[4000]),
+            (b"meta", &records, &[500, 1500, 1000, 1000]),
+        ]);
+        let times: Vec<f64> =
+            extract(clip.path()).unwrap().iter().map(|p| p.t_offset_s).collect();
+        assert_eq!(times, [2.0, 3.0]);
     }
 
     #[test]
-    fn test_extract_invalid_nmea() {
-        let mut temp_file = NamedTempFile::new().unwrap();
-        writeln!(
-            temp_file,
-            "$INVALID,123456.000,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47"
-        )
-        .unwrap();
-        writeln!(temp_file, "not a valid nmea line").unwrap();
+    fn a_clip_without_usable_fixes_has_no_points() {
+        let records = [no_fix(), record(0.0, 0.0, 0, 0), record(9100.0, 1030.0, 0, 0)];
+        let clip = write_clip(b"meta", &records, 3000);
+        assert!(extract_complete(clip.path()).unwrap().is_empty());
+        let clip = write_clip(b"text", &[vec![1, 2, 3]], 1000);
+        assert!(extract_complete(clip.path()).unwrap().is_empty());
+    }
 
-        let path = temp_file.path().with_extension("mp4");
-        let result = extract(&path);
+    #[test]
+    fn a_damaged_clip_is_an_error_only_for_complete_reads() {
+        let records = [record(4530.0, 1030.0, 0, 0), record(4530.1, 1030.0, 0, 0)];
+        let clip = write_clip(b"meta", &records, 2000);
+        let len = clip.as_file().metadata().unwrap().len();
+        clip.as_file().set_len(len - 10).unwrap();
+        assert_eq!(extract(clip.path()).unwrap().len(), 1);
+        assert!(extract_complete(clip.path()).is_err());
 
-        // Should not error and return empty vec for invalid sentences
-        assert!(result.is_ok());
+        clip.as_file().set_len(0).unwrap();
+        assert!(extract(clip.path()).unwrap().is_empty());
+        assert!(extract_complete(clip.path()).is_err());
     }
 }
