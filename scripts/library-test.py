@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Imports a card and deletes trips in the real app, and compares every file on
-the card and in the library with what should be there.
+"""Imports a card, deletes and merges trips and exports a clip in the real app, and
+compares every file on the card and in the library with what should be there.
 
 Linux only, and only where the private test footage is (see test-data.sh).
 Nothing appears on the desktop, and deleted test files stay out of its trash.
@@ -15,6 +15,7 @@ import argparse
 import hashlib
 import os
 import sqlite3
+import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -22,10 +23,9 @@ from contextlib import closing
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from real_app import Browser, build, run_in_display, test_data  # noqa: E402
+from real_app import Browser, build, run_in_display, test_data, wait_for_turn  # noqa: E402
 
 NAME = "library-test"
-PORT = 4480  # and up, one for each part
 
 # short-merge holds two trips. The clips of the second one start at 16:36.
 TRIP, OTHER_TRIP = "3 segments", "2 segments"
@@ -37,6 +37,7 @@ OTHER_FILES = {"front_norm/notes.txt": b"mine", "settings.cfg": b"camera setting
 # the last two a second late.
 EVENTS_CARD = ["143939_00", "151133_00", "151433_00", "151733_02", "15193[23]_00", "15223[23]_02"]
 NOT_NEAR_AN_EVENT = EVENTS_CARD[:2]
+MERGE = "//button[normalize-space(.)='Merge']"
 TRASH = f".Trash-{os.getuid()}/files"
 
 
@@ -52,20 +53,26 @@ def contents(folder, pattern="**/*"):
         return {str(p.relative_to(folder)): h for p, h in zip(files, pool.map(digest, files))}
 
 
+def probe(path, entries):
+    """What ffprobe says about a video, one line for each stream."""
+    command = ["ffprobe", "-v", "error", "-show_entries", entries, "-of", "csv=p=0", str(path)]
+    done = subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True)
+    return done.stdout.split()
+
+
 def by_name(files):
     return {Path(path).name: digest for path, digest in files.items()}
 
 
 class Test:
-    def __init__(self, launcher, card, archive, port):
+    def __init__(self, launcher, card, archive):
         self.launcher, self.card, self.archive = launcher, Path(card), Path(archive)
-        self.port = port
         self.failed = 0
         self.started = time.monotonic()
 
     def start(self, trips):
         """Starts the app, and waits until it shows this many trips."""
-        self.app = Browser(self.launcher, self.port)
+        self.app = Browser(self.launcher)
         self.app.find("//button[contains(., 'Import from SD')][not(@disabled)]")
         self.wait_for_trips(trips)
 
@@ -124,11 +131,20 @@ class Test:
         self.app.button("Close")
         return text
 
-    def open_delete(self, trip, item):
+    def open_merge(self):
+        for number in (1, 2):
+            self.app.click(f"(//input[starts-with(@aria-label, 'Select trip')])[{number}]")
+        self.app.button("Merge…")
+        self.app.find("//*[contains(text(), 'becomes the primary')]")
+
+    def open_menu(self, trip, item):
         row = f"//*[contains(text(), '{trip}')]/ancestor::*[.//button[@aria-label='Trip actions']][1]"
         self.app.hover(row)  # The button only shows then.
         self.app.click(f"{row}//button[@aria-label='Trip actions']")
         self.app.button(item)
+
+    def open_delete(self, trip, item):
+        self.open_menu(trip, item)
         self.app.find("//div[@role='dialog']//dt[.='Goes']")
 
     def delete_is_blocked(self):
@@ -244,6 +260,11 @@ def delete_originals(t):
     t.app.close()
     t.start(trips=2)
     t.check("the other trip's clips are left", contents(videos_dir), kept)
+
+    t.step("Try to merge it, which would lose the only copy of its timelapses")
+    t.open_merge()
+    t.app.find("//*[contains(text(), 'would permanently destroy')]")
+    t.app.find(f"{MERGE}[@disabled]")
     t.check("every timelapse is left", contents(timelapses_dir), timelapses)
 
 
@@ -291,11 +312,116 @@ def import_events(t):
     t.check("the tag is on the whole trip", tagged, [(5,)])
 
 
-PARTS = {"import": import_and_delete, "originals": delete_originals, "events": import_events}
+def timelapse_lengths(folder):
+    """How many seconds the timelapses last, added up by speed and camera."""
+    lengths = {}
+    for path in folder.glob("*.mp4"):
+        kind = path.stem.split("_", 1)[1]
+        lengths[kind] = lengths.get(kind, 0) + float(probe(path, "format=duration")[0])
+    return lengths
+
+
+def merge_trips(t):
+    videos_dir, timelapses_dir = t.archive / "Videos", t.archive / "Timelapses"
+    videos, lengths = contents(videos_dir), timelapse_lengths(timelapses_dir)
+
+    def check_merged():
+        t.app.find("//*[contains(text(), '5 segments')]")
+        t.check("every clip is still there, unchanged", contents(videos_dir), videos)
+        files = sorted(str(p.relative_to(t.archive)) for p in timelapses_dir.glob("*.mp4"))
+        t.check("there is one timelapse for each speed and camera", len(files), 9)
+        merged = timelapse_lengths(timelapses_dir)
+        wrong = {k: (merged.get(k), n) for k, n in lengths.items() if abs(merged.get(k, 0) - n) > 0.2}
+        t.check("each lasts as long as the two it was made of", wrong, {})
+        database = f"file:{t.archive}/.tripviewer/tripviewer.db?mode=ro"
+        with closing(sqlite3.connect(database, uri=True)) as db:
+            rows = db.execute("SELECT output_path FROM timelapse_jobs WHERE status = 'done'")
+            known = sorted(path for (path,) in rows)
+        t.check("the database lists exactly these", known, files)
+
+    t.start(trips=2)
+    t.step("Merge two trips with finished timelapses")
+    t.open_merge()
+    t.app.click(f"{MERGE}[not(@disabled)]")
+    # The app should show "Merge complete" now, but a bug closes the dialog
+    # first. Check for that summary here once it is fixed.
+    t.wait_for_trips(1)
+    check_merged()
+
+    t.step("Start the app again")
+    t.app.close()
+    t.start(trips=1)
+    check_merged()
+
+
+def looks_like(picture, clip, second, size, corner):
+    """How much a part of `picture` looks like that moment of a clip, where 1 is
+    the same. The right moment gives 0.92 or more. A tenth of a second off gives
+    less than 0.9 for Front and Rear, but not always for Interior, where little
+    moves."""
+    (width, height), (left, top) = size, corner
+    filters = f"[0]crop={width}:{height}:{left}:{top}[a];[1]scale={width}:{height}[b];[a][b]ssim"
+    command = ["ffmpeg", "-nostdin", "-i", str(picture), "-ss", str(second), "-i", str(clip)]
+    done = subprocess.run(
+        [*command, "-lavfi", filters, "-frames:v", "1", "-f", "null", "-"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return float(done.stderr.rsplit("All:", 1)[1].split()[0])
+
+
+def export_clip(t):
+    videos_dir, output = t.archive / "Videos", t.archive / "export.mp4"
+    videos = contents(videos_dir)
+    t.start(trips=2)
+
+    def start_export(start, seconds):
+        t.open_menu(TRIP, "Export clip…")
+        t.app.fill("//label[contains(., 'Start (m:ss)')]/input", start)
+        t.app.fill("//label[contains(., 'Length')]/input", seconds)
+        t.app.button("Choose file and export")
+        t.app.save_as(output, "Export clip")
+
+    t.step("Cancel an export")
+    start_export("0:00", "120")
+    t.app.button("Cancel export")
+    t.app.find("//*[text()='Export cancelled.']")
+    t.app.click("//button[normalize-space(.)='Close']")
+    left = sorted(p.name for p in t.archive.iterdir() if p.is_file())
+    t.check("it leaves no file behind", left, [])
+
+    t.step("Export 5 seconds of all cameras, from the second clip")
+    # The first clip lasts 47 seconds, so this starts 3 seconds into the second.
+    start_export("0:50", "5")
+    t.app.find("//*[text()='Clip exported.']")
+    t.app.button("Done")
+    t.check("it has H.264 video, and sound", probe(output, "stream=codec_name"), ["h264", "aac"])
+    t.check("it lasts 5 seconds", round(float(probe(output, "format=duration")[0]), 1), 5.0)
+    picture = t.archive / "frame.png"
+    command = ["ffmpeg", "-nostdin", "-v", "error", "-ss", "2", "-i", str(output)]
+    subprocess.run([*command, "-frames:v", "1", str(picture)], check=True)
+    for camera, clip, size, corner in (
+        ("Front", "2026_09_06_162505_02_F.MP4", (1920, 1080), (0, 0)),
+        ("Interior", "2026_09_06_162505_02_I.MP4", (640, 360), (1920, 0)),
+        ("Rear", "2026_09_06_162506_02_R.MP4", (640, 360), (1920, 360)),
+    ):
+        score = looks_like(picture, videos_dir / clip, 5, size, corner)
+        t.check(f"{camera} shows the right moment ({score:.2f})", score > 0.9, True)
+    t.check("the originals are unchanged", contents(videos_dir), videos)
+
+
+PARTS = {
+    "import": import_and_delete,
+    "originals": delete_originals,
+    "events": import_events,
+    "merge": merge_trips,
+    "export": export_clip,
+}
 
 
 def inside(launcher, part, card, archive):
-    t = Test(launcher, card, archive, PORT + list(PARTS).index(part))
+    t = Test(launcher, card, archive)
     t.app = None
     try:
         PARTS[part](t)
@@ -308,11 +434,16 @@ def inside(launcher, part, card, archive):
 
 
 def run_part(part, app):
-    print(f"\n{part}:", flush=True)
-    # Its own files and port, so the parts can run at the same time.
-    name = f"{NAME}-{part}"
-    test_data("clean", name)
-    if part == "originals":
+    # Its own files, so parts and other checkouts can test at the same time.
+    name = f"{NAME}-{part}-{os.getpid()}"
+    try:
+        return run_part_in(name, part, app)
+    finally:
+        test_data("clean", name)
+
+
+def run_part_in(name, part, app):
+    if part in ("originals", "merge", "export"):
         card, sandbox = "", [name]
         archive = test_data("archive", name, "short-merge", "--processed")
     else:
@@ -327,8 +458,7 @@ def run_part(part, app):
                     clip.unlink()
         sandbox = [name, "--card", name]
     passed, text = run_in_display(__file__, [part, card, archive], app, sandbox)
-    print(text, end="", flush=True)
-    test_data("clean", name)
+    print(f"\n{part}:\n{text}", end="", flush=True)
     return passed
 
 
@@ -342,7 +472,10 @@ def main():
         return inside(*args.inside)
 
     app = build(args.app)
-    results = [run_part(part, app) for part in ([args.only] if args.only else PARTS)]
+    turn = wait_for_turn(alone=False)  # noqa: F841
+    parts = [args.only] if args.only else list(PARTS)
+    with ThreadPoolExecutor(3) as pool:
+        results = list(pool.map(lambda part: run_part(part, app), parts))
     if all(results):
         print("\nALL LIBRARY CHECKS PASSED")
     return 0 if all(results) else 1

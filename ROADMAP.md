@@ -45,7 +45,7 @@ Covers `SyncEngine.ts`, `useSyncEngine.ts`, `ChannelPanel.tsx` and the source sw
 
 - Look into why a jump within a clip that is still being read can hang with a slow CPU (`--only "slow CPU"`), and then make that run part of the normal set.
 - Cover other cameras, then macOS and Windows on the maintainer's own computers. It won't run on GitHub, which has neither the footage nor real graphics cards.
-- Look into what the slow drive showed: while Front is still seeking, the other cameras play on without it, once for 6 seconds.
+- Look into why the other cameras play on without Front while it is still seeking, for 5-6 seconds. It was seen on the slow drive, and at full speed on an idle computer, so the normal test fails now and then.
 - Look into why a camera sometimes stops for data after a jump far into a clip and falls 1-2 seconds behind until the app moves it back, even at full speed on an idle computer.
 
 ### 4. Clear advice for Linux

@@ -43,17 +43,17 @@ python3 scripts/playback-test.py --app <binary>   # test a finished build
 python3 scripts/playback-test.py --only "slow disk"  # one run; "full speed" is the quickest check
 ```
 
-It plays a real Wolf Box trip in a virtual display, jumps around in it, switches to the timelapses, and fails if a camera plays too slowly or the cameras drift apart. A fast computer hides wasted work, so it also fails if the player asks for too many parts of a file, and then plays the trip again from a pretend slow hard drive, with little memory, and without video decoding on the graphics card. There, playback may struggle after a jump but must recover. `--only "slow CPU"` isn't in the normal set, because a known problem makes it fail about every other time. The counts and the slow drive (`test_disk.rs`) exist only in debug builds. It waits until other programs, such as compilers, use little of the CPU, because they make playback worse. If it fails, it prints the app's playback details. It doesn't cover Windows, macOS, integrated graphics or other cameras. Contributors can't run it, so they should say that playback wasn't tested.
+It plays a real Wolf Box trip in a virtual display, shows it fullscreen, jumps around in it, switches to the timelapses, and fails if a camera plays too slowly or the cameras drift apart. A fast computer hides wasted work, so it also fails if the player asks for too many parts of a file, and then plays the trip again from a pretend slow hard drive, with little memory, and without video decoding on the graphics card. There, playback may struggle after a jump but must recover. `--only "slow CPU"` isn't in the normal set, because a known problem makes it fail about every other time. The counts and the slow drive (`test_disk.rs`) exist only in debug builds. It waits until other programs, such as compilers, use little of the CPU, because they make playback worse, and repeats a failed run if they were busy during it. If it fails, it prints the app's playback details. It doesn't cover Windows, macOS, integrated graphics or other cameras. Contributors can't run it, so they should say that playback wasn't tested.
 
-## Testing imports and deletes in the real app
+## Testing imports, deletes, merges and exports in the real app
 
-After changing `import/`, `deletion.rs`, `db/trip_changes.rs`, or the import and delete dialogs, and before a release, run this too. It has the same limits as the playback test:
+After changing `import/`, `export/`, `deletion.rs`, `trips/merge.rs`, `db/trip_changes.rs`, or the dialogs for these, and before a release, run this too. It has the same limits as the playback test:
 
 ```bash
 python3 scripts/library-test.py                   # build this checkout and test it, about a minute
 ```
 
-It imports a card (cancelled, kept on the card, with an unreadable clip, then deleted from the card), deletes a trip and a trip's originals, imports only events and then the rest of the drive, restarts the app, and compares every file on the card, in the library and in the trash with what should be there. Both tests share `scripts/real_app.py`, which finds page elements by their text, so changing a button's text can break them.
+It imports a card (cancelled, kept on the card, with an unreadable clip, then deleted from the card), deletes a trip and a trip's originals, imports only events and then the rest of the drive, merges two trips with finished timelapses, cancels an export, exports a clip and compares its picture with the originals, restarts the app, and compares every file on the card, in the library and in the trash with what should be there. Several checkouts can test at the same time: the playback test waits for its turn. Both tests share `scripts/real_app.py`, which finds page elements by their text, so changing a button's text can break them.
 
 ## Testing with real footage
 

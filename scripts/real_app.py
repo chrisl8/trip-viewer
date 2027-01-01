@@ -4,11 +4,13 @@ Linux only. The app runs in a virtual display of its own, so nothing appears on
 the desktop, and in the sandbox of test-data.sh, so it can't reach real data.
 """
 
+import fcntl
 import json
 import os
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -21,11 +23,33 @@ REPO = Path(__file__).resolve().parent.parent
 TEST_DATA = REPO / "scripts/test-data.sh"
 
 
+# A page may take 30 s to run a script, and 20 s to find something.
+ANSWER_S = 60
+
+
+def descendants(root):
+    """The ids of a program and of everything it started."""
+    children = {}
+    for path in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            parent = path.read_text().rsplit(")", 1)[1].split()[1]
+        except OSError:
+            continue  # It has quit.
+        children.setdefault(int(parent), []).append(int(path.parent.name))
+    found = [root]
+    for pid in found:
+        found += children.get(pid, [])
+    return found
+
+
 class Browser:
     """The app, started by WebKitWebDriver. Use it with `with`."""
 
-    def __init__(self, app, port):
+    def __init__(self, app):
         self.looked_for = None
+        with socket.socket() as s:  # Another checkout may be testing too.
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
         self.url = f"http://127.0.0.1:{port}"
         self.driver = subprocess.Popen(["WebKitWebDriver", f"--port={port}"])
         try:
@@ -41,9 +65,23 @@ class Browser:
         self.close()
 
     def close(self):
-        # Quitting the driver closes the app.
+        # Quitting the driver doesn't always close the app, and the next one must
+        # not open the same archive while this one still runs.
+        programs = descendants(self.driver.pid)[1:]
         self.driver.terminate()
         self.driver.wait()
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            for pid in programs:
+                try:
+                    os.kill(pid, sig)
+                except ProcessLookupError:
+                    pass
+            for _ in range(50):
+                programs = [pid for pid in programs if Path(f"/proc/{pid}").exists()]
+                if not programs:
+                    return
+                time.sleep(0.1)
+        sys.exit(f"the app didn't close: {programs}")
 
     def open(self, app):
         for _ in range(50):
@@ -69,10 +107,27 @@ class Browser:
             headers={"Content-Type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=120) as response:
+            with urllib.request.urlopen(request, timeout=ANSWER_S) as response:
                 return json.load(response)["value"]
+        except TimeoutError:
+            self.report_freeze(path)
         except urllib.error.HTTPError as e:
             sys.exit(f"{path} failed: {e.read().decode()[:500]}\nlast looked for: {self.looked_for}")
+
+    def report_freeze(self, path):
+        """Ends the test, and has the system log where the page hangs."""
+        text = f"THE APP FROZE: no answer to {path} in {ANSWER_S} s"
+        for pid in descendants(self.driver.pid):
+            try:
+                name = Path(f"/proc/{pid}/comm").read_text()
+            except OSError:
+                continue
+            if name.startswith("WebKitWebProc"):
+                os.kill(pid, signal.SIGABRT)
+                time.sleep(10)  # Logging that takes a while.
+                text += f"\nSee where it hangs with: coredumpctl info {pid}"
+        print(text, flush=True)
+        sys.exit(1)
 
     def find(self, xpath):
         self.looked_for = xpath
@@ -94,6 +149,30 @@ class Browser:
     def is_ticked(self, xpath):
         return self.send("GET", f"{self.session}/element/{self.find(xpath)}/selected")
 
+    def fill(self, xpath, text):
+        path = f"{self.session}/element/{self.find(xpath)}"
+        self.send("POST", f"{path}/clear", {})
+        self.send("POST", f"{path}/value", {"text": text})
+
+    def press(self, key):
+        """One character. WebDriver's own codes for special keys work too."""
+        taps = [{"type": "keyDown", "value": key}, {"type": "keyUp", "value": key}]
+        keyboard = {"type": "key", "id": "keyboard", "actions": taps}
+        self.send("POST", f"{self.session}/actions", {"actions": [keyboard]})
+
+    def save_as(self, path, title):
+        """Types a path into the system's own window for saving a file."""
+        for _ in range(50):
+            window = ["xdotool", "search", "--onlyvisible", "--name", f"^{title}$"]
+            if subprocess.run(window, stdout=subprocess.DEVNULL).returncode == 0:
+                break
+            time.sleep(0.1)
+        else:
+            sys.exit(f"the window '{title}' didn't open")
+        time.sleep(1)  # It selects its suggested name a moment later.
+        for command in (["key", "ctrl+a"], ["type", "--delay", "20", str(path)], ["key", "Return"]):
+            subprocess.run(["xdotool", *command], check=True)
+
     def button(self, text):
         """Waits until the button can be used, as a person would."""
         self.click(f"//button[contains(normalize-space(.), '{text}')][not(@disabled)]")
@@ -113,9 +192,26 @@ def test_data(*args):
     return done.stdout.strip()
 
 
+# So that `finally` also cleans up after `kill` and `timeout`.
+signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped"))
+
+
+def wait_for_turn(alone):
+    """Playback has to be tested alone, or tests disturb each other. Keep what this
+    returns until the test is over."""
+    lock = open(Path(tempfile.gettempdir(), f"tripviewer-tests-{os.getuid()}.lock"), "w")
+    kind = fcntl.LOCK_EX if alone else fcntl.LOCK_SH
+    try:
+        fcntl.flock(lock, kind | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("waiting for another test of the real app to finish", flush=True)
+        fcntl.flock(lock, kind)
+    return lock
+
+
 def build(app=None):
     """The app to test: the one given, or a new build of this checkout."""
-    for tool in ("kwin_wayland", "WebKitWebDriver", "dbus-run-session"):
+    for tool in ("kwin_wayland", "WebKitWebDriver", "dbus-run-session", "xdotool", "ffprobe"):
         if not shutil.which(tool):
             sys.exit(f"{tool} is missing")
     if not app:

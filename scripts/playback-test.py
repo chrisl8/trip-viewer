@@ -7,11 +7,12 @@ Nothing appears on the desktop: the app runs in a virtual display of its own.
     python3 scripts/playback-test.py                  build this checkout and test it
     python3 scripts/playback-test.py --app <binary>   test a finished build instead
 
-Plays the trip at full speed, and then with a pretend slow hard drive
-(test_disk.rs), little memory, and no video decoding on the graphics card. There it only has to recover soon after each jump. The first run also
-counts how often the player asks for another part of a file, because a fast
-computer hides wasted reads. Only builds made with `--debug` can count or have
-the slow drive; others do without.
+Plays the trip at full speed, also fullscreen, and then with a pretend slow hard
+drive (test_disk.rs), little memory, and no video decoding on the graphics card.
+There it only has to recover soon after each jump. The first run also counts how
+often the player asks for another part of a file, because a fast computer hides
+wasted reads. Only builds made with `--debug` can count or have the slow drive;
+others do without.
 
 Takes about five minutes after building. --only does one of the runs, and is the
 only way to get "slow CPU", which often fails for now (see ONLY_WHEN_ASKED). Needs
@@ -24,12 +25,19 @@ import argparse
 import os
 import sys
 import time
+from pathlib import Path
 
 sys.dont_write_bytecode = True
-from real_app import Browser, build, run_in_display, test_data  # noqa: E402
+from real_app import (  # noqa: E402
+    Browser,
+    build,
+    descendants,
+    run_in_display,
+    test_data,
+    wait_for_turn,
+)
 
-ARCHIVE = "playback-test"
-PORT = 4479
+ARCHIVE = f"playback-test-{os.getpid()}"  # Other checkouts may be testing too.
 
 # The three clips of short-merge's first trip are 47, 26 and 123 seconds long.
 TRIP = "3 segments"
@@ -58,6 +66,11 @@ MAX_RECOVERY_S = 14
 # Start once other programs use less than this, or after waiting this long.
 QUIET_CPU = 0.15
 MAX_WAIT_S = 180
+# If other programs used more than this during a step, a failed run says little
+# about the app, so it is done again, up to this many times in all.
+DISTURBED_CPU = 0.2
+MAX_TRIES = 3
+DISTURBED = "OTHER PROGRAMS WERE BUSY"
 
 # Only the CPU decodes video with these turned off.
 NO_GPU_DECODING = "nvh264dec:NONE,nvh265dec:NONE,vulkanh264dec:NONE,vulkanh265dec:NONE"
@@ -116,11 +129,29 @@ const timer = setInterval(async () => {
 """
 
 
+# Whatever else is on top of a video, such as its label, is in its parent.
+CAMERAS_FILLING_SCREEN = """
+const seen = [...document.querySelectorAll("video")].map((v) => {
+  const r = v.getBoundingClientRect();
+  const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+  return v.parentElement.contains(top) ? r : null;
+}).filter(Boolean);
+const fills = innerWidth === screen.width && innerHeight === screen.height
+  && Math.round(Math.min(...seen.map((r) => r.left))) === 0
+  && Math.round(Math.max(...seen.map((r) => r.right))) === innerWidth
+  && Math.round(Math.max(...seen.map((r) => r.bottom))) === innerHeight;
+// Null while the window and the videos don't match, such as while it shrinks.
+return fills ? seen.length : innerWidth < screen.width ? 0 : null;
+"""
+ESCAPE = "\ue00c"
+
+
 class CpuUse:
-    """How busy the whole computer has been since this was made, from 0 to 1."""
+    """How busy the computer has been since this was made, from 0 to 1."""
 
     def __init__(self):
         self.start = self.read()
+        self.own_start = self.read_own()
 
     @staticmethod
     def read():
@@ -131,6 +162,27 @@ class CpuUse:
     def now(self):
         total, idle = (b - a for a, b in zip(self.start, self.read()))
         return 1 - idle / total if total else 0
+
+    @staticmethod
+    def read_own():
+        """The time used by each program in this test's virtual display."""
+        # kwin started a script, which started this.
+        script = Path(f"/proc/{os.getppid()}/stat").read_text()
+        kwin = int(script.rsplit(")", 1)[1].split()[1])
+        used = {}
+        for pid in descendants(kwin):
+            try:
+                fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+            except OSError:
+                continue  # It has quit.
+            used[pid] = int(fields[11]) + int(fields[12])
+        return used
+
+    def others(self):
+        """Only the programs that don't belong to this test."""
+        own = sum(t - self.own_start.get(pid, 0) for pid, t in self.read_own().items())
+        total = self.read()[0] - self.start[0]
+        return max(0, self.now() - own / total) if total else 0
 
 
 def wait_until_quiet():
@@ -148,6 +200,17 @@ def wait_until_quiet():
 
 
 class Player(Browser):
+    def mouse(self, x, y, clicks=1):
+        move = {"type": "pointerMove", "duration": 0, "x": round(x), "y": round(y)}
+        click = [
+            {"type": "pointerDown", "button": 0},
+            {"type": "pause", "duration": 50},
+            {"type": "pointerUp", "button": 0},
+            {"type": "pause", "duration": 50},
+        ]
+        mouse = {"type": "pointer", "id": "mouse", "actions": [move, *click * clicks]}
+        self.send("POST", f"{self.session}/actions", {"actions": [mouse]})
+
     def jump(self, trip_s):
         """Click the timeline, as a user would."""
         x, y = self.run(
@@ -156,24 +219,11 @@ class Player(Browser):
             "return [r.left + r.width * arguments[0], r.top + r.height / 2]",
             trip_s / TRIP_S,
         )
-        self.send(
-            "POST",
-            f"{self.session}/actions",
-            {
-                "actions": [
-                    {
-                        "type": "pointer",
-                        "id": "mouse",
-                        "actions": [
-                            {"type": "pointerMove", "duration": 0, "x": round(x), "y": round(y)},
-                            {"type": "pointerDown", "button": 0},
-                            {"type": "pause", "duration": 100},
-                            {"type": "pointerUp", "button": 0},
-                        ],
-                    }
-                ]
-            },
-        )
+        self.mouse(x, y)
+
+    def cameras_filling_screen(self):
+        """How many cameras can be seen if they fill the screen, or 0 in a window."""
+        return self.run(CAMERAS_FILLING_SCREEN)
 
     def details(self):
         self.button("Settings")
@@ -184,7 +234,7 @@ class Player(Browser):
 
 def play_through(app):
     slow = "PLAYBACK_TEST_SLOW" in os.environ
-    with Player(app, PORT) as browser:
+    with Player(app) as browser:
         failed = []
 
         def keeps_up(result):
@@ -223,19 +273,44 @@ def play_through(app):
                 extra = f", requests {requests}" if requests else ""
                 if result["timeApart"]:
                     extra += f", OUT OF SYNC for {result['timeApart']:.1f} s"
+            others = cpu.others()
+            if others > DISTURBED_CPU:
+                extra += f", {DISTURBED}"
             if not good:
                 failed.append(name)
             print(
                 f"{'ok    ' if good else 'FAILED'} {name}: from {result['from']:.1f} s, speed "
                 + ", ".join(f"{s:.0%}" for s in result["speeds"])
-                + f", at most {result['apart']:.2f} s apart{extra}, CPU {cpu.now():.0%}",
+                + f", at most {result['apart']:.2f} s apart{extra}, CPU {cpu.now():.0%}, other programs {others:.0%}",
                 flush=True,
             )
+
+        def check_fullscreen(name, expected):
+            for _ in range(30):
+                cameras = browser.cameras_filling_screen()
+                if cameras == expected:
+                    break
+                time.sleep(0.1)
+            else:
+                failed.append(name)
+            print(f"{'ok    ' if cameras == expected else 'FAILED'} {name}", flush=True)
 
         browser.button(TRIP)
         time.sleep(4)
         browser.click("//button[normalize-space(.)='Play'][not(@disabled)]")
         check("play from the start")
+        if not slow:
+            browser.button("Fullscreen")
+            check_fullscreen("show all cameras fullscreen", 3)
+            check("play fullscreen")
+            browser.press(ESCAPE)
+            check_fullscreen("leave fullscreen with Escape", 0)
+            box = "const r = document.querySelector('video').getBoundingClientRect();"
+            x, y = browser.run(box + "return [r.x + r.width / 2, r.y + r.height / 2]")
+            browser.mouse(x, y, clicks=2)
+            check_fullscreen("double-click Front to show only that", 1)
+            browser.press(ESCAPE)
+            check_fullscreen("leave it with Escape", 0)
         browser.jump(81)
         check("jump to 8 s into another clip")
         browser.jump(90)
@@ -264,12 +339,18 @@ def run_app(app, name):
     extra_env, limits = RUNS[name]
     if name != "full speed":
         extra_env = {**extra_env, "PLAYBACK_TEST_SLOW": "1"}
-    test_data("clean", ARCHIVE)
-    test_data("archive", ARCHIVE, "short-merge", "--processed")
-    wait_until_quiet()
-    passed, text = run_in_display(__file__, [], app, [ARCHIVE], extra_env, limits)
-    print(text, end="", flush=True)
-    test_data("clean", ARCHIVE)
+    for tries in range(1, MAX_TRIES + 1):
+        try:
+            test_data("archive", ARCHIVE, "short-merge", "--processed")
+            wait_until_quiet()
+            passed, text = run_in_display(__file__, [], app, [ARCHIVE], extra_env, limits)
+        finally:
+            test_data("clean", ARCHIVE)
+        print(text, end="", flush=True)
+        if passed or DISTURBED not in text:
+            break
+        if tries < MAX_TRIES:
+            print("Other programs were busy during that, so it is done again:", flush=True)
     return passed, text
 
 
@@ -283,6 +364,7 @@ def main():
         return play_through(args.inside)
 
     app = build(args.app)
+    turn = wait_for_turn(alone=True)  # noqa: F841
     all_passed = counted = True
     for name in [args.only] if args.only else [n for n in RUNS if n not in ONLY_WHEN_ASKED]:
         if name == "slow disk" and not counted:
