@@ -14,20 +14,22 @@ Trip Viewer plays up to four videos at once in the web engine that each system p
 - About once a second: each camera's position and whether it is playing.
 - The setup: app version, package type, web engine and GStreamer versions, GPU and video format.
 
-It doesn't log every frame or write to disk, so it needs no debug mode. Nothing is sent anywhere: the user sees the text and decides whether to share it. It must not include file names, dates, places or GPS positions. It only records, so it can ship before step 2 is done.
+It doesn't log every frame or write to disk, so it needs no debug mode. Nothing is sent anywhere: the user sees the text and decides whether to share it. It must not include file names, dates, places or GPS positions. It only records, and never changes playback.
 
-### 2. Find the cause of the v0.9.1 playback report
+### 2. Fix the playback problems our own tests found
 
-[Issue #30](https://github.com/chrisl8/trip-viewer/issues/30) reports Front stalls, lost sync and a jumping GPS marker in the v0.9.1 Flatpak on a Linux laptop where v0.7.0 played well.
+`scripts/playback-test.py` shows these on an idle, fast computer, so we can work on them without waiting for reports from others:
 
-- Repeat v0.7.0 against v0.9.1 on that laptop, with the same trip. If v0.7.0 is still better, test one or two releases in between.
-- Compare v0.7.0 and v0.9.1 on our own machine, with limited CPU and memory.
+- After a jump, the other cameras play on without Front while it is still seeking, for 5-6 seconds. With a slow CPU, a jump within a clip that is still being read can also hang.
+- After a jump far into a clip, a camera sometimes stops for data and falls 1-2 seconds behind until the app moves it back.
 
-**Done when** we know which release introduced it, or that it isn't tied to a release.
+**Done when** both are fixed, the playback test passes every time, and "slow CPU" is part of its normal set.
+
+[Issue #30](https://github.com/chrisl8/trip-viewer/issues/30) reports Front stalls, lost sync and a jumping GPS marker in the v0.9.1 Flatpak on a Linux laptop where v0.7.0 played well. We don't know the cause, and these may be part of it. It stays open, but nothing here waits for it. When these are fixed, ask there for another try with "Copy playback details".
 
 ### 3. Review the playback code
 
-Covers `SyncEngine.ts`, `useSyncEngine.ts`, `ChannelPanel.tsx` and the source switching and seeking in `PlayerShell.tsx`. The review can start during step 2, but changes wait until step 2 is done, so they don't hide the cause. Questions to answer:
+Covers `SyncEngine.ts`, `useSyncEngine.ts`, `ChannelPanel.tsx` and the source switching and seeking in `PlayerShell.tsx`. It can go together with step 2. Questions to answer:
 
 - Should `pauseIntentional` be split up? It stands for a user pause, a start in progress, a watchdog restart and shutdown.
 - Should only one place write the playback time? Today both `requestVideoFrameCallback` and `timeupdate` do.
@@ -41,12 +43,9 @@ Covers `SyncEngine.ts`, `useSyncEngine.ts`, `ChannelPanel.tsx` and the source sw
 
 ### Tests that play video
 
-`scripts/playback-test.py` plays a real Wolf Box trip on Linux and catches cameras that fall behind, wasted reads, and playback that doesn't recover on a slow drive. It needs private footage, so it only runs on the maintainer's computer. Still to do:
+`scripts/playback-test.py` plays a real Wolf Box trip on Linux and catches cameras that fall behind, wasted reads, and playback that doesn't recover on a slow drive. It needs private footage, so it only runs on the maintainer's computer. It fails now and then until step 2 is done. Still to do:
 
-- Look into why a jump within a clip that is still being read can hang with a slow CPU (`--only "slow CPU"`), and then make that run part of the normal set.
 - Cover other cameras, then macOS and Windows on the maintainer's own computers. It won't run on GitHub, which has neither the footage nor real graphics cards.
-- Look into why the other cameras play on without Front while it is still seeking, for 5-6 seconds. It was seen on the slow drive, and at full speed on an idle computer, so the normal test fails now and then.
-- Look into why a camera sometimes stops for data after a jump far into a clip and falls 1-2 seconds behind until the app moves it back, even at full speed on an idle computer.
 
 ### 4. Clear advice for Linux
 
