@@ -15,26 +15,32 @@ When you fix one, delete its entry and say so in the commit. Add new ones here, 
 
 ## Second: playback
 
-Work on 6, 23 and 8 together, because they probably affect each other. This is step 2 of the roadmap, and it doesn't wait for issue #30. Before each try, check that nothing is compiling (`pgrep rustc`), and repeat it at least 5 times. Seen on Linux with an RTX 3080 Ti, WebKitGTK 2.54.6 and GStreamer 1.28.10. Trip seconds are for the first trip of the `short-merge` footage.
+Work on 23, 6 and 8 together, because they probably affect each other. This is step 2 of the roadmap, and 23 comes before the next release. Before each try, check that nothing is compiling (`pgrep rustc`), and repeat it at least 5 times. Seen on Linux with an RTX 3080 Ti, WebKitGTK 2.54.6 and GStreamer 1.28.10. Trip seconds are for the first trip of the `short-merge` footage.
+
+### 23. A start that doesn't finish turns off all recovery (issue #30, F12)
+- **What happens:** after Play, a jump or a switch to another speed, the watchdog and the correction of the other cameras stay off until Front's `play()` settles. WebKitGTK can take seconds for that, even when Front already plays. A camera that is stuck or behind stays so until then.
+- **How sure:** seen in Marcus-P's playback details from the v0.10.0 Flatpak on 2027-01-01. 8 of 26 starts hadn't finished when playback was stopped, up to 8 s later, and 7 others took 1.1-5.6 s. Rear once stood still for 8 s without a restart by the watchdog. Another time it was moved back into place in the second the start finished.
+- **Where:** `play()` in `SyncEngine.ts` sets `startPending`, and clears it only when Front's `play()` settles. The same gap after a restart by the watchdog is fixed (`MAX_RESTART_MS`).
+- **Idea:** count Front as started once its picture moves.
+- **Careful:** a start can take many seconds on a slow computer, and restarting it then makes it worse.
 
 ### 6. After switching to 8x on a slow drive, Front stalls
 - **What happens:** Front stood still for about 1.5 s, and it took 4-7 s to recover.
 - **How sure:** probably fixed by the two changes to jumps listed at the end, but not proven. It was reproduced in 2 of 2 early runs of `python3 scripts/playback-test.py --only "slow disk"`, step "switch to 8x". On 2027-01-01, no camera stalled in 18 switches on that slow disk. With `ed46fd8`, from before those changes, Rear stalled for up to 1.5 s in 2 of 11, and Front never did.
+- **Also:** Marcus-P saw Front stall after a switch to 8x in the v0.10.0 Flatpak, which doesn't have those changes. Bug 23 kept it from recovering there.
 - **Next:** delete this if issue #30 doesn't show it in the next release.
 
-### 23. A start that never finishes turns off all recovery
-- **What happens:** if Front's `play()` never finishes after Play or a jump, the watchdog and the correction of the other cameras stay off until the user acts.
-- **How sure:** from the code only. `play()` in `SyncEngine.ts` sets `startPending`, and clears it only when Front's `play()` settles. The same gap after a restart by the watchdog is fixed (`MAX_RESTART_MS`).
-- **Careful:** a start can take many seconds on a slow computer, and restarting it then makes it worse.
+### 8. Cameras stall and lose sync on a Linux laptop (issue #30, F12)
+- **What happens:** in the v0.10.0 Flatpak, Front or Rear sometimes stands still after a start or a switch between Original, 8x, 16x and 60x. Pause and Play helps. Later runs, and jumps at 8x, were fine. In v0.9.1 it was worse, and v0.7.0 played well there. The v0.9.1 AppImage was unusable at 8x and above, with "Video seek did not complete".
+- **How sure:** reported by Marcus-P with playback details (Intel graphics, 7.2 GB memory with 5.4 GB of swap in use, USB hard drive, H.264 from a VIOFO). Not reproduced here. Bug 23 explains why the cameras didn't recover, but not why they stalled.
+- **Also there:** Rear played 0.4 s behind for 18 s in Original. The app only corrects a camera that is more than 0.5 s behind (`REANCHOR_DRIFT_S`).
+- **The GPS marker** jumped back and forth at 8x in v0.9.1, but not in v0.10.0. If it comes back: `requestVideoFrameCallback` and `timeupdate` both write the playback time and can disagree. The log then says "Playback time went back".
+- **Next:** fix 23, release, then look at the new playback details we asked for there. v0.10.0 doesn't have the fixes listed at the end.
 
-### 8. Front stalls, lost sync and a jumping GPS marker on a Linux laptop (issue #30, F12)
-- **What happens:** in the v0.9.1 Flatpak, Front stalls in Original, sync is lost at 8x and worse at 16x, and the GPS marker jumps back and forth. v0.7.0 played well there. The v0.9.1 AppImage is unusable at 8x and above, with "Video seek did not complete".
-- **How sure:** reported by Marcus-P (Intel graphics, 7.2 GB memory, USB hard drive). Not reproduced here, and the cause is unknown. Bug 6 looks similar, and so did 3 to 5, which are fixed.
-- **Idea for the marker (unproven):** `requestVideoFrameCallback` and `timeupdate` both write the playback time and can disagree. The log then says "Playback time went back".
-- **Next:** release, then ask there for another try with "Copy playback details".
-
-### 9. Half a second of black or frozen picture between clips (issue #30, F11)
-- **How sure:** reported by Marcus-P in the v0.9.1 Flatpak. It was 0.7-1.2 s before v0.9.1. Here the black part is gone.
+### 9. Black picture with colored noise between clips (issue #30, F11)
+- **What happens:** between two clips, all cameras are black for a moment, with horizontal bands of colored noise.
+- **How sure:** reported by Marcus-P, with a screenshot from the v0.10.0 Flatpak. In v0.9.1 it was half a second of black or frozen picture, and 0.7-1.2 s before that. Here the black part is gone, and we never saw the noise.
+- **Idea (unproven):** the noise could be graphics memory that is shown before a picture was drawn into it. The canvas with the old picture (`ChannelPanel.tsx`) should cover the video then.
 
 ### 10. The whole page froze (seen once)
 - **What happens:** no answer for 120 s after the first jump of a fresh start, in the "no GPU decoding" run on 2026-12-31. The cause is unknown.
@@ -86,6 +92,11 @@ Work on 6, 23 and 8 together, because they probably affect each other. This is s
 ### 22. The Flatpak crashes if the desktop can't pass on the file you chose
 - **What happens:** after choosing a file or folder, the app quits. The dialog library (`rfd` 0.16, `get_result` in its GTK part) reads a file name that isn't there.
 - **How sure:** reproduced only in a sandbox without the desktop's document portal. A normal desktop has one.
+
+### 24. The folder window can end up behind the app (issue #30, F13)
+- **What happens:** clicking "Click to switch archive" twice quickly leaves the folder window behind the main window.
+- **How sure:** reported by Marcus-P as reproducible in the v0.10.0 Flatpak (GNOME, X11). Not tried here.
+- **Where:** `oneFileWindow` in `src/utils/oneFileWindow.ts` ignores the second click, but that click probably still brings the main window to the front.
 
 ## Waiting for more information
 

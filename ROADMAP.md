@@ -23,7 +23,7 @@ It doesn't log every frame or write to disk, so it needs no debug mode. Nothing 
 - **Fixed:** after a jump, the other cameras played on without Front while it was still seeking.
 - **Fixed:** after a jump far into a clip, a camera sometimes stopped for data, and the others waited for it for up to a second or so.
 
-**Done when** both are fixed and the playback test passes every time. The rest is in [KNOWN_BUGS.md](KNOWN_BUGS.md), 6, 23 and 8.
+**Done when** both are fixed and the playback test passes every time. The rest is in [KNOWN_BUGS.md](KNOWN_BUGS.md), 23, 6 and 8.
 
 [Issue #30](https://github.com/chrisl8/trip-viewer/issues/30) reports Front stalls, lost sync and a jumping GPS marker in the v0.9.1 Flatpak on a Linux laptop where v0.7.0 played well. We don't know the cause, and these may be part of it. It stays open, but nothing here waits for it. When these are fixed, ask there for another try with "Copy playback details".
 
