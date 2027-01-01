@@ -63,6 +63,7 @@ pub async fn scan_folder(
     path: String,
     slot: tauri::State<'_, crate::archive::ArchiveSlot>,
     settings: tauri::State<'_, crate::app_settings::AppSettingsHandle>,
+    app: tauri::AppHandle,
 ) -> Result<ScanResult, AppError> {
     let db = crate::archive::require_db(&slot)?;
     let archive_root = db.archive_root().to_path_buf();
@@ -75,6 +76,12 @@ pub async fn scan_folder(
                  so it wasn't scanned. Nothing was changed. ({e})"
             ))
         })?;
+    }
+    if let Ok(app_data_dir) = tauri::Manager::path(&app).app_data_dir() {
+        // Before the scan, so that it shows the trips as they should be.
+        if let Err(e) = crate::restore_lost::run(&app_data_dir, &db) {
+            eprintln!("[restore] will try again at the next scan: {e}");
+        }
     }
     let mut result = scan_folder_sync(Path::new(&path), &archive_root)?;
     let scan_started_ms = chrono::Utc::now().timestamp_millis();

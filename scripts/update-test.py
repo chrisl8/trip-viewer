@@ -42,6 +42,15 @@ RELEASES = {
     "0.9.1": "273b623161cfe192b5a2579634e877c4cfea538aaeed93540ddc28d64e38fa53",
 }
 
+RELEASE_PROGRAMS = {}
+
+# Updates to test: the release that makes the library, and one that opens it
+# before this version does.
+UPDATES = {version: (version, None) for version in RELEASES}
+# Versions 0.4.0 to 0.9.1 lost tags and merges in this update. This version has
+# to bring them back (see restore_lost.rs).
+UPDATES["0.3.3-0.9.1"] = ("0.3.3", "0.9.1")
+
 
 def old_release(version):
     """The program of an old release. It runs with this computer's libraries."""
@@ -226,7 +235,8 @@ def files_in(archive):
     }
 
 
-def inside(old, new, version, archive):
+def inside(old, between, new, update, archive):
+    version, damaging = UPDATES[update]
     archive = Path(archive)
     failed = []
 
@@ -254,6 +264,21 @@ def inside(old, new, version, archive):
     left = sum(t.count(".MP4'") for t in before["the trips and their clips"])
     check("clips that are left", left, 4 if timelapses else 5)
 
+    if damaging:
+        with Browser(between) as app:
+            app.find("//button[contains(., 'Import from SD')][not(@disabled)]")
+            database_now = database(damaging, archive)
+            wait_until(
+                "the damage",
+                lambda: database_now.exists()
+                and len(what_is_in(database_now)["the trips and their clips"]) > trips,
+            )
+        now = what_is_in(database_now)["the tags"]
+        check(f"{damaging} loses 2 of the 3 tags", sum("'mine'" in t for t in now), 1)
+        # The app's own tags come back when the user scans the clips again.
+        before["the tags"] = [t for t in before["the tags"] if "'mine'" in t]
+        del before["which scans are done"]
+
     for start in ("Update", "Start again"):
         print(f"\n{start}", flush=True)
         with Browser(new) as app:
@@ -277,6 +302,8 @@ def inside(old, new, version, archive):
                     shutil.which("ffmpeg"),
                 )
         after = what_is_in(database("0.4.0", archive))
+        if damaging:
+            after["the tags"] = [t for t in after["the tags"] if "'mine'" in t]
         for name, expected in before.items():
             check(f"{name} are the same ({len(expected)})", after[name], expected)
         check("no file was changed, moved or deleted", files_in(archive), files)
@@ -287,36 +314,43 @@ def inside(old, new, version, archive):
     return 1 if failed else 0
 
 
-def update_from(version, app):
+def update_from(update, app):
+    version, damaging = UPDATES[update]
     # Its own files, so releases and other checkouts can test at the same time.
-    name = f"{NAME}-{version.replace('.', '-')}-{os.getpid()}"
+    name = f"{NAME}-{update.replace('.', '-')}-{os.getpid()}"
     # Before 0.4, a library was no setting: the new version has to find it.
     sandbox = [name] + (["--own-settings"] if numbers(version) < (0, 4) else [])
     try:
         archive = test_data("archive", name, "short-merge")
         passed, text = run_in_display(
-            __file__, [version, archive], app, sandbox, old_app=old_release(version)
+            __file__,
+            [update, archive],
+            app,
+            sandbox,
+            old_apps=[RELEASE_PROGRAMS[v] for v in (version, damaging or version)],
         )
     finally:
         test_data("clean", name)
-    print(f"\nfrom {version}:\n{text}", end="", flush=True)
+    print(f"\nfrom {update}:\n{text}", end="", flush=True)
     return passed
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--app", help="a finished build to test, instead of building")
-    parser.add_argument("--only", choices=RELEASES, help="update from one release")
-    parser.add_argument("--inside", nargs=4, help=argparse.SUPPRESS)
+    parser.add_argument("--only", choices=UPDATES, help="do one of the updates")
+    parser.add_argument("--inside", nargs=5, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.inside:
         return inside(*args.inside)
 
     app = build(args.app)
     turn = wait_for_turn(alone=False)  # noqa: F841
-    versions = [args.only] if args.only else list(RELEASES)
-    with ThreadPoolExecutor(len(versions)) as pool:
-        results = list(pool.map(lambda version: update_from(version, app), versions))
+    updates = [args.only] if args.only else list(UPDATES)
+    with ThreadPoolExecutor(len(RELEASES)) as pool:
+        # First, so that two updates don't download the same one.
+        RELEASE_PROGRAMS.update(zip(RELEASES, pool.map(old_release, RELEASES)))
+        results = list(pool.map(lambda update: update_from(update, app), updates))
     if all(results):
         print("\nALL UPDATE CHECKS PASSED")
     return 0 if all(results) else 1

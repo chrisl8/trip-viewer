@@ -30,6 +30,7 @@ mod test_disk;
 mod timelapse;
 mod trips;
 mod repair;
+mod restore_lost;
 mod speed_unit;
 mod video_display;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -40,7 +40,7 @@ CI uses the newest Rust, which can have new warnings. Run `rustup update` if it 
 | Changed | Run |
 |---|---|
 | `import/`, `export/`, `deletion.rs`, `issues.rs`, `tags/commands.rs`, `trips/`, `db/segments.rs`, `db/trip_changes.rs`, `db/migrations/`, or their dialogs | `python3 scripts/library-test.py`, about a minute |
-| `migration_v2.rs`, `db/`, `scan/`, `paths.rs`, `app_settings.rs`, `startup.rs`, `model.rs` | `python3 scripts/update-test.py`, about a minute |
+| `migration_v2.rs`, `restore_lost.rs`, `db/`, `scan/`, `paths.rs`, `app_settings.rs`, `startup.rs`, `model.rs` | `python3 scripts/update-test.py`, about a minute |
 | `src/engine/`, `src/components/video/`, `video_server.rs`, `hidden_tracks.rs`, `test_disk.rs` | `python3 scripts/playback-test.py`, about 5 minutes |
 | `db/segments.rs`, `db/trip_changes.rs`, `trips/merge.rs`, `tags/commands.rs` | `RESCAN_SEEDS=5000 cargo test --manifest-path src-tauri/Cargo.toml random_changes`, about 40 seconds |
 | `repair.rs`, `avi.rs`, or ffmpeg commands in `timelapse/` and `trips/merge.rs` | Their ignored tests with real files. The comment on each test says what it needs |

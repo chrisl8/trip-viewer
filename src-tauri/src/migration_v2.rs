@@ -163,8 +163,10 @@ pub fn adopt_legacy_db(app_data_dir: &Path, archive_root: &Path) -> Result<bool,
     Ok(true)
 }
 
-/// The 0.3.x DB as it was before the update, kept in `app_data_dir`.
-const LEGACY_BACKUP: &str = "tripviewer-before-0.4.db";
+/// The 0.3.x DB as it was before the update, kept in `app_data_dir`. Versions
+/// 0.4.0 to 0.9.1 used another name, which tells `restore_lost` that tags may
+/// be missing.
+pub(crate) const LEGACY_BACKUP: &str = "tripviewer-from-0.3.db";
 
 /// Copy the legacy DB to `<archive_root>/.tripviewer/`, verify the copy,
 /// then set the original aside as [`LEGACY_BACKUP`]. The caller has checked there's no DB there.
@@ -387,57 +389,47 @@ impl ClipIds<'_> {
 }
 
 /// The id of the trip that starts with this clip.
-fn trip_of(clip_id: &str) -> Option<String> {
+pub(crate) fn trip_of(clip_id: &str) -> Option<String> {
     Some(derive_trip_id(Uuid::parse_str(clip_id).ok()?).to_string())
 }
 
-fn rebuild_in_transaction(db: &DbHandle, archive_str: &str) -> Result<usize, AppError> {
-    // Snapshot rows we may need to remap. Done with a short-lived lock
-    // so we can release before re-locking for the transaction; SQLite
-    // doesn't support nested transactions and `db.lock()` returns the
-    // single shared connection.
+/// What the clips and trips of a library from before 0.4 are called now.
+pub(crate) struct NewIds {
+    /// New id and path by old clip id.
+    pub clips: HashMap<String, (String, String)>,
+    /// New trip ids by old ones, also of trips that were merged into others.
+    pub trips: HashMap<String, String>,
+}
+
+pub(crate) fn new_ids(conn: &Connection, archive_str: &str) -> Result<NewIds, AppError> {
     struct SegRow {
         id: String,
         master_path: String,
         start_ms: i64,
     }
-    let (segs, first_clips, merges) = {
-        let conn = db
-            .lock()
-            .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
-        let segs: Vec<SegRow> = {
-            let mut stmt = conn.prepare(
-                "SELECT id, master_path, start_time_ms FROM segments
-                 WHERE is_tombstone = 0 AND master_path != ''",
-            )?;
-            let rows = stmt.query_map([], |r| {
-                Ok(SegRow {
-                    id: r.get(0)?,
-                    master_path: r.get(1)?,
-                    start_ms: r.get(2)?,
-                })
-            })?;
-            let mut v = Vec::new();
-            for r in rows {
-                v.push(r?);
-            }
-            v
-        };
-        // Each trip's first clip that is left.
-        let first_clips: Vec<(String, String)> = {
-            let mut stmt = conn.prepare(
-                "SELECT t.id, (SELECT s.id FROM segments s WHERE s.trip_id = t.id
-                               ORDER BY s.start_time_ms LIMIT 1) AS clip
-                 FROM trips t WHERE clip IS NOT NULL",
-            )?;
-            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            rows.collect::<Result<_, _>>()?
-        };
-        (segs, first_clips, crate::db::manual_trip_merges::list_merges(&conn)?)
+    let segs: Vec<SegRow> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, master_path, start_time_ms FROM segments
+             WHERE is_tombstone = 0 AND master_path != ''",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(SegRow { id: r.get(0)?, master_path: r.get(1)?, start_ms: r.get(2)? })
+        })?;
+        rows.collect::<Result<_, _>>()?
     };
+    // Each trip's first clip that is left.
+    let first_clips: Vec<(String, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT t.id, (SELECT s.id FROM segments s WHERE s.trip_id = t.id
+                           ORDER BY s.start_time_ms LIMIT 1) AS clip
+             FROM trips t WHERE clip IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let merges = crate::db::manual_trip_merges::list_merges(conn)?;
 
-    let mut seg_id_remap: HashMap<String, String> = HashMap::new();
-    let mut seg_path_remap: HashMap<String, String> = HashMap::new();
+    let mut clips: HashMap<String, (String, String)> = HashMap::new();
     let mut aliases = RootAliases::new(archive_str);
     let mut clip_ids = ClipIds { root: Path::new(archive_str), by_folder: HashMap::new() };
 
@@ -468,36 +460,38 @@ fn rebuild_in_transaction(db: &DbHandle, archive_str: &str) -> Result<usize, App
             // Skip cascade work for this row.
             continue;
         }
-        seg_id_remap.insert(s.id.clone(), new_id);
-        seg_path_remap.insert(s.id.clone(), rel);
+        clips.insert(s.id.clone(), (new_id, rel));
     }
 
     // From every clip and not only from the trips, because a trip that was
     // merged into another only lives on in `manual_trip_merges`.
-    let mut trip_id_remap: HashMap<String, String> = seg_id_remap
+    let mut trips: HashMap<String, String> = clips
         .iter()
-        .filter_map(|(old, new)| Some((trip_of(old)?, trip_of(new)?)))
+        .filter_map(|(old, (new, _))| Some((trip_of(old)?, trip_of(new)?)))
         .collect();
     // If the clip that gave a trip its id is gone, the trip gets the id of the
     // first one left, as a scan would do. Not if that one starts a trip that
     // was merged into this one, because then the merge keeps them together.
     for (trip, clip) in &first_clips {
         let merged = trip_of(clip).is_some_and(|own| merges.contains_key(&own));
-        if trip_id_remap.contains_key(trip) || merged {
+        if trips.contains_key(trip) || merged {
             continue;
         }
-        if let Some(new) = seg_id_remap.get(clip).and_then(|new| trip_of(new)) {
-            trip_id_remap.insert(trip.clone(), new);
+        if let Some(new) = clips.get(clip).and_then(|(new, _)| trip_of(new)) {
+            trips.insert(trip.clone(), new);
         }
     }
+    Ok(NewIds { clips, trips })
+}
 
-    if seg_id_remap.is_empty() {
-        return Ok(0);
-    }
-
+fn rebuild_in_transaction(db: &DbHandle, archive_str: &str) -> Result<usize, AppError> {
     let mut conn = db
         .lock()
         .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
+    let NewIds { clips, trips } = new_ids(&conn, archive_str)?;
+    if clips.is_empty() {
+        return Ok(0);
+    }
     let tx = conn.transaction()?;
     // `trip_gps.trip_id` is a real foreign key, and startup may already have
     // saved tracks under the old ids. Child and parent can't change in one
@@ -507,7 +501,7 @@ fn rebuild_in_transaction(db: &DbHandle, archive_str: &str) -> Result<usize, App
     // Cascade references first (while old IDs still resolve in
     // segments/trips). Only `trip_gps` has a constraint; for the rest the
     // ordering is for code-level consistency rather than DB safety.
-    for (old_id, new_id) in &seg_id_remap {
+    for (old_id, (new_id, _)) in &clips {
         tx.execute(
             "UPDATE tags SET segment_id = ?1 WHERE segment_id = ?2",
             params![new_id, old_id],
@@ -517,7 +511,7 @@ fn rebuild_in_transaction(db: &DbHandle, archive_str: &str) -> Result<usize, App
             params![new_id, old_id],
         )?;
     }
-    for (old_id, new_id) in &trip_id_remap {
+    for (old_id, new_id) in &trips {
         tx.execute(
             "UPDATE tags SET trip_id = ?1 WHERE trip_id = ?2",
             params![new_id, old_id],
@@ -547,16 +541,13 @@ fn rebuild_in_transaction(db: &DbHandle, archive_str: &str) -> Result<usize, App
     // Now update the canonical rows. SQLite allows updating a PK
     // directly as long as no UNIQUE conflict exists; UUID collisions
     // between old and new are astronomically unlikely.
-    for (old_id, new_id) in &seg_id_remap {
-        let new_path = seg_path_remap
-            .get(old_id)
-            .expect("seg_id_remap and seg_path_remap built together");
+    for (old_id, (new_id, new_path)) in &clips {
         tx.execute(
             "UPDATE segments SET id = ?1, master_path = ?2 WHERE id = ?3",
             params![new_id, new_path, old_id],
         )?;
     }
-    for (old_id, new_id) in &trip_id_remap {
+    for (old_id, new_id) in &trips {
         tx.execute(
             "UPDATE trips SET id = ?1 WHERE id = ?2",
             params![new_id, old_id],
@@ -564,7 +555,7 @@ fn rebuild_in_transaction(db: &DbHandle, archive_str: &str) -> Result<usize, App
     }
 
     tx.commit()?;
-    Ok(seg_id_remap.len())
+    Ok(clips.len())
 }
 
 /// One-shot cleanup of orphan files in `app_data_dir` that previous

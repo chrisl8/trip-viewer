@@ -67,7 +67,7 @@ After changing `db/`, `migration_v2.rs`, `scan/` or how ids are made, and before
 python3 scripts/update-test.py                    # build this checkout and test it, about a minute
 ```
 
-It downloads four old releases once (into `~/.cache/trip-viewer-tests`), lets each make a library with tags, a place, timelapses, a merge and a deleted clip, opens it with this version, and compares everything in the database and every file. It found that updating from 0.2 or 0.3 lost the tags of every clip that wasn't started by the front camera.
+It downloads four old releases once (into `~/.cache/trip-viewer-tests`), lets each make a library with tags, a place, timelapses, a merge and a deleted clip, opens it with this version, and compares everything in the database and every file. One more library goes through 0.9.1 first, which loses tags that this version must bring back. It found that updating from 0.2 or 0.3 lost the tags of every clip that wasn't started by the front camera.
 
 ## Testing with real footage
 
@@ -105,6 +105,7 @@ Trip Viewer is a **Tauri v2** desktop app: Rust backend (`src-tauri/src/`) commu
 - **`hidden_tracks.rs`** — hides tracks that aren't video or sound from the player, in the bytes `video_server.rs` sends and never on disk. A Wolf Box stamps its GPS entries with the wrong times, which made playback crawl after a seek on Linux.
 - **`video_display.rs`** — Linux video display settings. Turns saved choices into WebKit environment variables at the top of `main` (via `linux_media_env.rs`), so changes need a restart. A variable the user set always wins, and an unconfirmed change reverts on the next start. Don't tell users to set the WebKit variables themselves; extend this instead.
 - **`repair.rs`** — makes a Wolf Box clip playable that was cut off by pulled power or card, by writing the missing MP4 index. The unfinished file format is described at the top. After changing it, run the ignored tests (`cargo test --manifest-path src-tauri/Cargo.toml repair:: -- --include-ignored`), which compare against real clips.
+- **`restore_lost.rs`** — before a scan, brings back once the tags and merges that 0.4.0 to 0.9.1 lost when updating from 0.2 or 0.3, from `tripviewer-before-0.4.db` in the app's data folder. It must never undo what the user did since.
 - **`avi.rs`** — makes an MP4 of a GM Surround Vision Recorder's AVI (H.264) without re-encoding or ffmpeg, compares every frame, and stores the AVI's SHA-256 in the MP4. After changing it, run the ignored test on the real clips (`AVI_CLIPS` and `AVI_OUT`, see the test).
 - **`avi_originals.rs`** — lists and removes the kept AVIs. An AVI belongs to a video only if its SHA-256 matches the one in the MP4, never by name alone. An AVI is only removed if its MP4 has every frame. `remake` replaces the too-short MP4s of v0.9.1, which carry an older mark (`avi::OLD_SOURCE`). `deletion::trash_files` trashes a video's AVI first, so deletes need no second step.
 - **`window_size.rs`** — saves and restores the window's size on Linux. The window-state plugin does it elsewhere; on Wayland its size includes the title bar and shadow, so the window grew at every launch.
