@@ -297,6 +297,7 @@ def old_driver():
 def unpack_appimage(image, folder):
     """A program that starts a finished AppImage. The sandbox can't mount it, so
     it is unpacked, and told what it would know if it were mounted."""
+    image.chmod(image.stat().st_mode | 0o100)  # Downloads aren't executable.
     subprocess.run(
         [image, "--appimage-extract"],
         cwd=folder,
