@@ -118,17 +118,4 @@ Work on 3 to 8 together, because they probably affect each other. This is step 2
 
 ## Fixed on `main`, not released yet
 
-So nobody looks for these again. They affect v0.9.1 and earlier:
-
-- Slow playback after a jump near the start of a Wolf Box clip (a43fbe7)
-- Short rear clips restarting at 0:00 (1680fbe)
-- Much too short videos from damaged GM recordings, and making them again (b949f28, 066af59). supett (#7) is waiting for this release.
-- Black Flatpak window on computers with web fonts (951c0bc)
-- Trips that came apart when earlier clips were imported, leaving their timelapses behind (34fa8e7)
-- The same when a trip's first clip was deleted, which also undid merges by hand
-- Merging with "Discard all" and rebuilding could destroy the only copy of deleted originals, if only some of a trip's originals were deleted
-- The "Merge complete" summary never appeared
-- The Miltona "Export GPS debug" button always failed
-- Updating from 0.2 or 0.3 lost the tags of every clip that wasn't started by the front camera, and undid merges by hand. For people who already updated with 0.4.2 to 0.9.1, the app brings them back once from the old database in its data folder, `tripviewer-before-0.4.db` (`restore_lost.rs`). A trip stays apart if its clips or timelapses changed since
-- In the AppImage, timelapses, exports, merging timelapses and links failed on systems with newer libraries, such as an up-to-date Arch Linux, because other programs got the AppImage's libraries (`outside_program.rs`)
-- Import progress window that never closes after a very quick import (4d5f3cf)
+Nothing. Everything that was listed here is in v0.10.0.
