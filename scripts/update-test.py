@@ -40,7 +40,7 @@ RELEASES = {
     "0.3.3": "36430571a88cab6055b390eac77133c3d43bdd3fc2b272a8a1db89469ad56e2e",  # The same place, with timelapses, merges and settings in it.
     "0.4.2": "40c30334f56f103763de427bf0b628f3865e8e7f5c13f8e39120758e7b412366",  # The first public one with the database in the library.
     "0.9.1": "273b623161cfe192b5a2579634e877c4cfea538aaeed93540ddc28d64e38fa53",  # The last one that lost tags and merges.
-    "0.10.0": "c0aeb3e8fabb15ddbd60727e6ce96adfe6ea3c353622ce58a135a91e7e3e7599",
+    "0.10.1": "d57107e1e5439350b20e1f9a55c25897b71660a31158fb908e6c0fa9301943b1",
 }
 
 RELEASE_PROGRAMS = {}

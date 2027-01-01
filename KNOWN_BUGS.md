@@ -19,16 +19,16 @@ Work on 6 and 8 together, because they probably affect each other. This is step 
 
 ### 6. After switching to 8x on a slow drive, Front stalls
 - **What happens:** Front stood still for about 1.5 s, and it took 4-7 s to recover.
-- **How sure:** probably fixed by the two changes to jumps listed at the end, but not proven. It was reproduced in 2 of 2 early runs of `python3 scripts/playback-test.py --only "slow disk"`, step "switch to 8x". On 2027-01-01, no camera stalled in 18 switches on that slow disk. With `ed46fd8`, from before those changes, Rear stalled for up to 1.5 s in 2 of 11, and Front never did.
-- **Also:** Marcus-P saw Front stall after a switch to 8x in the v0.10.0 Flatpak, which doesn't have those changes. There, recovery was off while Front started, which is fixed too.
-- **Next:** delete this if issue #30 doesn't show it in the next release.
+- **How sure:** probably fixed by the two changes to jumps in v0.10.1 (`1958bf1`, `0261301`), but not proven. It was reproduced in 2 of 2 early runs of `python3 scripts/playback-test.py --only "slow disk"`, step "switch to 8x". On 2027-01-01, no camera stalled in 18 switches on that slow disk. With `ed46fd8`, from before those changes, Rear stalled for up to 1.5 s in 2 of 11, and Front never did.
+- **Also:** Marcus-P saw Front stall after a switch to 8x in the v0.10.0 Flatpak, which doesn't have those changes. There, recovery was off while Front started, which v0.10.1 fixes too.
+- **Next:** delete this if issue #30 doesn't show it in v0.10.1.
 
 ### 8. Cameras stall and lose sync on a Linux laptop (issue #30, F12)
 - **What happens:** in the v0.10.0 Flatpak, Front or Rear sometimes stands still after a start or a switch between Original, 8x, 16x and 60x. Pause and Play helps. Later runs, and jumps at 8x, were fine. In v0.9.1 it was worse, and v0.7.0 played well there. The v0.9.1 AppImage was unusable at 8x and above, with "Video seek did not complete".
-- **How sure:** reported by Marcus-P with playback details (Intel graphics, 7.2 GB memory with 5.4 GB of swap in use, USB hard drive, H.264 from a VIOFO). Not reproduced here. They didn't recover because recovery was off while Front started, which is fixed. Why they stalled is unknown.
+- **How sure:** reported by Marcus-P with playback details (Intel graphics, 7.2 GB memory with 5.4 GB of swap in use, USB hard drive, H.264 from a VIOFO). Not reproduced here. They didn't recover because recovery was off while Front started, which v0.10.1 fixes. Why they stalled is unknown.
 - **Also there:** Rear played 0.4 s behind for 18 s in Original. The app only corrects a camera that is more than 0.5 s behind (`REANCHOR_DRIFT_S`).
 - **The GPS marker** jumped back and forth at 8x in v0.9.1, but not in v0.10.0. If it comes back: `requestVideoFrameCallback` and `timeupdate` both write the playback time and can disagree. The log then says "Playback time went back".
-- **Next:** release, then look at the new playback details we asked for there. v0.10.0 doesn't have the fixes listed at the end.
+- **Next:** look at the playback details from v0.10.1 that we asked for there.
 
 ### 9. Black picture with colored noise between clips (issue #30, F11)
 - **What happens:** between two clips, all cameras are black for a moment, with horizontal bands of colored noise.
@@ -106,10 +106,4 @@ Work on 6 and 8 together, because they probably affect each other. This is step 
 
 ## Fixed on `main`, not released yet
 
-They affect v0.10.0 and earlier:
-
-- After a jump, the cameras started one by one, and the app then moved the ones that were ahead or behind. On a slow computer such a move could take 10-15 s, and then needed another one. Now a jump starts all cameras together, and they wait for each other instead of being moved.
-- On Linux, the player copied each whole clip to `/var/tmp` while it played, as fast as it could. After a jump, a camera then stopped for 0.2-0.4 s although it had all the video it needed, and the others waited for it. Now it only reads a few seconds ahead.
-- On Linux, all cameras sometimes started again at 0:00 after a jump to the last seconds of a trip. With less than half a second left, it no longer starts to play and goes straight to the next clip, or stops.
-- On Linux and macOS, if Front got stuck and restarting it never finished, nothing corrected playback any more until the user paused or jumped. Now that goes on after 5 s, and Front can be restarted again.
-- On Linux and macOS, nothing helped a stuck camera or brought the cameras back in sync until the browser confirmed that Front had started. That could take seconds, or never happen, although Front already played (issue #30). Now Front counts as started once it moves, or after 15 s.
+Nothing. Everything that was listed here is in v0.10.1.
