@@ -1,15 +1,53 @@
 use crate::error::AppError;
 use crate::model::ChannelMeta;
-use mp4::{MediaType, TrackType, read_mp4};
+use mp4::{MediaType, Mp4Reader, TrackType};
 use std::fs::File;
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
+/// Open an MP4, ignoring leftovers after a complete video. A Wolf Box G930
+/// doesn't shorten its preallocated files, so tens of megabytes of old data can
+/// follow. The `mp4` crate takes that for a damaged box.
+fn open_mp4(path: &Path) -> mp4::Result<Mp4Reader<BufReader<File>>> {
+    let open = |size| Mp4Reader::read_header(BufReader::new(File::open(path)?), size);
+    open(std::fs::metadata(path)?.len()).or_else(|e| match complete_video_end(path) {
+        Some(end) => open(end),
+        None => Err(e),
+    })
+}
+
+/// Where the last box of a plain `ftyp`, `moov`, `mdat` file ends. `None` if
+/// one of them is missing or cut short, or the file has any other boxes.
+fn complete_video_end(path: &Path) -> Option<u64> {
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let (mut pos, mut moov, mut mdat) = (0u64, false, false);
+    while !(moov && mdat) {
+        let mut header = [0u8; 16];
+        file.seek(SeekFrom::Start(pos)).ok()?;
+        file.read_exact(&mut header[..8]).ok()?;
+        let mut size = u64::from(u32::from_be_bytes(header[..4].try_into().ok()?));
+        if size == 1 {
+            file.read_exact(&mut header[8..]).ok()?;
+            size = u64::from_be_bytes(header[8..].try_into().ok()?);
+        }
+        match &header[4..8] {
+            b"moov" => moov = true,
+            b"mdat" => mdat = true,
+            b"ftyp" | b"free" => {}
+            _ => return None,
+        }
+        pos = pos.checked_add(size).filter(|&end| size >= 8 && end <= len)?;
+    }
+    Some(pos)
+}
+
 pub fn probe(path: &Path) -> Result<ChannelMeta, AppError> {
-    let file = File::open(path)?;
+    File::open(path)?; // a file that can't be opened isn't a damaged one
     // Intentionally *not* prefixing with the path — callers carry the
     // path separately (see `ScanError.path`), and the scan classifier
     // substring-matches the raw mp4-crate message to pick a category.
-    let mp4 = read_mp4(file).map_err(|e| AppError::Parse(e.to_string()))?;
+    let mp4 = open_mp4(path).map_err(|e| AppError::Parse(e.to_string()))?;
 
     let tracks = mp4.tracks();
 
@@ -66,7 +104,7 @@ fn rational_fps(fps: f64) -> (u32, u32) {
 
 /// Ticks per second of the video track's clock. `None` if unreadable.
 pub fn video_timescale(path: &Path) -> Option<u32> {
-    let mp4 = read_mp4(File::open(path).ok()?).ok()?;
+    let mp4 = open_mp4(path).ok()?;
     let track = mp4
         .tracks()
         .values()
@@ -87,7 +125,7 @@ pub struct KeyframeSpacing {
 /// Read keyframe spacing from the MP4 index, without decoding. `None` when
 /// the file can't be read or the index doesn't say.
 pub fn keyframe_spacing(path: &Path) -> Option<KeyframeSpacing> {
-    let mp4 = read_mp4(File::open(path).ok()?).ok()?;
+    let mp4 = open_mp4(path).ok()?;
     let track = mp4
         .tracks()
         .values()
@@ -136,6 +174,32 @@ fn max_keyframe_gap_s(deltas: &[(u32, u32)], keyframes: &[u32], timescale: u32) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mp4_box(typ: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        [&(8 + body.len() as u32).to_be_bytes(), &typ[..], body].concat()
+    }
+
+    fn video_end(bytes: &[u8]) -> Option<u64> {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), bytes).unwrap();
+        complete_video_end(file.path())
+    }
+
+    #[test]
+    fn leftovers_after_a_complete_video_are_ignored() {
+        let start = [mp4_box(b"ftyp", b"isom"), mp4_box(b"free", b"")].concat();
+        let (moov, mdat) = (mp4_box(b"moov", &[0; 20]), mp4_box(b"mdat", &[0; 40]));
+        let video = [start.clone(), moov.clone(), mdat.clone()].concat();
+        let end = Some(video.len() as u64);
+        assert_eq!(video_end(&video), end);
+        assert_eq!(video_end(&[&video[..], &[0xff; 30]].concat()), end);
+        assert_eq!(video_end(&[start.clone(), mdat.clone(), moov.clone()].concat()), end);
+
+        assert_eq!(video_end(&video[..video.len() - 1]), None, "cut short");
+        assert_eq!(video_end(&[start.clone(), mdat.clone()].concat()), None, "no index");
+        let fragment = mp4_box(b"moof", &[0; 8]);
+        assert_eq!(video_end(&[start, moov, fragment, mdat].concat()), None, "fragmented");
+    }
 
     #[test]
     fn keyframe_gap_is_the_longest_one() {
