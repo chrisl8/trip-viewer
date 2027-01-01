@@ -151,6 +151,10 @@ I actively maintain this project and I'm interested in making it better. If you:
 - **Want a feature** — [open an issue](https://github.com/chrisl8/trip-viewer/issues) describing what you'd like. Some ideas I'm already thinking about: audio source selection, GPX track export, camera view flipping, and AI-powered footage search
 - **Have a different dashcam** — I'd love to add support for it. Open an issue with your dashcam model and, if possible, a sample file
 
+### Known bugs and plans
+
+[KNOWN_BUGS.md](KNOWN_BUGS.md) lists the bugs we know about, in the order we plan to fix them, and [ROADMAP.md](ROADMAP.md) has the bigger plans. Both are written as working notes, so they get technical. If your bug isn't listed, or you can add something about one that is, please [open an issue](https://github.com/chrisl8/trip-viewer/issues).
+
 ### If an update breaks things
 
 If a new release breaks something for you, uninstall it via your OS and reinstall the previous version from the [Releases page](https://github.com/chrisl8/trip-viewer/releases). Please also file a bug report. Auto-update prompts can be dismissed if you want to stay on a working version.

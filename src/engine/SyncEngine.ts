@@ -59,6 +59,12 @@ const WATCHDOG_COOLDOWN_MS = 1500;
 // than this, it may never finish, so everything goes on without it.
 const MAX_RESTART_MS = 5000;
 const ENABLE_STALL_WATCHDOG = SKIP_DRIFT_CORRECTION;
+// The master's play() can take seconds to finish, or never do, although it
+// plays. Nothing corrects playback until it has started, so it counts as started
+// once it has moved this far. One that doesn't move gets longer, because a slow
+// computer needs that and a restart would set it back.
+const STARTED_AFTER_S = 0.2;
+const MAX_START_MS = 15000;
 
 // Coarse drift re-anchor for the same WebKit-based pipelines that need
 // SKIP_DRIFT_CORRECTION. The per-frame correction in start()'s tick is
@@ -136,6 +142,8 @@ export class SyncEngine {
   // Invalidate async starts when Pause, disposal or a newer Play takes over.
   private transportGeneration = 0;
   private startPending = false;
+  // Where and when the master was asked to play, while that is pending.
+  private startedFrom: { time: number; at: number } | null = null;
   private pendingSeeks = new Set<() => void>();
   private cleanups: Array<() => void> = [];
   private watchdogState: WeakMap<HTMLVideoElement, WatchdogEntry> =
@@ -508,7 +516,7 @@ export class SyncEngine {
   private attachStallWatchdog(): void {
     if (!ENABLE_STALL_WATCHDOG) return;
     const handle = setInterval(() => {
-      if (this.disposed || this.pauseIntentional || this.startPending) return;
+      if (this.disposed || this.pauseIntentional || this.isStarting()) return;
       if (!useStore.getState().isPlaying) return;
       this.checkOne(this.master, this.masterLabel);
       for (let i = 0; i < this.slaves.length; i++) {
@@ -518,6 +526,20 @@ export class SyncEngine {
       }
     }, WATCHDOG_INTERVAL_MS);
     this.cleanups.push(() => clearInterval(handle));
+  }
+
+  /** Whether the master hasn't started to play yet. */
+  private isStarting(): boolean {
+    if (!this.startPending || !this.startedFrom) return this.startPending;
+    const waited = performance.now() - this.startedFrom.at;
+    const moved = this.master.currentTime - this.startedFrom.time;
+    if (moved < STARTED_AFTER_S && waited < MAX_START_MS) return true;
+    logPlayback(
+      `${this.masterLabel} ${moved < STARTED_AFTER_S ? "doesn't move" : "plays"}, but its ` +
+        `start isn't finished after ${Math.round(waited)} ms`,
+    );
+    this.startPending = false;
+    return false;
   }
 
   private checkOne(v: HTMLVideoElement, label: string): void {
@@ -613,7 +635,7 @@ export class SyncEngine {
     if (!ENABLE_DRIFT_REANCHOR) return;
     const lastActionAt = new WeakMap<HTMLVideoElement, number>();
     const handle = setInterval(() => {
-      if (this.disposed || this.pauseIntentional || this.startPending) return;
+      if (this.disposed || this.pauseIntentional || this.isStarting()) return;
       if (!useStore.getState().isPlaying) return;
       if (
         this.master.readyState < 2 ||
@@ -716,6 +738,7 @@ export class SyncEngine {
     if (this.disposed) return;
     const generation = ++this.transportGeneration;
     this.startPending = true;
+    this.startedFrom = null;
     const askedAt = performance.now();
     logPlayback("Play");
     this.watchdogState = new WeakMap();
@@ -747,6 +770,7 @@ export class SyncEngine {
       this.pauseIntentional = false;
       // Start every live pipeline in the same turn; waiting for the master
       // first lets a slow decoder leave the other cameras behind.
+      this.startedFrom = { time: this.master.currentTime, at: performance.now() };
       const masterStart = this.master.play();
       this.slaves.forEach((s, i) => {
         if (this.slaveInGap[i] || s.seeking) return;
@@ -759,12 +783,16 @@ export class SyncEngine {
       useStore.getState().setIsPlaying(true);
     } catch (e) {
       if (this.disposed || generation !== this.transportGeneration) return;
+      const aborted = e instanceof DOMException && e.name === "AbortError";
+      // It already counted as started, and pausing it to restart it or to wait
+      // for another camera ended this play(). That plays it again itself.
+      if (aborted && !this.startPending) return;
       // A media error's message can hold the file's address, so only its name.
       logPlayback(
         `Couldn't play: ${e instanceof DOMException ? e.name : e instanceof Error ? e.message : "unknown"}`,
       );
       this.pause();
-      if (e instanceof DOMException && e.name === "AbortError") return;
+      if (aborted) return;
       console.error("SyncEngine.play failed:", e);
       useStore.getState().setError(
         e instanceof Error ? e.message : "playback failed",

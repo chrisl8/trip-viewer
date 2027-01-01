@@ -744,6 +744,85 @@ describe("SyncEngine when a restart of the master never finishes", () => {
   });
 });
 
+describe("SyncEngine when a start doesn't finish", () => {
+  beforeEach(() => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** As in a browser, pause() ends a play() that is still waiting. */
+  function start() {
+    const master = new FakeVideo();
+    const slave = new FakeVideo();
+    const engine = engineFor(master, [slave]);
+    const pending = deferredPlay(master);
+    const pause = master.pause;
+    master.pause = vi.fn(() => {
+      pause();
+      pending.reject(new DOMException("aborted", "AbortError"));
+      master.pendingPlay = null;
+    });
+    void engine.play();
+    return { master, slave, engine, pending };
+  }
+
+  async function advance(ms: number, moving: FakeVideo[]) {
+    for (let passed = 0; passed < ms; passed += 100) {
+      for (const video of moving) if (!video.paused) video.currentTime += 0.1;
+      await vi.advanceTimersByTimeAsync(100);
+    }
+  }
+
+  it("restarts another camera that is stuck", async () => {
+    const { master, slave } = start();
+    await advance(4000, [master]);
+    expect(slave.play.mock.calls.length).toBeGreaterThan(1);
+    expect(useStore.getState().isPlaying).toBe(true);
+  });
+
+  it("restarts the master if it played and then got stuck", async () => {
+    const { master, slave } = start();
+    await advance(1000, [master, slave]);
+    await advance(4000, []);
+    expect(master.play.mock.calls.length).toBeGreaterThan(1);
+    expect(useStore.getState().isPlaying).toBe(true);
+    expect(useStore.getState().error).toBeNull();
+    expect(master.paused || slave.paused).toBe(false);
+  });
+
+  it("waits for a camera that is behind, and plays on", async () => {
+    const { master, slave } = start();
+    await advance(1000, [master, slave]);
+    master.currentTime += 1;
+    await advance(1000, [master, slave]);
+    expect(master.pause).toHaveBeenCalled();
+    await advance(7000, [master, slave]);
+    expect(Math.abs(slave.currentTime - master.currentTime)).toBeLessThan(0.3);
+    expect(useStore.getState().isPlaying).toBe(true);
+    expect(master.paused || slave.paused).toBe(false);
+  });
+
+  it("gives a master that hasn't moved yet much longer", async () => {
+    const { master } = start();
+    await advance(14_000, []);
+    expect(master.play).toHaveBeenCalledOnce();
+    await advance(5000, []);
+    expect(master.play.mock.calls.length).toBeGreaterThan(1);
+    expect(useStore.getState().isPlaying).toBe(true);
+  });
+
+  it("stays stopped if the user pauses meanwhile", async () => {
+    const { master, slave, engine } = start();
+    await advance(1000, [master, slave]);
+    engine.pause();
+    await advance(5000, []);
+    expect(useStore.getState().isPlaying).toBe(false);
+    expect(master.paused && slave.paused).toBe(true);
+  });
+});
+
 describe("playback log", () => {
   it("shows a stuck camera, its restart, and the correction it causes", async () => {
     clearPlaybackLog();
