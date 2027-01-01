@@ -6,14 +6,9 @@ import {
   startImport,
   getKeepClipsOnCard,
   setKeepClipsOnCard,
-  onImportPhase,
-  onImportProgress,
-  onImportWarning,
-  onImportUnknowns,
-  onImportComplete,
 } from "../../ipc/importer";
-import type { UnlistenFn } from "@tauri-apps/api/event";
 import { formatBytes } from "../../utils/format";
+import { listenForImport } from "../../utils/importEvents";
 
 export function ImportConfirmDialog() {
   const importStatus = useStore((s) => s.importStatus);
@@ -58,45 +53,6 @@ export function ImportConfirmDialog() {
     });
   }
 
-  // Set up event listeners when import starts
-  useEffect(() => {
-    if (importStatus !== "running") return;
-
-    const unlisteners: Promise<UnlistenFn>[] = [];
-
-    unlisteners.push(
-      onImportPhase((phase) => {
-        useStore.getState().setImportPhase(phase);
-      }),
-    );
-    unlisteners.push(
-      onImportProgress((progress) => {
-        useStore.getState().setImportProgress(progress);
-      }),
-    );
-    unlisteners.push(
-      onImportWarning((warning) => {
-        useStore.getState().addImportWarning(warning);
-      }),
-    );
-    unlisteners.push(
-      onImportUnknowns((unknowns) => {
-        useStore.getState().setImportUnknowns(unknowns);
-      }),
-    );
-    unlisteners.push(
-      onImportComplete((result) => {
-        useStore.getState().setImportResult(result);
-      }),
-    );
-
-    return () => {
-      for (const p of unlisteners) {
-        p.then((unlisten) => unlisten());
-      }
-    };
-  }, [importStatus]);
-
   if (importStatus !== "confirming") return null;
 
   const allReadOnly = sources.every((src) => src.readOnly);
@@ -124,6 +80,7 @@ export function ImportConfirmDialog() {
     useStore.getState().setImportRootPath(rootPath);
     setImportStatus("running");
     try {
+      await listenForImport();
       await startImport(rootPath, sources, deleteFromCard, eventsOnly);
     } catch (e) {
       setImportError(e instanceof Error ? e.message : String(e));

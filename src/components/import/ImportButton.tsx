@@ -1,6 +1,7 @@
 import { useStore } from "../../state/store";
 import { discoverSources, startFolderImport } from "../../ipc/importer";
 import { pickFolder } from "../../ipc/dialog";
+import { listenForImport } from "../../utils/importEvents";
 import { switchArchive } from "../../utils/switchArchive";
 
 export function ImportButton() {
@@ -65,10 +66,10 @@ export function ImportButton() {
     setImportRootPath(rootPath);
     // Folder import has no confirm step — the user already picked the
     // single source folder, there's nothing to deselect. Go straight
-    // to running so the existing event listeners in ImportConfirmDialog
-    // attach and the progress UI takes over.
+    // to running so the progress UI takes over.
     setImportStatus("running");
     try {
+      await listenForImport();
       await startFolderImport(rootPath, sourcePath);
     } catch (e) {
       setImportError(e instanceof Error ? e.message : String(e));
