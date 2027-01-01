@@ -9,14 +9,14 @@ Nothing appears on the desktop: the app runs in a virtual display of its own.
                                                       program, an AppImage or a Flatpak
 
 Plays the trip at full speed, also fullscreen, and then with a pretend slow hard
-drive (test_disk.rs), little memory, and no video decoding on the graphics card.
+drive (test_disk.rs), little memory, no video decoding on the graphics card, and a
+slow CPU.
 There it only has to recover soon after each jump. The first run also counts how
 often the player asks for another part of a file, because a fast computer hides
 wasted reads. Only builds made with `--debug` can count or have the slow drive;
 others do without.
 
-Takes about five minutes after building. --only does one of the runs, and is the
-only way to get "slow CPU", which often fails for now (see ONLY_WHEN_ASKED). Needs
+Takes about seven minutes after building. --only does one of the runs. Needs
 kwin_wayland, WebKitWebDriver (part of WebKitGTK, separate on some distributions) and a
 graphics card that can decode the footage. A build started with `tauri dev`
 doesn't work, because it has no page of its own.
@@ -94,11 +94,6 @@ RUNS = {
     # Normally the app uses 2-4 cores.
     "slow CPU": ({}, ["CPUQuota=150%"]),
 }
-# Fails about every other time because of a known problem in the app: a jump
-# within a clip that is still being read takes 8 s to forever. Move it out of
-# here when that is fixed.
-ONLY_WHEN_ASKED = {"slow CPU"}
-
 # Reads every <video> ten times a second.
 MEASURE = """
 const [seconds, maxApart, done] = arguments;
@@ -382,7 +377,7 @@ def main():
     app = build(args.app)
     turn = wait_for_turn(alone=True)  # noqa: F841
     all_passed = counted = True
-    for name in [args.only] if args.only else [n for n in RUNS if n not in ONLY_WHEN_ASKED]:
+    for name in [args.only] if args.only else list(RUNS):
         if name == "slow disk" and not counted:
             continue
         print(f"\n{name}:", flush=True)

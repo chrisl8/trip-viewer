@@ -2,7 +2,7 @@
 
 Every bug we know of that isn't fixed, in the order to fix them. Last checked against the code on 2026-12-31 (`4d5f3cf`). Features and bigger playback work are in [ROADMAP.md](ROADMAP.md).
 
-When you fix one, delete its entry and say so in the commit. Add new ones here, not in a separate list. Don't renumber: other notes may point to the numbers. Numbers 2 and 14 are fixed.
+When you fix one, delete its entry and say so in the commit. Add new ones here, not in a separate list. Don't renumber: other notes may point to the numbers. Numbers 2, 3 and 14 are fixed.
 
 **How sure we are** is part of each entry: *reproduced* means it was seen here, *from the code* means nobody has triggered it yet, *reported* means only a user has seen it.
 
@@ -15,28 +15,21 @@ When you fix one, delete its entry and say so in the commit. Add new ones here, 
 
 ## Second: playback
 
-Work on 3 to 8 together, because they probably affect each other. This is step 2 of the roadmap, and it doesn't wait for issue #30. Before each try, check that nothing is compiling (`pgrep rustc`), and repeat it at least 5 times. Seen on Linux with an RTX 3080 Ti, WebKitGTK 2.54.6 and GStreamer 1.28.10. Trip seconds are for the first trip of the `short-merge` footage.
-
-### 3. After a jump, the other cameras play on while Front is still seeking
-- **What happens:** Front takes 6 seconds or more to seek, sometimes never finishes, and the others run ahead, up to 17 s.
-- **How sure:** reproduced, in about every other run of `python3 scripts/playback-test.py --only "slow CPU"`, step "jump within the clip". Once in about 7 runs at full speed (4.9 s apart). With 700 MB of memory, 10 s seeks in 1 of 7 runs.
-- **By hand:** limit the app with `systemd-run --user --scope -p CPUQuota=150%`, jump to second 81, play 8 s, jump to second 90.
-- **Where (from the code):** probably two faults. `attachSlaveReconciler` in `src/engine/SyncEngine.ts` returns while `master.seeking`, and nothing pauses the others. The watchdog skips seeking videos too. Why the seek hangs is unknown; bug 4 may be the reason.
-- **After fixing:** move "slow CPU" out of `ONLY_WHEN_ASKED` in `scripts/playback-test.py`.
+Work on 4 to 8 together, because they probably affect each other. This is step 2 of the roadmap, and it doesn't wait for issue #30. Before each try, check that nothing is compiling (`pgrep rustc`), and repeat it at least 5 times. Seen on Linux with an RTX 3080 Ti, WebKitGTK 2.54.6 and GStreamer 1.28.10. Trip seconds are for the first trip of the `short-merge` footage.
 
 ### 4. The player reads whole clips as fast as it can
-- **What happens:** 646 MB of Front was sent in the 6 s after a jump, for a 503 MB clip. On a slow drive that competes with the next seek, so it may make 3 and 6 worse (not tested).
+- **What happens:** 646 MB of Front was sent in the 6 s after a jump, for a 503 MB clip. On a slow drive that competes with the next seek, so it may make 6 worse (not tested). Sending it more slowly (the first 24 MB at once, then 20 MB/s) made no difference with a slow CPU.
 - **How sure:** reproduced, about the same every time.
 - **Reproduce:** in a debug build, read `http://127.0.0.1:<port>/playback-test/reads` before and after a jump. The port is in any `<video>` address.
 
 ### 5. Rear stops for data after a jump far into a clip
-- **What happens:** Rear falls 1-2.5 s behind until the app moves it back. It can also stay up to 0.5 s behind, because corrections only start above that.
-- **How sure:** reproduced, in up to 4 of 5 runs of `python3 scripts/playback-test.py --only "full speed"`, step "jump far into a clip". Look for `OUT OF SYNC for`; a short lag still passes the test. By hand: play from the start, then click about three quarters along the timeline.
-- **App's log:** `Rear is waiting for video` about 3 s after Play, then `Moved Rear from 79.11 to 80.03 to match Front`.
+- **What happens:** Rear falls behind, and the other cameras stop for 0.5-1.2 s until it has caught up. It can also stay up to 0.5 s behind, because they only wait above that.
+- **How sure:** reproduced, in up to 4 of 5 runs of `python3 scripts/playback-test.py --only "full speed"`, step "jump far into a clip". Look for a speed of about 90% for all cameras, or `OUT OF SYNC for`. It fails the test if they wait longer than about 0.9 s, which was seen once in 21 runs. By hand: play from the start, then click about three quarters along the timeline.
+- **App's log:** `Rear is waiting for video` about 3 s after Play, then `Rear is 1.17 s behind, waiting for it`.
 - **Clue:** Front makes about 20 requests and Rear 13 in the 6 s after the jump, and none in normal play. Perhaps sound and video are far apart in the file (not checked).
 
-### 6. After switching to 8x on a slow drive, Front stalls and the others are pulled back
-- **What happens:** Front stands still for about 1.5 s, the others get 0.9 s ahead and are moved back. It recovers after 4-7 s.
+### 6. After switching to 8x on a slow drive, Front stalls
+- **What happens:** Front stands still for about 1.5 s, the others got 0.9 s ahead and were moved back. Now they wait for Front instead. It recovers after 4-7 s.
 - **How sure:** reproduced in 2 of 2 early runs of `python3 scripts/playback-test.py --only "slow disk"`, step "switch to 8x". Later runs also needed 4-7 s, but their logs weren't kept. To see the log when the test passes, add `print(browser.details())` at the end of `play_through`.
 
 ### 7. A restart of Front that never finishes turns off all recovery
@@ -45,9 +38,9 @@ Work on 3 to 8 together, because they probably affect each other. This is step 2
 
 ### 8. Front stalls, lost sync and a jumping GPS marker on a Linux laptop (issue #30, F12)
 - **What happens:** in the v0.9.1 Flatpak, Front stalls in Original, sync is lost at 8x and worse at 16x, and the GPS marker jumps back and forth. v0.7.0 played well there. The v0.9.1 AppImage is unusable at 8x and above, with "Video seek did not complete".
-- **How sure:** reported by Marcus-P (Intel graphics, 7.2 GB memory, USB hard drive). Not reproduced here, and the cause is unknown. Bugs 3, 4 and 6 look similar.
+- **How sure:** reported by Marcus-P (Intel graphics, 7.2 GB memory, USB hard drive). Not reproduced here, and the cause is unknown. Bugs 4 and 6 look similar, and so did bug 3, which is fixed.
 - **Idea for the marker (unproven):** `requestVideoFrameCallback` and `timeupdate` both write the playback time and can disagree. The log then says "Playback time went back".
-- **Next:** fix 3 to 7, release, then ask there for another try with "Copy playback details".
+- **Next:** fix 4 to 7, release, then ask there for another try with "Copy playback details".
 
 ### 9. Half a second of black or frozen picture between clips (issue #30, F11)
 - **How sure:** reported by Marcus-P in the v0.9.1 Flatpak. It was 0.7-1.2 s before v0.9.1. Here the black part is gone.
@@ -118,4 +111,6 @@ Work on 3 to 8 together, because they probably affect each other. This is step 2
 
 ## Fixed on `main`, not released yet
 
-Nothing. Everything that was listed here is in v0.10.0.
+They affect v0.10.0 and earlier:
+
+- After a jump, the cameras started one by one, and the app then moved the ones that were ahead or behind. On a slow computer such a move could take 10-15 s, and then needed another one. Now a jump starts all cameras together, and they wait for each other instead of being moved.

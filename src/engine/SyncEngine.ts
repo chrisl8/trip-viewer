@@ -76,6 +76,25 @@ const REANCHOR_DRIFT_S = 0.5;
 const REANCHOR_COOLDOWN_MS = 2000;
 const ENABLE_DRIFT_REANCHOR = SKIP_DRIFT_CORRECTION;
 
+// On the same platforms, moving a camera that plays can take 10 s or more,
+// while pausing and playing it again costs nothing. So a jump stops them all
+// first, and a camera that got ahead because the master stopped for data is
+// held until the master has caught up. Only one that is too far ahead is moved.
+const HOLD_AHEAD_S = 0.25;
+const MAX_HOLD_AHEAD_S = 5;
+const HOLD_CHECK_MS = 100;
+// For the same reason, the others wait for a camera that fell a little behind,
+// usually because it ran out of data. Moving it makes it run out again. If it
+// hasn't caught up after this long, it is moved.
+const MAX_WAIT_BEHIND_S = 3;
+const MAX_WAIT_MS = 5000;
+// How long Play and jumps wait for a seek. Without the master nothing can play,
+// so giving up on it shows an error. It took 5 s on a slow computer.
+const MAX_SEEK_MS = 5000;
+const MAX_MASTER_SEEK_MS = 15000;
+/** Close enough to go on. Starting takes a moment too. */
+const CAUGHT_UP_S = 0.05;
+
 // Clips of one moment differ in length, by up to a second or by a lot when one
 // was cut off. play() on a video at its end starts it again from 0:00, so a
 // slave whose footage has run out must be left on its last frame. A seek past
@@ -127,6 +146,10 @@ export class SyncEngine {
   // Slaves WE paused for a coverage gap — so global pause/play and gap
   // hold/resume don't fight over the same element.
   private gapPaused: Set<HTMLVideoElement> = new Set();
+  // Slaves that wait for the master to catch up (see HOLD_AHEAD_S).
+  private held: Set<HTMLVideoElement> = new Set();
+  // Since when the master waits for slaves that fell behind. Those aren't held.
+  private waitingSince: number | null = null;
   // Per-slave "currently inside a coverage gap" state, so the gap loop
   // can act only on covered↔gap *transitions* (re-anchor + pause/resume)
   // and otherwise leave a covered slave free-running — no per-tick seeks,
@@ -167,6 +190,7 @@ export class SyncEngine {
     this.attachTimeUpdate();
     this.attachStallWatchdog();
     this.attachSlaveReconciler();
+    this.attachHoldCheck();
     this.attachGapCheck();
   }
 
@@ -246,6 +270,83 @@ export class SyncEngine {
     const store = useStore.getState();
     for (const label of this.slaveLabels) store.setChannelGapped(label, false);
     this.gapPaused.clear();
+    this.held.clear();
+    this.waitingSince = null;
+  }
+
+  private hold(slave: HTMLVideoElement): void {
+    this.held.add(slave);
+    slave.pause();
+  }
+
+  private moveSlave(i: number, target: number): void {
+    const slave = this.slaves[i];
+    logPlayback(
+      `Moved ${this.slaveLabels[i]} from ${slave.currentTime.toFixed(2)} ` +
+        `to ${target.toFixed(2)} to match ${this.masterLabel}`,
+    );
+    slave.currentTime = target;
+  }
+
+  private attachHoldCheck(): void {
+    if (!ENABLE_DRIFT_REANCHOR) return;
+    const check = () => this.releaseHeld();
+    const handle = setInterval(check, HOLD_CHECK_MS);
+    this.master.addEventListener("seeked", check);
+    this.cleanups.push(() => {
+      clearInterval(handle);
+      this.master.removeEventListener("seeked", check);
+    });
+  }
+
+  private behind(i: number): number {
+    return this.slaveTime(i, this.master.currentTime) - this.slaves[i].currentTime;
+  }
+
+  /** Stops the master until the slaves that are behind have caught up. */
+  private waitForSlaves(): void {
+    this.waitingSince = performance.now();
+    this.master.pause();
+    this.checkWaiting(this.waitingSince);
+  }
+
+  /** Returns whether it is over. */
+  private checkWaiting(since: number): boolean {
+    const late: number[] = [];
+    this.slaves.forEach((slave, i) => {
+      if (this.slaveInGap[i] || slave.paused || this.held.has(slave)) return;
+      if (this.behind(i) > CAUGHT_UP_S) late.push(i);
+      else this.hold(slave);
+    });
+    const waited = performance.now() - since;
+    if (late.length > 0 && waited < MAX_WAIT_MS) return false;
+    logPlayback(`Waited ${Math.round(waited)} ms for the other cameras`);
+    for (const i of late) {
+      if (this.behind(i) > REANCHOR_DRIFT_S) {
+        this.moveSlave(i, this.slaveTime(i, this.master.currentTime));
+      }
+    }
+    this.waitingSince = null;
+    // play() starts everything over, and reports what is wrong.
+    this.master.play().catch(() => {
+      if (!this.disposed && !this.pauseIntentional) void this.play();
+    });
+    return true;
+  }
+
+  /** Plays the held slaves that the master has caught up with. */
+  private releaseHeld(): void {
+    if (this.disposed || this.pauseIntentional || this.master.seeking) return;
+    if (this.waitingSince !== null && !this.checkWaiting(this.waitingSince)) return;
+    this.slaves.forEach((slave, i) => {
+      if (!this.held.has(slave)) return;
+      const target = this.slaveTime(i, this.master.currentTime);
+      const ahead = slave.currentTime - target;
+      if (ahead > CAUGHT_UP_S && ahead <= MAX_HOLD_AHEAD_S) return;
+      this.held.delete(slave);
+      // If it is somewhere else entirely, the reconciler moves it.
+      if (!this.slaveInGap[i]) this.resumeSlave(slave, target);
+    });
   }
 
   // Coverage-gap handling for tiered playback. On a timer (NOT rVFC —
@@ -291,6 +392,7 @@ export class SyncEngine {
   private enterGap(i: number, fileTime: number): void {
     const slave = this.slaves[i];
     this.slaveInGap[i] = true;
+    this.held.delete(slave);
     logPlayback(`${this.slaveLabels[i]} has no footage from here`);
     if (Number.isFinite(fileTime)) slave.currentTime = fileTime;
     this.gapPaused.add(slave);
@@ -356,7 +458,7 @@ export class SyncEngine {
   private attachPauseGuard(): void {
     const m = this.master;
     const onPause = () => {
-      if (this.disposed || this.pauseIntentional) return;
+      if (this.disposed || this.pauseIntentional || this.waitingSince !== null) return;
       const { isPlaying } = useStore.getState();
       if (isPlaying && m.paused && !m.ended) {
         logPlayback(`${this.masterLabel} paused by itself, playing again`);
@@ -514,7 +616,7 @@ export class SyncEngine {
         const slave = this.slaves[i];
         // A slave held in a coverage gap must stay paused/black — the gap
         // loop owns it. Skip.
-        if (this.slaveInGap[i]) continue;
+        if (this.slaveInGap[i] || this.held.has(slave)) continue;
         if (slave.readyState < 2 || slave.ended || slave.seeking) continue;
 
         // Resolve this slave's correct file-time for the master's current
@@ -533,21 +635,34 @@ export class SyncEngine {
         }
 
         if (this.isFinished(slave, target)) continue;
-        const drift = Math.abs(slave.currentTime - target);
+        const ahead = slave.currentTime - target;
+        const drift = Math.abs(ahead);
         const needsResume = slave.paused;
+        if (!needsResume && ahead > HOLD_AHEAD_S && ahead <= MAX_HOLD_AHEAD_S) {
+          logPlayback(
+            `${this.slaveLabels[i]} is ${ahead.toFixed(2)} s ahead, ` +
+              `waiting for ${this.masterLabel}`,
+          );
+          this.hold(slave);
+          continue;
+        }
         if (!needsResume && drift <= REANCHOR_DRIFT_S) continue;
         // One action per slave per cooldown window — never a per-tick
         // storm that would re-create the thrash loop SKIP_DRIFT_CORRECTION
         // exists to avoid.
-        if (now - (lastActionAt.get(slave) ?? 0) < REANCHOR_COOLDOWN_MS)
+        if (now - (lastActionAt.get(slave) ?? -Infinity) < REANCHOR_COOLDOWN_MS)
           continue;
+        if (!needsResume && ahead < 0 && -ahead <= MAX_WAIT_BEHIND_S) {
+          logPlayback(
+            `${this.slaveLabels[i]} is ${(-ahead).toFixed(2)} s behind, waiting for it`,
+          );
+          lastActionAt.set(slave, now);
+          this.waitForSlaves();
+          return;
+        }
         lastActionAt.set(slave, now);
         if (drift > REANCHOR_DRIFT_S) {
-          logPlayback(
-            `Moved ${this.slaveLabels[i]} from ${slave.currentTime.toFixed(2)} ` +
-              `to ${target.toFixed(2)} to match ${this.masterLabel}`,
-          );
-          slave.currentTime = target;
+          this.moveSlave(i, target);
         }
         if (needsResume) logPlayback(`${this.slaveLabels[i]} had stopped, playing it again`);
         if (needsResume) this.resumeSlave(slave, target);
@@ -569,7 +684,8 @@ export class SyncEngine {
       };
       // A broken channel must not hold transport indefinitely. If it is still
       // seeking afterwards, leave it to the existing slave reconciler.
-      const timeout = setTimeout(finish, 5000);
+      const limit = video === this.master ? MAX_MASTER_SEEK_MS : MAX_SEEK_MS;
+      const timeout = setTimeout(finish, limit);
       video.addEventListener("seeked", finish);
       video.addEventListener("error", finish);
       video.addEventListener("emptied", finish);
@@ -584,6 +700,8 @@ export class SyncEngine {
     const askedAt = performance.now();
     logPlayback("Play");
     this.watchdogState = new WeakMap();
+    this.held.clear();
+    this.waitingSince = null;
     for (const finish of this.pendingSeeks) finish();
     this.pauseIntentional = true;
     // Pause must remain available while a decoder's play Promise is pending.
@@ -594,7 +712,7 @@ export class SyncEngine {
       // until all of them can start together.
       if (this.master.ended) {
         this.slaves.forEach((s) => s.pause());
-        this.seek(0);
+        this.moveTo(0);
       }
       const speed = useStore.getState().speed;
       this.master.playbackRate = speed;
@@ -638,6 +756,8 @@ export class SyncEngine {
     ++this.transportGeneration;
     this.startPending = false;
     this.pauseIntentional = true;
+    this.held.clear();
+    this.waitingSince = null;
     for (const finish of this.pendingSeeks) finish();
     if (useStore.getState().isPlaying) logPlayback("Stopped");
     useStore.getState().setIsPlaying(false);
@@ -654,6 +774,20 @@ export class SyncEngine {
   // master's file-time and the rear landed somewhere unrelated.
   seek(t: number): void {
     if (this.disposed) return;
+    if (!ENABLE_DRIFT_REANCHOR || !useStore.getState().isPlaying) {
+      this.moveTo(t);
+      return;
+    }
+    // Stop, move, and let play() start every camera together once all of them
+    // have arrived.
+    this.pauseIntentional = true;
+    this.master.pause();
+    this.slaves.forEach((s) => s.pause());
+    this.moveTo(t);
+    void this.play();
+  }
+
+  private moveTo(t: number): void {
     const duration = Number.isFinite(this.master.duration)
       ? this.master.duration
       : Infinity;
@@ -661,7 +795,10 @@ export class SyncEngine {
     logPlayback(`Seek to ${clamped.toFixed(2)}`, "seek");
     resetClock();
     this.master.currentTime = clamped;
+    this.positionSlaves(clamped);
+  }
 
+  private positionSlaves(clamped: number): void {
     if (!this.masterCurve || this.masterCurve.length === 0) {
       // Original mode: all channels share the segment-local axis.
       const { isPlaying, setCurrentTime } = useStore.getState();

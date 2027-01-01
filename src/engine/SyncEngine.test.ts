@@ -308,7 +308,9 @@ describe("SyncEngine playback lifecycle", () => {
     const slave = new FakeVideo();
     master.seeking = true;
     const playback = engineFor(master, [slave]).play();
-    await vi.advanceTimersByTimeAsync(5000);
+    await vi.advanceTimersByTimeAsync(14000);
+    expect(useStore.getState().error).toBeNull();
+    await vi.advanceTimersByTimeAsync(1000);
     await playback;
 
     expect(master.play).not.toHaveBeenCalled();
@@ -341,6 +343,220 @@ describe("SyncEngine playback lifecycle", () => {
     expect(slave.play).toHaveBeenCalledOnce();
   });
 
+});
+
+describe("SyncEngine jumping while it plays", () => {
+  // Like a browser: a seek takes until finishSeek(), and ends at its target.
+  class SeekingVideo extends FakeVideo {
+    seeks: number[] = [];
+    constructor() {
+      super();
+      let time = 0;
+      Object.defineProperty(this, "currentTime", {
+        get: () => time,
+        set: (t: number) => {
+          time = t;
+          this.seeking = true;
+          this.seeks.push(t);
+        },
+      });
+    }
+    finishSeek() {
+      this.seeking = false;
+      this.dispatchEvent(new Event("seeked"));
+    }
+  }
+
+  async function playing(slaveCount = 2) {
+    const master = new SeekingVideo();
+    const slaves = Array.from({ length: slaveCount }, () => new SeekingVideo());
+    const engine = engineFor(master, slaves);
+    await engine.play();
+    return { master, slaves, engine };
+  }
+
+  it.each([0, 1, 2])("starts no camera before camera %i has arrived", async (last) => {
+    const { master, slaves, engine } = await playing();
+    const cameras = [master, ...slaves];
+    for (const camera of cameras) camera.play.mockClear();
+    engine.seek(90);
+    expect(useStore.getState().isPlaying).toBe(true);
+    cameras.forEach((camera, i) => i !== last && camera.finishSeek());
+    await vi.advanceTimersByTimeAsync(3000);
+    for (const camera of cameras) expect(camera.paused).toBe(true);
+
+    cameras[last].finishSeek();
+    await vi.advanceTimersByTimeAsync(0);
+    for (const camera of cameras) {
+      expect(camera.paused).toBe(false);
+      expect(camera.play).toHaveBeenCalledOnce();
+      expect(camera.seeks).toEqual([90]);
+    }
+  });
+
+  it("waits for the last of several jumps", async () => {
+    const { master, slaves, engine } = await playing(1);
+    engine.seek(90);
+    engine.seek(120);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(slaves[0].paused).toBe(true);
+    master.finishSeek();
+    slaves[0].finishSeek();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(slaves[0].paused).toBe(false);
+    expect(slaves[0].currentTime).toBe(120);
+  });
+
+  it("leaves them stopped if the user pauses during the jump", async () => {
+    const { master, slaves, engine } = await playing();
+    engine.seek(90);
+    engine.pause();
+    master.finishSeek();
+    await vi.advanceTimersByTimeAsync(3000);
+    for (const video of [master, ...slaves]) expect(video.paused).toBe(true);
+  });
+
+  it("doesn't start them when jumping while paused", async () => {
+    const { master, slaves, engine } = await playing();
+    engine.pause();
+    engine.seek(90);
+    master.finishSeek();
+    for (const slave of slaves) expect(slave.paused).toBe(true);
+  });
+
+  it("doesn't touch them after it was disposed", async () => {
+    const { master, slaves, engine } = await playing();
+    engine.seek(90);
+    engine.dispose();
+    master.finishSeek();
+    for (const slave of slaves) expect(slave.paused).toBe(true);
+  });
+
+  // Front stopped for data and the others played on. Moving a camera that plays
+  // can take it 10 s or more; pausing it is nothing.
+  it("holds a camera that got ahead instead of moving it back", async () => {
+    const { master, slaves } = await playing(1);
+    master.currentTime = 90;
+    master.finishSeek();
+    slaves[0].currentTime = 91;
+    slaves[0].finishSeek();
+    slaves[0].seeks = [];
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(slaves[0].paused).toBe(true);
+
+    master.currentTime = 90.5;
+    master.finishSeek();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(slaves[0].paused).toBe(true);
+    master.currentTime = 91;
+    master.seeking = false;
+    await vi.advanceTimersByTimeAsync(300);
+    expect(slaves[0].paused).toBe(false);
+    expect(slaves[0].seeks).toEqual([]);
+  });
+
+  async function rearBehind() {
+    const cameras = await playing(2);
+    const { master, slaves } = cameras;
+    master.currentTime = slaves[0].currentTime = 10;
+    slaves[1].currentTime = 9;
+    for (const video of [master, ...slaves]) {
+      video.finishSeek();
+      video.seeks = [];
+    }
+    await vi.advanceTimersByTimeAsync(1000);
+    return cameras;
+  }
+
+  it("waits for a camera that fell behind instead of moving it", async () => {
+    const { master, slaves } = await rearBehind();
+    expect(master.paused).toBe(true);
+    expect(slaves[0].paused).toBe(true);
+    expect(slaves[1].paused).toBe(false);
+    expect(useStore.getState().isPlaying).toBe(true);
+
+    slaves[1].currentTime = 10;
+    slaves[1].finishSeek();
+    slaves[1].seeks = [];
+    await vi.advanceTimersByTimeAsync(300);
+    for (const video of [master, ...slaves]) {
+      expect(video.paused).toBe(false);
+      expect(video.seeks).toEqual([]);
+    }
+  });
+
+  it("waits for two late cameras at the same time", async () => {
+    const { master, slaves } = await playing(2);
+    master.currentTime = 10;
+    for (const slave of slaves) slave.currentTime = 9;
+    for (const video of [master, ...slaves]) video.finishSeek();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect([master, ...slaves].map((v) => v.paused)).toEqual([true, false, false]);
+    slaves[0].currentTime = 10;
+    slaves[0].finishSeek();
+    await vi.advanceTimersByTimeAsync(200);
+    expect([master, ...slaves].map((v) => v.paused)).toEqual([true, true, false]);
+    slaves[1].currentTime = 10;
+    slaves[1].finishSeek();
+    await vi.advanceTimersByTimeAsync(300);
+    expect([master, ...slaves].map((v) => v.paused)).toEqual([false, false, false]);
+  });
+
+  it("moves it after all if it doesn't catch up", async () => {
+    const { master, slaves } = await rearBehind();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(master.paused).toBe(false);
+    expect(slaves[0].paused).toBe(false);
+    expect(slaves[1].seeks[0]).toBe(10);
+  });
+
+  it("stays stopped if the user pauses while it waits", async () => {
+    const { master, slaves, engine } = await rearBehind();
+    engine.pause();
+    await vi.advanceTimersByTimeAsync(7000);
+    for (const video of [master, ...slaves]) expect(video.paused).toBe(true);
+  });
+
+  it("plays on from a jump made while it waits", async () => {
+    const { master, slaves, engine } = await rearBehind();
+    engine.seek(60);
+    for (const video of [master, ...slaves]) video.finishSeek();
+    await vi.advanceTimersByTimeAsync(200);
+    for (const video of [master, ...slaves]) {
+      expect(video.paused).toBe(false);
+      expect(video.currentTime).toBe(60);
+    }
+  });
+
+  it("moves a camera back if it is too far ahead to wait", async () => {
+    const { slaves } = await playing(1);
+    slaves[0].currentTime = 30;
+    slaves[0].finishSeek();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(slaves[0].currentTime).toBe(0);
+    expect(slaves[0].paused).toBe(false);
+  });
+
+  it("leaves a camera without footage there stopped", async () => {
+    const master = new SeekingVideo();
+    const rear = new SeekingVideo();
+    const engine = new SyncEngine(
+      master.asMedia(),
+      [rear.asMedia()],
+      ["Rear"],
+      [{ concatStart: 0, concatEnd: 100, rate: 10 }],
+      [[{ concatStart: 0, concatEnd: 50, rate: 10 }]],
+    );
+    engines.push(engine);
+    await engine.play();
+    expect(rear.paused).toBe(false);
+    engine.seek(8);
+    rear.finishSeek();
+    master.finishSeek();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(master.paused).toBe(false);
+    expect(rear.paused).toBe(true);
+  });
 });
 
 describe("SyncEngine with a camera whose clip is shorter", () => {
@@ -394,6 +610,7 @@ describe("SyncEngine with a camera whose clip is shorter", () => {
     engine.seek(30);
     await engine.play();
     engine.seek(5);
+    await vi.advanceTimersByTimeAsync(0);
     expect(rear.paused).toBe(false);
     expect(rear.currentTime).toBe(5);
   });
@@ -446,12 +663,12 @@ describe("playback log", () => {
     const slave = new FakeVideo();
     const engine = engineFor(master, [slave]);
     await engine.play();
-    slave.currentTime = 2;
-    expect([...engine.drifts()]).toEqual([["Slave 1", 2]]);
+    slave.currentTime = 8;
+    expect([...engine.drifts()]).toEqual([["Slave 1", 8]]);
 
     await vi.advanceTimersByTimeAsync(3000);
     const log = formatPlaybackLog();
-    expect(log).toContain("Moved Slave 1 from 2.00 to 0.00 to match First camera");
+    expect(log).toContain("Moved Slave 1 from 8.00 to 0.00 to match First camera");
     expect(log).toMatch(/First camera stuck at 0\.00 for \d+ ms, restarting it/);
     expect(log).toMatch(/First camera restart finished after \d+ ms/);
   });

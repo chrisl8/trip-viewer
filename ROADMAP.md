@@ -20,10 +20,10 @@ It doesn't log every frame or write to disk, so it needs no debug mode. Nothing 
 
 `scripts/playback-test.py` shows these on an idle, fast computer, so we can work on them without waiting for reports from others:
 
-- After a jump, the other cameras play on without Front while it is still seeking, for 5-6 seconds. With a slow CPU, a jump within a clip that is still being read can also hang.
-- After a jump far into a clip, a camera sometimes stops for data and falls 1-2 seconds behind until the app moves it back.
+- **Fixed:** after a jump, the other cameras played on without Front while it was still seeking.
+- After a jump far into a clip, a camera sometimes stops for data, and the others wait for it for up to a second or so.
 
-**Done when** both are fixed, the playback test passes every time, and "slow CPU" is part of its normal set.
+**Done when** both are fixed and the playback test passes every time.
 
 [Issue #30](https://github.com/chrisl8/trip-viewer/issues/30) reports Front stalls, lost sync and a jumping GPS marker in the v0.9.1 Flatpak on a Linux laptop where v0.7.0 played well. We don't know the cause, and these may be part of it. It stays open, but nothing here waits for it. When these are fixed, ask there for another try with "Copy playback details".
 
@@ -34,7 +34,6 @@ Covers `SyncEngine.ts`, `useSyncEngine.ts`, `ChannelPanel.tsx` and the source sw
 - Should `pauseIntentional` be split up? It stands for a user pause, a start in progress, a watchdog restart and shutdown.
 - Should only one place write the playback time? Today both `requestVideoFrameCallback` and `timeupdate` do.
 - Can one function work out where each camera should be? Several places do it now.
-- Should drift correction leave the other cameras alone while the master is stalled?
 - Why does a camera sometimes stop for data just after a jump on Linux, and then stay up to 0.5 s behind? Corrections only start above that.
 - Which parts of play, pause and seek should have a single owner? See [issue #45](https://github.com/chrisl8/trip-viewer/issues/45).
 - Does `DESIGN.md` still describe how playback works?
