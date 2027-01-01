@@ -55,7 +55,7 @@ Only Markdown changed? Then none of this is needed.
 
 1. `Build and test` is green on `main`.
 2. `npm run release` runs the Mac tests, `library-test.py` and `update-test.py`, and stops if one fails.
-3. Run `python3 scripts/playback-test.py` yourself. It isn't part of `npm run release` yet, because bug 5 in [KNOWN_BUGS.md](KNOWN_BUGS.md) makes it fail now and then. If it fails, run it again, and only go on if the failure is that one.
+3. Run `python3 scripts/playback-test.py` yourself. It isn't part of `npm run release` yet. If it fails, find out why before going on.
 4. Test the finished files of the draft release, not a debug build: `python3 scripts/package-test.py vX.Y.Z` for the AppImage and the Flatpak, about 4 minutes. They bring libraries of their own, so they can break while everything else passes. Say in the release notes what wasn't tried, such as the Windows and Mac files.
 5. Write down for 3 and 4 what was done and on which system. "Not tested" is a fine answer. Silence isn't.
 

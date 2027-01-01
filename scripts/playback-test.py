@@ -12,8 +12,8 @@ Plays the trip at full speed, also fullscreen, and then with a pretend slow hard
 drive (test_disk.rs), little memory, no video decoding on the graphics card, and a
 slow CPU.
 There it only has to recover soon after each jump. The first run also counts how
-often the player asks for another part of a file, because a fast computer hides
-wasted reads. Only builds made with `--debug` can count or have the slow drive;
+often the player asks for another part of a file and how much it gets, because a
+fast computer hides wasted reads. Only builds made with `--debug` can count or have the slow drive;
 others do without.
 
 Takes about seven minutes after building. --only does one of the runs. Needs
@@ -62,9 +62,11 @@ MAX_TIME_APART_S = 3
 # From clicking Play to the first movement. An AppImage takes 4-6 s, which is a
 # known problem (see KNOWN_BUGS.md). DRIVER is only set for an AppImage.
 MAX_START_S = 9 if DRIVER in os.environ else 3
-# For each camera while measuring. A jump normally takes up to 22, and that bug
-# took 67-78.
-MAX_REQUESTS = 40
+# For each camera while measuring. Normal are 2 requests and 80 MB. When WebKit
+# copied whole clips (see loadVideo in videoLifecycle.ts), a jump took up to 22
+# requests and 650 MB, and the Wolf Box bug 67-78 requests.
+MAX_REQUESTS = 10
+MAX_MB = 200
 # On the slow disk, a jump may hurt for a while, but playback has to recover.
 RECOVERY_WINDOW_S = 3
 MAX_RECOVERY_S = 14
@@ -103,7 +105,7 @@ const reads = async () => {
   const reply = await fetch(new URL("/playback-test/reads", videos[0].src));
   if (!reply.ok) return null;
   const files = await reply.json();
-  return videos.map((v) => files[new URL(v.src).pathname] ?? { requests: 0 });
+  return videos.map((v) => files[new URL(v.src).pathname] ?? { requests: 0, bytes: 0 });
 };
 (async () => {
 const before = await reads();
@@ -120,6 +122,7 @@ const timer = setInterval(async () => {
   const after = await reads();
   done({
     requests: after && after.map((a, i) => a.requests - before[i].requests),
+    megabytes: after && after.map((a, i) => Math.round((a.bytes - before[i].bytes) / 1e6)),
     apart,
     timeApart,
     from: first[0],
@@ -143,6 +146,15 @@ const fills = innerWidth === screen.width && innerHeight === screen.height
   && Math.round(Math.max(...seen.map((r) => r.bottom))) === innerHeight;
 // Null while the window and the videos don't match, such as while it shrinks.
 return fills ? seen.length : innerWidth < screen.width ? 0 : null;
+"""
+PLAY = "//button[normalize-space(.)='Play'][not(@disabled)]"
+# Front sets the timing, so it has to be the one that stops.
+AT_THE_END = """
+const videos = [...document.querySelectorAll("video")];
+return {
+  stopped: videos.every((v) => v.paused) && videos[0].duration - videos[0].currentTime < 0.5,
+  times: videos.map((v) => `${v.currentTime.toFixed(1)} of ${v.duration.toFixed(1)} s`).join(", "),
+};
 """
 ESCAPE = "\ue00c"
 
@@ -271,7 +283,9 @@ def play_through(app):
                 result = browser.run(MEASURE, MEASURE_S, MAX_APART_S, wait=True)
                 requests = result["requests"]
                 good = keeps_up(result) and max(requests or [0]) <= MAX_REQUESTS
-                extra = f", requests {requests}" if requests else ""
+                good = good and max(result["megabytes"] or [0]) <= MAX_MB
+                good = good and source() != instead_of
+                extra = f", requests {requests}, MB {result['megabytes']}" if requests else ""
                 if result["timeApart"]:
                     extra += f", OUT OF SYNC for {result['timeApart']:.1f} s"
             others = cpu.others()
@@ -296,9 +310,35 @@ def play_through(app):
                 failed.append(name)
             print(f"{'ok    ' if cameras == expected else 'FAILED'} {name}", flush=True)
 
+        def check_clip_ends():
+            """A clip must lead to the next one, and the last one must stop."""
+            browser.jump(42)  # Five seconds before the first clip ends.
+            time.sleep(2)
+            before = source()
+            time.sleep(5)
+            check("play into the next clip", instead_of=before)
+            for name, before_end in (
+                ("stop at the end", 5),
+                # WebKitGTK used to start over at 0:00 after this.
+                ("stop at the end after 1.5 s", 1.5),
+                ("stop after a jump to the very end", 0.3),
+            ):
+                browser.jump(TRIP_S - before_end)
+                time.sleep(before_end + 4)
+                at = browser.run(AT_THE_END)
+                if not at["stopped"]:
+                    failed.append(name)
+                print(
+                    f"{'ok    ' if at['stopped'] else 'FAILED'} {name}: {at['times']}",
+                    flush=True,
+                )
+                browser.jump(10)
+                browser.click(PLAY)
+                time.sleep(1)
+
         browser.button(TRIP)
         time.sleep(4)
-        browser.click("//button[normalize-space(.)='Play'][not(@disabled)]")
+        browser.click(PLAY)
         if not slow:
             clicked = time.monotonic()
             while not browser.run("return document.querySelector('video').currentTime > 0.2"):
@@ -329,6 +369,8 @@ def play_through(app):
         check("jump back to an earlier clip")
         browser.jump(150)
         check("jump far into a clip")
+        if not slow:
+            check_clip_ends()
         browser.jump(20)
         time.sleep(1)
         before = source()

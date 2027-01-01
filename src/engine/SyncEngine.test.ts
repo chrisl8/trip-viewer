@@ -375,6 +375,40 @@ describe("SyncEngine jumping while it plays", () => {
     return { master, slaves, engine };
   }
 
+  describe("with less than half a second left", () => {
+    /** Jumps to 0.3 s before the end of 300 s, where Front may restart at 0:00. */
+    async function jumpToEnd(onEnded: () => void) {
+      const { master, slaves, engine } = await playing();
+      for (const camera of [master, ...slaves]) camera.play.mockClear();
+      master.addEventListener("ended", onEnded);
+      engine.seek(299.7);
+      for (const camera of [master, ...slaves]) camera.finishSeek();
+      await vi.advanceTimersByTimeAsync(0);
+      for (const camera of [master, ...slaves]) expect(camera.play).not.toHaveBeenCalled();
+      expect(onEnded).toHaveBeenCalledOnce();
+      return { master };
+    }
+
+    it("stops at the end if nothing follows", async () => {
+      const { master } = await jumpToEnd(vi.fn(() => useStore.getState().setIsPlaying(false)));
+      expect(master.seeks).toEqual([299.7, 300]);
+      expect(useStore.getState().isPlaying).toBe(false);
+    });
+
+    it("still plays a clip that is that short", async () => {
+      const master = new SeekingVideo();
+      master.duration = 0.4;
+      await engineFor(master, []).play();
+      expect(master.play).toHaveBeenCalledOnce();
+    });
+
+    it("goes on if another clip follows", async () => {
+      const { master } = await jumpToEnd(vi.fn());
+      expect(master.seeks).toEqual([299.7]);
+      expect(useStore.getState().isPlaying).toBe(true);
+    });
+  });
+
   it.each([0, 1, 2])("starts no camera before camera %i has arrived", async (last) => {
     const { master, slaves, engine } = await playing();
     const cameras = [master, ...slaves];

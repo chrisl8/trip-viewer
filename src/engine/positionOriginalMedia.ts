@@ -1,3 +1,4 @@
+import { seekVideo } from "../utils/videoLifecycle";
 /** Prime each channel as soon as the new clip has metadata. Wait for its
  * requested frame before revealing it or starting the sync engine. A clip
  * that failed to load counts as done, so it can't hold up the others. */
@@ -13,7 +14,7 @@ export function positionOriginalMedia(
   if (positions.get(video) !== time) {
     positions.set(video, time);
     if (Math.abs(video.currentTime - time) > 0.000001) {
-      video.currentTime = time;
+      seekVideo(video, time);
       return false;
     }
   }

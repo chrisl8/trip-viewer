@@ -1,3 +1,4 @@
+import { seekVideo } from "../utils/videoLifecycle";
 import { useStore } from "../state/store";
 import { type CurveSegment, coverageAt, fileToConcat } from "../utils/speedCurve";
 import { logPlayback, noteClock, resetClock } from "./playbackLog";
@@ -100,6 +101,11 @@ const CAUGHT_UP_S = 0.05;
 // slave whose footage has run out must be left on its last frame. A seek past
 // the end can land a frame short of it.
 const END_MARGIN_S = 0.1;
+
+// WebKitGTK can start a video over at 0:00 if it ends before WebKitGTK has
+// noticed that it is playing. With less than this left, playing it isn't worth
+// that, so it counts as played.
+const MIN_LEFT_S = 0.5;
 
 function isPastEnd(v: HTMLVideoElement, t: number): boolean {
   return Number.isFinite(v.duration) && t >= v.duration - END_MARGIN_S;
@@ -234,7 +240,7 @@ export class SyncEngine {
 
         const absDrift = Math.abs(drift);
         if (absDrift > HARD_RESYNC_S) {
-          slave.currentTime = masterT;
+          seekVideo(slave, masterT);
           slave.playbackRate = speed;
         } else if (absDrift > SOFT_CORRECT_S) {
           const bias = drift > 0 ? 1 - SOFT_BIAS : 1 + SOFT_BIAS;
@@ -285,7 +291,7 @@ export class SyncEngine {
       `Moved ${this.slaveLabels[i]} from ${slave.currentTime.toFixed(2)} ` +
         `to ${target.toFixed(2)} to match ${this.masterLabel}`,
     );
-    slave.currentTime = target;
+    seekVideo(slave, target);
   }
 
   private attachHoldCheck(): void {
@@ -394,7 +400,7 @@ export class SyncEngine {
     this.slaveInGap[i] = true;
     this.held.delete(slave);
     logPlayback(`${this.slaveLabels[i]} has no footage from here`);
-    if (Number.isFinite(fileTime)) slave.currentTime = fileTime;
+    if (Number.isFinite(fileTime)) seekVideo(slave, fileTime);
     this.gapPaused.add(slave);
     try {
       slave.pause();
@@ -413,7 +419,7 @@ export class SyncEngine {
     this.slaveInGap[i] = false;
     logPlayback(`${this.slaveLabels[i]} has footage again`);
     this.gapPaused.delete(slave);
-    if (Number.isFinite(fileTime)) slave.currentTime = fileTime;
+    if (Number.isFinite(fileTime)) seekVideo(slave, fileTime);
     useStore.getState().setChannelGapped(this.slaveLabels[i], false);
     if (playing && slave.paused) this.resumeSlave(slave, fileTime);
   }
@@ -423,7 +429,7 @@ export class SyncEngine {
   private resumeSlave(slave: HTMLVideoElement, t: number): void {
     if (isPastEnd(slave, t)) return;
     // It ran slightly ahead and ended: without a seek it would start at 0:00.
-    if (isPastEnd(slave, slave.currentTime)) slave.currentTime = t;
+    if (isPastEnd(slave, slave.currentTime)) seekVideo(slave, t);
     slave.play().catch(() => {});
   }
 
@@ -723,6 +729,8 @@ export class SyncEngine {
       if (this.disposed || generation !== this.transportGeneration) return;
       if (this.master.seeking) throw new Error("Video seek did not complete");
 
+      if (ENABLE_DRIFT_REANCHOR && this.skipToEnd()) return;
+
       this.pauseIntentional = false;
       // Start every live pipeline in the same turn; waiting for the master
       // first lets a slow decoder leave the other cameras behind.
@@ -749,6 +757,24 @@ export class SyncEngine {
         e instanceof Error ? e.message : "playback failed",
       );
     }
+  }
+
+  /** Ends playback instead of starting it, if almost nothing is left. */
+  private skipToEnd(): boolean {
+    const m = this.master;
+    // Some clips are this short.
+    if (m.currentTime < END_MARGIN_S) return false;
+    if (!(m.duration - m.currentTime < MIN_LEFT_S * m.playbackRate)) return false;
+    logPlayback("Too close to the end to play");
+    this.startPending = false;
+    m.dispatchEvent(new Event("ended"));
+    // Otherwise the next clip follows.
+    if (!useStore.getState().isPlaying) {
+      this.pause();
+      // Play then starts from the beginning, as after any other end.
+      seekVideo(m, m.duration);
+    }
+    return true;
   }
 
   pause(): void {
@@ -794,7 +820,7 @@ export class SyncEngine {
     const clamped = Math.min(Math.max(0, t), duration);
     logPlayback(`Seek to ${clamped.toFixed(2)}`, "seek");
     resetClock();
-    this.master.currentTime = clamped;
+    seekVideo(this.master, clamped);
     this.positionSlaves(clamped);
   }
 
@@ -803,7 +829,7 @@ export class SyncEngine {
       // Original mode: all channels share the segment-local axis.
       const { isPlaying, setCurrentTime } = useStore.getState();
       this.slaves.forEach((s) => {
-        s.currentTime = clamped;
+        seekVideo(s, clamped);
         // A clip that had ended is paused, and doesn't start by itself.
         if (isPlaying && s.paused && !this.pauseIntentional) {
           this.resumeSlave(s, clamped);
@@ -820,11 +846,11 @@ export class SyncEngine {
       const slave = this.slaves[i];
       const curve = this.slaveCurves[i];
       if (!curve || curve.length === 0) {
-        slave.currentTime = clamped; // full-coverage, no curve info
+        seekVideo(slave, clamped); // full-coverage, no curve info
         continue;
       }
       const cov = coverageAt(concatT, curve);
-      if (Number.isFinite(cov.fileTime)) slave.currentTime = cov.fileTime;
+      if (Number.isFinite(cov.fileTime)) seekVideo(slave, cov.fileTime);
       this.slaveInGap[i] = !cov.covered;
       this.slaveLabels[i] &&
         store.setChannelGapped(this.slaveLabels[i], !cov.covered);

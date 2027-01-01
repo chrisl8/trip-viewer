@@ -2,7 +2,7 @@
 
 Every bug we know of that isn't fixed, in the order to fix them. Last checked against the code on 2026-12-31 (`4d5f3cf`). Features and bigger playback work are in [ROADMAP.md](ROADMAP.md).
 
-When you fix one, delete its entry and say so in the commit. Add new ones here, not in a separate list. Don't renumber: other notes may point to the numbers. Numbers 2, 3 and 14 are fixed.
+When you fix one, delete its entry and say so in the commit. Add new ones here, not in a separate list. Don't renumber: other notes may point to the numbers. Numbers 2 to 5 and 14 are fixed.
 
 **How sure we are** is part of each entry: *reproduced* means it was seen here, *from the code* means nobody has triggered it yet, *reported* means only a user has seen it.
 
@@ -15,18 +15,7 @@ When you fix one, delete its entry and say so in the commit. Add new ones here, 
 
 ## Second: playback
 
-Work on 4 to 8 together, because they probably affect each other. This is step 2 of the roadmap, and it doesn't wait for issue #30. Before each try, check that nothing is compiling (`pgrep rustc`), and repeat it at least 5 times. Seen on Linux with an RTX 3080 Ti, WebKitGTK 2.54.6 and GStreamer 1.28.10. Trip seconds are for the first trip of the `short-merge` footage.
-
-### 4. The player reads whole clips as fast as it can
-- **What happens:** 646 MB of Front was sent in the 6 s after a jump, for a 503 MB clip. On a slow drive that competes with the next seek, so it may make 6 worse (not tested). Sending it more slowly (the first 24 MB at once, then 20 MB/s) made no difference with a slow CPU.
-- **How sure:** reproduced, about the same every time.
-- **Reproduce:** in a debug build, read `http://127.0.0.1:<port>/playback-test/reads` before and after a jump. The port is in any `<video>` address.
-
-### 5. Rear stops for data after a jump far into a clip
-- **What happens:** Rear falls behind, and the other cameras stop for 0.5-1.2 s until it has caught up. It can also stay up to 0.5 s behind, because they only wait above that.
-- **How sure:** reproduced, in up to 4 of 5 runs of `python3 scripts/playback-test.py --only "full speed"`, step "jump far into a clip". Look for a speed of about 90% for all cameras, or `OUT OF SYNC for`. It fails the test if they wait longer than about 0.9 s, which was seen once in 21 runs. By hand: play from the start, then click about three quarters along the timeline.
-- **App's log:** `Rear is waiting for video` about 3 s after Play, then `Rear is 1.17 s behind, waiting for it`.
-- **Clue:** Front makes about 20 requests and Rear 13 in the 6 s after the jump, and none in normal play. Perhaps sound and video are far apart in the file (not checked).
+Work on 6 to 8 together, because they probably affect each other. This is step 2 of the roadmap, and it doesn't wait for issue #30. Before each try, check that nothing is compiling (`pgrep rustc`), and repeat it at least 5 times. Seen on Linux with an RTX 3080 Ti, WebKitGTK 2.54.6 and GStreamer 1.28.10. Trip seconds are for the first trip of the `short-merge` footage.
 
 ### 6. After switching to 8x on a slow drive, Front stalls
 - **What happens:** Front stands still for about 1.5 s, the others got 0.9 s ahead and were moved back. Now they wait for Front instead. It recovers after 4-7 s.
@@ -38,9 +27,9 @@ Work on 4 to 8 together, because they probably affect each other. This is step 2
 
 ### 8. Front stalls, lost sync and a jumping GPS marker on a Linux laptop (issue #30, F12)
 - **What happens:** in the v0.9.1 Flatpak, Front stalls in Original, sync is lost at 8x and worse at 16x, and the GPS marker jumps back and forth. v0.7.0 played well there. The v0.9.1 AppImage is unusable at 8x and above, with "Video seek did not complete".
-- **How sure:** reported by Marcus-P (Intel graphics, 7.2 GB memory, USB hard drive). Not reproduced here, and the cause is unknown. Bugs 4 and 6 look similar, and so did bug 3, which is fixed.
+- **How sure:** reported by Marcus-P (Intel graphics, 7.2 GB memory, USB hard drive). Not reproduced here, and the cause is unknown. Bug 6 looks similar, and so did 3 to 5, which are fixed.
 - **Idea for the marker (unproven):** `requestVideoFrameCallback` and `timeupdate` both write the playback time and can disagree. The log then says "Playback time went back".
-- **Next:** fix 4 to 7, release, then ask there for another try with "Copy playback details".
+- **Next:** fix 6 and 7, release, then ask there for another try with "Copy playback details".
 
 ### 9. Half a second of black or frozen picture between clips (issue #30, F11)
 - **How sure:** reported by Marcus-P in the v0.9.1 Flatpak. It was 0.7-1.2 s before v0.9.1. Here the black part is gone.
@@ -104,7 +93,7 @@ Work on 4 to 8 together, because they probably affect each other. This is step 2
 
 - **Choppy AppImage on newer Linux systems:** it carries an older WebKitGTK. Recommend the Flatpak. See [LINUX_DEV_SETUP.md](LINUX_DEV_SETUP.md).
 - **If the front camera's file won't load,** the other cameras show a picture but can't play, because Front sets the timing.
-- **Play right before a clip's end,** within about 1.5 s and after a jump there, sometimes restarts all cameras at 0:00. WebKitGTK does this by itself.
+- **Replaying the last seconds after the trip has ended** sometimes starts again at 0:00. Once a video has ended, WebKitGTK loads it again in its own way, copies the whole clip (see `loadVideo` in `src/utils/videoLifecycle.ts`), and falls seconds behind with its own messages. If the video has ended before WebKitGTK reads that it is playing, it takes that for a new play. Jumping in from another clip, or from earlier in the same clip, is fine. Loading the clip again in the app would fix it, but its picture would go black.
 - **Double-clicking the route** to zoom the map also jumps to that place in the video.
 - **Clips kept on the card** are copied again by the next import, and ones deleted from the library come back.
 - **A damaged GM recording** could end with a piece of another one if both have the same video settings. Never seen in a real clip.
@@ -114,3 +103,5 @@ Work on 4 to 8 together, because they probably affect each other. This is step 2
 They affect v0.10.0 and earlier:
 
 - After a jump, the cameras started one by one, and the app then moved the ones that were ahead or behind. On a slow computer such a move could take 10-15 s, and then needed another one. Now a jump starts all cameras together, and they wait for each other instead of being moved.
+- On Linux, the player copied each whole clip to `/var/tmp` while it played, as fast as it could. After a jump, a camera then stopped for 0.2-0.4 s although it had all the video it needed, and the others waited for it. Now it only reads a few seconds ahead.
+- On Linux, all cameras sometimes started again at 0:00 after a jump to the last seconds of a trip. With less than half a second left, it no longer starts to play and goes straight to the next clip, or stops.

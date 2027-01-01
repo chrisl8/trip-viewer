@@ -11,7 +11,7 @@ import clsx from "clsx";
 import { usePausedZoom } from "./usePausedZoom";
 import { useStore } from "../../state/store";
 import { holdFrame } from "../../utils/heldFrame";
-import { releaseVideo, restoreVideo } from "../../utils/videoLifecycle";
+import { loadVideo, releaseVideo, restoreVideo } from "../../utils/videoLifecycle";
 
 // Diagnostic toggles. Both default off so production builds stay silent.
 //
@@ -125,7 +125,7 @@ export const ChannelPanel = forwardRef<HTMLVideoElement, Props>(
           (holding ||
             (!gapped && !!heldRef.current && holdFrame(video, heldRef.current))),
       );
-      video.setAttribute("src", src);
+      loadVideo(video, src);
       setError(null);
       setReady(false);
       // Only a new `src` changes what the panel shows.

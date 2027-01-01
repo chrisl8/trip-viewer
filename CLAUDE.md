@@ -47,7 +47,7 @@ python3 scripts/playback-test.py --app <binary>   # test a finished build
 python3 scripts/playback-test.py --only "slow disk"  # one run; "full speed" is the quickest check
 ```
 
-It plays a real Wolf Box trip in a virtual display, shows it fullscreen, jumps around in it, switches to the timelapses, and fails if a camera plays too slowly or the cameras drift apart. A fast computer hides wasted work, so it also fails if the player asks for too many parts of a file, and then plays the trip again from a pretend slow hard drive, with little memory, without video decoding on the graphics card, and with a slow CPU. There, playback may struggle after a jump but must recover. The counts and the slow drive (`test_disk.rs`) exist only in debug builds. It waits until other programs, such as compilers, use little of the CPU, because they make playback worse, and repeats a failed run if they were busy during it. If it fails, it prints the app's playback details. It doesn't cover Windows, macOS, integrated graphics or other cameras. Contributors can't run it, so they should say that playback wasn't tested.
+It plays a real Wolf Box trip in a virtual display, shows it fullscreen, jumps around in it, switches to the timelapses, and fails if a camera plays too slowly or the cameras drift apart. A fast computer hides wasted work, so it also fails if the player asks for too many parts of a file or reads too much of it, and then plays the trip again from a pretend slow hard drive, with little memory, without video decoding on the graphics card, and with a slow CPU. There, playback may struggle after a jump but must recover. The counts and the slow drive (`test_disk.rs`) exist only in debug builds. It waits until other programs, such as compilers, use little of the CPU, because they make playback worse, and repeats a failed run if they were busy during it. If it fails, it prints the app's playback details. It doesn't cover Windows, macOS, integrated graphics or other cameras. Contributors can't run it, so they should say that playback wasn't tested.
 
 ## Testing imports, deletes, merges and exports in the real app
 
@@ -173,7 +173,8 @@ The SD card import pipeline in `src-tauri/src/import/` has strict safety guarant
 3. Audio follows `isMaster` prop (which tracks `primaryChannel`); sync timing is always driven by the master ref (front when the dashcam has one, otherwise the first channel).
 4. On trip/segment change, `primaryChannel` resets to `null` in the store action; `VideoGrid` then sets it to the new segment's master channel.
 5. GM's four surround cameras start in their own layout (`surroundLayout.ts`): front above rear, with the mirrors turned beside them. Clicking one switches to the normal layout. Only the placement and CSS change, so the `<video>` elements stay mounted.
-6. `ChannelPanel` sets a video's `src` itself, not through JSX, so it can first copy the old picture to a canvas. That canvas covers the `<video>` until the new clip has a picture; without it, every clip change is black for about a second on Linux. A picture is never held when the trip changes.
+6. Always load a video with `loadVideo` and move it with `seekVideo` (`src/utils/videoLifecycle.ts`), never by setting `src` or `currentTime`. On Linux, they keep WebKitGTK from copying whole clips to `/var/tmp`, which made cameras stop after a jump.
+7. `ChannelPanel` sets a video's `src` itself, not through JSX, so it can first copy the old picture to a canvas. That canvas covers the `<video>` until the new clip has a picture; without it, every clip change is black for about a second on Linux. A picture is never held when the trip changes.
 
 ## Event system (Rust → frontend)
 
