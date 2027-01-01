@@ -33,6 +33,10 @@ cargo clippy --manifest-path src-tauri/Cargo.toml -- -W clippy::all
 
 `.github/workflows/ci.yml` runs these checks on Windows and Linux for every push to `main` and every PR, with clippy warnings as errors. macOS isn't in CI. `npm run release` runs `scripts/mac-test.sh` on the maintainer's own Mac. Maintainers should also run it before merging a PR, if `git config tripviewer.mac` is set or this is a Mac. Contributors don't need a Mac: skip it and say macOS wasn't tested.
 
+## Rules for tests
+
+**Read [TESTING.md](TESTING.md) before you change code, push or release.** It says which tests each kind of change needs, and what has to pass before a push and before a release. In short: a bug fix starts with a test that fails, and nothing is pushed before the checks there have passed. Say what you didn't test.
+
 ## Testing playback in the real app
 
 `cargo test` and `npm test` never open the app or play a video. After changing anything playback depends on (`src/engine/`, `src/components/video/`, `video_server.rs`, `hidden_tracks.rs`, `test_disk.rs`), and before a release, run this on the maintainer's machine:
@@ -83,7 +87,7 @@ Trip Viewer is a **Tauri v2** desktop app: Rust backend (`src-tauri/src/`) commu
 - **`import/`** — SD card import pipeline (11 submodules). **Safety-critical**: files are SHA-256 hashed during copy, re-hashed on the destination, and the source is only wiped after every file is verified. See "Import pipeline invariants" below.
 - **`timelapse/`** — background ffmpeg-driven pre-render pipeline that produces 8x / 16x / 60x fast-playback MP4s per (trip, tier, channel). ffmpeg is an opt-in user dependency (configured via the `settings` table, not bundled). NVENC + NVDEC path is used when available; see `ffmpeg.rs::apply_input_flags`. **Event-detection thresholds for the variable-speed 16x/60x tiers live in `events.rs` — see that module's top-of-file doc comment for how to verify the slowdown behavior after a run and how to tune thresholds.**
 - **`db/`** — per-archive SQLite (`rusqlite` + `rusqlite_migration`; SQL in `db/migrations/NNNN_*.sql`, add new numbered files). The DB lives at `<archive_root>/.tripviewer/tripviewer.db` so metadata travels with the drive. **Path columns are stored relative to the archive root**; always convert via `crate::paths`, never store absolute paths.
-- **`db/trip_changes.rs`** — a trip's id comes from its first clip, so importing earlier clips would give it a new one. This keeps the old id (as a row in `manual_trip_merges`), combines trips that become one, and moves timelapse curves and saved routes to where their footage is now. It leaves a timelapse alone if it may be the last copy.
+- **`db/trip_changes.rs`** — a trip's id comes from its first clip, so importing earlier clips would give it a new one. Deleting the first clip would too. This keeps the old id (as a row in `manual_trip_merges`), combines trips that become one, and moves timelapse curves and saved routes to where their footage is now. It leaves a timelapse alone if it may be the last copy. Call `before_removing` before deleting clip rows anywhere.
 - **`archive.rs`** — `ArchiveSlot` holds the currently-open archive's `DbHandle` (or `None` = empty state). Switching archives swaps the slot; in-flight workers keep their old `Arc` handle and finish against the old DB. `migration_v2.rs` moves the legacy `app_data_dir` DB into the archive; `startup.rs` runs heavy startup work (GPS backfill, stale-job recovery) on a background thread behind a frontend splash (`startup:*` events).
 - **`scans/`** — post-import video analysis. Each `Scan` (audio RMS, stationary GPS, place matching, coverage…) emits descriptive tags persisted via `tags/` and shown in timeline bands and the Manage tab. Distinct from `scan/` (folder scanner).
 - **`trips/`** — manual trip merge (`merge.rs`). Merges are recorded in `manual_trip_merges` so they survive a rescan; it hard-blocks merges that would lose archive-only data. Also see `places/` and `tags/`.
@@ -153,6 +157,7 @@ The import pipeline emits 5 event types via `app.emit()`. Progress events are **
 ## Related documents
 
 - **TIMELAPSE_ALIGNMENT_REDESIGN.md** — implemented design: per-channel timelapse alignment is playback metadata, not baked black filler; read before touching timelapse concat or player timing
+- **TESTING.md** — which tests to add with new code, and what to run before a push and a release
 - **KNOWN_BUGS.md** — every known unfixed bug, in the order to fix them, with steps to reproduce. Add new ones there and delete them when fixed
 - **ROADMAP.md** — planned work in order, starting with playback reliability and a playback engine spike
 - **DESIGN.md** — architecture decisions, ruled-out options, tech stack, feature ideas

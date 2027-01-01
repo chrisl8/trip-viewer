@@ -61,6 +61,8 @@ The secrets are stored in `~/.trip-viewer-release`, not in the login keychain, w
 
 ## Before tagging: pre-flight check
 
+The full list is in [TESTING.md](TESTING.md#before-a-release).
+
 Two workflows run automatically on pushes to `main` and on PRs. Before tagging, `Build and test` must be green on `main`, and so must the latest `Verify updater (dry run)`, which only runs when the updater files change. A new push cancels older runs of the same workflow on that branch.
 
 **`Build and test`** compiles the app and runs clippy and all tests on Windows and Linux. It skips changes that only touch Markdown files, and it doesn't build installers. See [github.com/chrisl8/trip-viewer/actions/workflows/ci.yml](https://github.com/chrisl8/trip-viewer/actions/workflows/ci.yml).
@@ -90,7 +92,7 @@ python3 scripts/playback-test.py
 python3 scripts/library-test.py
 ```
 
-They must end with `ALL PLAYBACK CHECKS PASSED` and `ALL LIBRARY CHECKS PASSED`.
+`npm run release` runs the second one by itself, and stops if it fails. They must end with `ALL PLAYBACK CHECKS PASSED` and `ALL LIBRARY CHECKS PASSED`.
 
 **`Verify updater (dry run)`** runs when `scripts/verify-updater.sh`, `scripts/check-signing-key.sh`, `src-tauri/tauri.conf.json` or the workflow itself changes. You can also start it by hand from the Actions tab. It makes two checks:
 
