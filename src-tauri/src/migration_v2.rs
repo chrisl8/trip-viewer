@@ -352,6 +352,45 @@ impl RootAliases {
     }
 }
 
+/// Finds the new id of a clip whose old id doesn't come from its front file.
+///
+/// A clip's id comes from the file of the camera that started first, but
+/// `master_path` names the front camera's. So this works out the id that each
+/// file in the library would have had.
+struct ClipIds<'a> {
+    root: &'a Path,
+    /// New ids by old ones, for each way the library's folder was written.
+    by_folder: HashMap<String, HashMap<String, String>>,
+}
+
+impl ClipIds<'_> {
+    /// `stored` is the absolute path in the row, and `rel` the same one from
+    /// the library's folder.
+    fn new_id(&mut self, old_id: &str, stored: &str, rel: &str) -> Option<String> {
+        let (folder, end) = stored.split_at_checked(stored.len().checked_sub(rel.len())?)?;
+        let root = self.root;
+        let ids = self.by_folder.entry(folder.to_string()).or_insert_with(|| {
+            let backslash = end.contains('\\') || folder.ends_with('\\');
+            crate::scan::walker::find_video_files(root)
+                .iter()
+                .filter_map(|file| {
+                    let start = crate::scan::naming::parse_path(file).ok()?.start_time;
+                    let rel = paths::to_archive_relative(file, root).ok()?;
+                    let end = if backslash { rel.replace('/', "\\") } else { rel.clone() };
+                    let old = derive_segment_id(&format!("{folder}{end}"), start);
+                    Some((old.to_string(), derive_segment_id(&rel, start).to_string()))
+                })
+                .collect()
+        });
+        ids.get(old_id).cloned()
+    }
+}
+
+/// The id of the trip that starts with this clip.
+fn trip_of(clip_id: &str) -> Option<String> {
+    Some(derive_trip_id(Uuid::parse_str(clip_id).ok()?).to_string())
+}
+
 fn rebuild_in_transaction(db: &DbHandle, archive_str: &str) -> Result<usize, AppError> {
     // Snapshot rows we may need to remap. Done with a short-lived lock
     // so we can release before re-locking for the transaction; SQLite
@@ -362,12 +401,7 @@ fn rebuild_in_transaction(db: &DbHandle, archive_str: &str) -> Result<usize, App
         master_path: String,
         start_ms: i64,
     }
-    struct TripRow {
-        id: String,
-        first_seg_id: Option<String>,
-    }
-
-    let (segs, trips) = {
+    let (segs, first_clips, merges) = {
         let conn = db
             .lock()
             .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
@@ -389,32 +423,23 @@ fn rebuild_in_transaction(db: &DbHandle, archive_str: &str) -> Result<usize, App
             }
             v
         };
-        let trips: Vec<TripRow> = {
+        // Each trip's first clip that is left.
+        let first_clips: Vec<(String, String)> = {
             let mut stmt = conn.prepare(
-                "SELECT t.id,
-                        (SELECT s.id FROM segments s
-                         WHERE s.trip_id = t.id
-                         ORDER BY s.start_time_ms LIMIT 1) AS first_seg_id
-                 FROM trips t",
+                "SELECT t.id, (SELECT s.id FROM segments s WHERE s.trip_id = t.id
+                               ORDER BY s.start_time_ms LIMIT 1) AS clip
+                 FROM trips t WHERE clip IS NOT NULL",
             )?;
-            let rows = stmt.query_map([], |r| {
-                Ok(TripRow {
-                    id: r.get(0)?,
-                    first_seg_id: r.get(1)?,
-                })
-            })?;
-            let mut v = Vec::new();
-            for r in rows {
-                v.push(r?);
-            }
-            v
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<Result<_, _>>()?
         };
-        (segs, trips)
+        (segs, first_clips, crate::db::manual_trip_merges::list_merges(&conn)?)
     };
 
     let mut seg_id_remap: HashMap<String, String> = HashMap::new();
     let mut seg_path_remap: HashMap<String, String> = HashMap::new();
     let mut aliases = RootAliases::new(archive_str);
+    let mut clip_ids = ClipIds { root: Path::new(archive_str), by_folder: HashMap::new() };
 
     for s in &segs {
         let Some(rel) = aliases.relativize(&s.master_path) else {
@@ -432,7 +457,12 @@ fn rebuild_in_transaction(db: &DbHandle, archive_str: &str) -> Result<usize, App
         let start_time = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(s.start_ms)
             .ok_or_else(|| AppError::Internal(format!("invalid start_time_ms {}", s.start_ms)))?
             .naive_utc();
-        let new_id = derive_segment_id(&rel, start_time).to_string();
+        let mut new_id = derive_segment_id(&rel, start_time).to_string();
+        if derive_segment_id(&s.master_path, start_time).to_string() != s.id {
+            if let Some(id) = clip_ids.new_id(&s.id, &s.master_path, &rel) {
+                new_id = id;
+            }
+        }
         if new_id == s.id {
             // UUID happens to land on the same value (path unchanged).
             // Skip cascade work for this row.
@@ -442,25 +472,26 @@ fn rebuild_in_transaction(db: &DbHandle, archive_str: &str) -> Result<usize, App
         seg_path_remap.insert(s.id.clone(), rel);
     }
 
-    let mut trip_id_remap: HashMap<String, String> = HashMap::new();
-    for t in &trips {
-        let Some(first_old) = t.first_seg_id.as_ref() else {
-            continue;
-        };
-        let Some(first_new) = seg_id_remap.get(first_old) else {
-            continue;
-        };
-        let new_first_uuid = Uuid::parse_str(first_new).map_err(|e| {
-            AppError::Internal(format!("non-UUID in segment id mapping {first_new}: {e}"))
-        })?;
-        let new_trip_id = derive_trip_id(new_first_uuid).to_string();
-        if new_trip_id == t.id {
+    // From every clip and not only from the trips, because a trip that was
+    // merged into another only lives on in `manual_trip_merges`.
+    let mut trip_id_remap: HashMap<String, String> = seg_id_remap
+        .iter()
+        .filter_map(|(old, new)| Some((trip_of(old)?, trip_of(new)?)))
+        .collect();
+    // If the clip that gave a trip its id is gone, the trip gets the id of the
+    // first one left, as a scan would do. Not if that one starts a trip that
+    // was merged into this one, because then the merge keeps them together.
+    for (trip, clip) in &first_clips {
+        let merged = trip_of(clip).is_some_and(|own| merges.contains_key(&own));
+        if trip_id_remap.contains_key(trip) || merged {
             continue;
         }
-        trip_id_remap.insert(t.id.clone(), new_trip_id);
+        if let Some(new) = seg_id_remap.get(clip).and_then(|new| trip_of(new)) {
+            trip_id_remap.insert(trip.clone(), new);
+        }
     }
 
-    if seg_id_remap.is_empty() && trip_id_remap.is_empty() {
+    if seg_id_remap.is_empty() {
         return Ok(0);
     }
 
@@ -793,5 +824,60 @@ mod tests {
         assert_eq!(count(&c, "SELECT COUNT(*) FROM segments WHERE master_path = 'Videos/clip_F.MP4'"), 1);
         assert_eq!(count(&c, "SELECT COUNT(*) FROM tags t JOIN segments s ON s.id = t.segment_id"), 1);
         assert_eq!(count(&c, "SELECT COUNT(*) FROM trip_gps g JOIN trips t ON t.id = g.trip_id"), 1);
+    }
+
+    /// A 0.3.x library of a Wolf Box whose rear camera started both clips a
+    /// second before the front one, so the clips' ids come from the rear file.
+    /// The user tagged both and merged the two trips, which only leaves the
+    /// other trip's id in `manual_trip_merges`.
+    #[test]
+    fn clips_another_camera_started_keep_their_tags_and_merge() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = dunce::canonicalize(tmp.path()).unwrap().join("lib");
+        let videos = lib.join("Videos");
+        std::fs::create_dir_all(&videos).unwrap();
+        let app = tmp.path().join("appdata");
+        std::fs::create_dir_all(&app).unwrap();
+        for name in ["100001_00_F", "100000_00_R", "110001_00_F", "110000_00_R"] {
+            std::fs::write(videos.join(format!("2026_01_02_{name}.MP4")), b"").unwrap();
+        }
+        let old = db::open_at_path(&app.join("tripviewer.db"), &lib).unwrap();
+        let mut trips = Vec::new();
+        for hour in [10, 11] {
+            let start = chrono::NaiveDate::from_ymd_opt(2026, 1, 2).unwrap().and_hms_opt(hour, 0, 0).unwrap();
+            let path = |file: &str| videos.join(format!("2026_01_02_{hour}{file}.MP4")).to_string_lossy().into_owned();
+            let clip = derive_segment_id(&path("0000_00_R"), start);
+            trips.push(derive_trip_id(clip).to_string());
+            let c = old.lock().unwrap();
+            c.execute(
+                "INSERT INTO segments (id, trip_id, start_time_ms, duration_s, master_path, last_seen_ms)
+                 VALUES (?1, ?2, ?3, 60.0, ?4, 0)",
+                params![clip.to_string(), trips[0], start.and_utc().timestamp_millis(), path("0001_00_F")],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO tags (segment_id, name, category, source, created_ms) VALUES (?1, 'keep', 'user', 'user', 0)",
+                [clip.to_string()],
+            )
+            .unwrap();
+        }
+        {
+            let c = old.lock().unwrap();
+            c.execute("INSERT INTO trips (id, start_time_ms, end_time_ms, last_seen_ms) VALUES (?1, 1000, 2000, 0)", [&trips[0]])
+                .unwrap();
+            c.execute("INSERT INTO manual_trip_merges VALUES (?1, ?2, 0)", params![trips[1], trips[0]]).unwrap();
+        }
+        drop(old);
+
+        let settings = AppSettingsHandle::load(&app);
+        assert!(matches!(run_if_needed(&app, &settings).unwrap(), MigrationOutcome::Migrated { .. }));
+        let h = db::open(&lib).unwrap();
+        rebuild_for_cross_os(&h, &settings).unwrap();
+        let found = crate::scan::scan_folder_sync(&lib, &lib).unwrap().trips;
+        assert_eq!(found.len(), 2, "apart, until merges are applied");
+        let mut c = h.lock().unwrap();
+        db::segments::persist_and_gc(&mut c, &found, 5000, &lib).unwrap();
+        assert_eq!(count(&c, "SELECT COUNT(*) FROM tags t JOIN segments s ON s.id = t.segment_id"), 2);
+        assert_eq!(count(&c, "SELECT COUNT(DISTINCT trip_id) FROM segments"), 1);
     }
 }

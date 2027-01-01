@@ -121,4 +121,5 @@ So nobody looks for these again. They affect v0.9.1 and earlier:
 - Merging with "Discard all" and rebuilding could destroy the only copy of deleted originals, if only some of a trip's originals were deleted
 - The "Merge complete" summary never appeared
 - The Miltona "Export GPS debug" button always failed
+- Updating from 0.2 or 0.3 lost the tags of every clip that wasn't started by the front camera, and undid merges by hand. Installing the fix doesn't bring them back for people who already updated with 0.4.2 to 0.9.1, but the old database is still in the app's data folder, as `tripviewer-before-0.4.db`
 - Import progress window that never closes after a very quick import (4d5f3cf)
