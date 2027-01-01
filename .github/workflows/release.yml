@@ -31,7 +31,9 @@ jobs:
 
       - name: Install Linux system dependencies
         if: matrix.platform == 'ubuntu-22.04'
-        run: bash scripts/ci-linux-deps.sh
+        run: |
+          bash scripts/ci-linux-deps.sh
+          bash scripts/ci-libpulse.sh
 
       - run: npm ci
 

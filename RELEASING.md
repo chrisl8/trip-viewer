@@ -246,6 +246,8 @@ The NSIS installer should be ~3-6 MB. If it's much larger, check that `bundle.ta
 
 The Ubuntu job in `.github/workflows/release.yml` runs `scripts/ci-linux-deps.sh`, which installs `webkit2gtk-4.1`, `gstreamer1.0-libav`, `gstreamer1.0-plugins-bad`, and the rest of Tauri's Linux build deps before running `tauri-action`. If the build fails during system-dep install, check whether the base Ubuntu image version still ships WebKit2GTK 4.1 — Tauri v2 needs 4.1, not the older 4.0. As of this release we target `ubuntu-22.04`.
 
+`scripts/ci-libpulse.sh` then builds a newer PulseAudio library for the AppImage, and downloads its source from freedesktop.org. If that site is down, run the job again later. Don't leave the step out: without it, the first video stands still after Play.
+
 ### AppImage won't start on user's machine
 
 If a user reports the AppImage exits immediately or complains about missing libraries, the most common causes are:

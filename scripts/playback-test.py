@@ -30,7 +30,6 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 from real_app import (  # noqa: E402
-    DRIVER,
     WAYLAND,
     Browser,
     build,
@@ -59,9 +58,11 @@ MAX_APART_S = 0.7
 # the app moves it back, even on an idle computer. That is a known problem of
 # the app, so it only fails here, at full speed, if it lasts longer than this.
 MAX_TIME_APART_S = 3
-# From clicking Play to the first movement. An AppImage takes 4-6 s, which is a
-# known problem (see KNOWN_BUGS.md). DRIVER is only set for an AppImage.
-MAX_START_S = 9 if DRIVER in os.environ else 3
+# From clicking Play to the first movement. Play is clicked TRIP_SHOWN_S after the
+# trip, which must be longer: an old sound library in the AppImage made the first
+# video stand still for just as long (see ci-libpulse.sh).
+MAX_START_S = 3
+TRIP_SHOWN_S = 4
 # For each camera while measuring. Normal are 2 requests and 80 MB. When WebKit
 # copied whole clips (see loadVideo in videoLifecycle.ts), a jump took up to 22
 # requests and 650 MB, and the Wolf Box bug 67-78 requests.
@@ -337,7 +338,7 @@ def play_through(app):
                 time.sleep(1)
 
         browser.button(TRIP)
-        time.sleep(4)
+        time.sleep(TRIP_SHOWN_S)
         browser.click(PLAY)
         if not slow:
             clicked = time.monotonic()

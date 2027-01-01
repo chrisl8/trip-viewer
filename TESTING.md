@@ -44,7 +44,7 @@ CI uses the newest Rust, which can have new warnings. Run `rustup update` if it 
 | `migration_v2.rs`, `restore_lost.rs`, `db/`, `scan/`, `paths.rs`, `app_settings.rs`, `startup.rs`, `model.rs` | `python3 scripts/update-test.py`, about a minute |
 | `src/engine/`, `src/components/video/`, `video_server.rs`, `hidden_tracks.rs`, `test_disk.rs` | `python3 scripts/playback-test.py`, about 7 minutes |
 | `db/segments.rs`, `db/trip_changes.rs`, `trips/merge.rs`, `tags/commands.rs` | `RESCAN_SEEDS=5000 cargo test --manifest-path src-tauri/Cargo.toml random_changes`, about 40 seconds |
-| `flatpak/`, `flatpak.rs`, `outside_program.rs`, `linux_media_env.rs`, `video_display.rs`, the `bundle` part of `tauri.conf.json` | Build both with `bash scripts/build-appimage.sh` and `bash flatpak/build.sh`, then `python3 scripts/package-test.py <both files>` |
+| `flatpak/`, `flatpak.rs`, `outside_program.rs`, `linux_media_env.rs`, `video_display.rs`, the `bundle` part of `tauri.conf.json`, `scripts/ci-linux-deps.sh`, `scripts/ci-libpulse.sh` | Build both with `bash scripts/build-appimage.sh` and `bash flatpak/build.sh`, then `python3 scripts/package-test.py <both files>` |
 | `repair.rs`, `avi.rs`, or ffmpeg commands in `timelapse/` and `trips/merge.rs` | Their ignored tests with real files. The comment on each test says what it needs |
 
 Only Markdown changed? Then none of this is needed.

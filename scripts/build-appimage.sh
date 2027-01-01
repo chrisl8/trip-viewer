@@ -19,6 +19,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # What GitHub's machines have already.
 RUN apt-get update && apt-get install -y sudo curl wget git ca-certificates xdg-utils desktop-file-utils patchelf
 RUN bash /scripts/ci-linux-deps.sh
+RUN bash /scripts/ci-libpulse.sh
 RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
 IMAGE
 

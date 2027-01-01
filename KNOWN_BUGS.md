@@ -2,7 +2,7 @@
 
 Every bug we know of that isn't fixed, in the order to fix them. Last checked against the code on 2026-12-31 (`4d5f3cf`). Features and bigger playback work are in [ROADMAP.md](ROADMAP.md).
 
-When you fix one, delete its entry and say so in the commit. Add new ones here, not in a separate list. Don't renumber: other notes may point to the numbers. Numbers 2 to 5, 7, 14 and 23 are fixed.
+When you fix one, delete its entry and say so in the commit. Add new ones here, not in a separate list. Don't renumber: other notes may point to the numbers. Numbers 2 to 5, 7, 14, 21 and 23 are fixed.
 
 **How sure we are** is part of each entry: *reproduced* means it was seen here, *from the code* means nobody has triggered it yet, *reported* means only a user has seen it.
 
@@ -77,11 +77,6 @@ Work on 6 and 8 together, because they probably affect each other. This is step 
 ### 20. Upgrading Tauri doesn't start the updater check
 - **What happens:** `verify-dry-run.yml` doesn't watch `package-lock.json`, so after an upgrade it has to be started by hand.
 
-### 21. The AppImage needs 4 seconds to start playing the first trip (issue #30, F06)
-- **What happens:** after Play, nothing moves for about 4 s, and nothing says why. Later starts and jumps are quick. The Flatpak and a debug build take 0.3 s or less.
-- **How sure:** reproduced every time with `python3 scripts/playback-test.py --app <AppImage> --only "full speed"`, which prints the time. Marcus-P reported it too. The cause is unknown.
-- **After fixing:** lower `MAX_START_S` in `scripts/playback-test.py`.
-
 ### 22. The Flatpak crashes if the desktop can't pass on the file you chose
 - **What happens:** after choosing a file or folder, the app quits. The dialog library (`rfd` 0.16, `get_result` in its GTK part) reads a file name that isn't there.
 - **How sure:** reproduced only in a sandbox without the desktop's document portal. A normal desktop has one.
@@ -106,4 +101,6 @@ Work on 6 and 8 together, because they probably affect each other. This is step 
 
 ## Fixed on `main`, not released yet
 
-Nothing. Everything that was listed here is in v0.10.1.
+They affect v0.10.1 and earlier:
+
+- In the AppImage, the first video after a launch stood still for as long as the user had waited before clicking Play. Its PulseAudio library from Ubuntu 22.04 reported the wrong time on computers with PipeWire, and the cameras take their time from the sound. Now it carries PulseAudio 17 (`scripts/ci-libpulse.sh`).
