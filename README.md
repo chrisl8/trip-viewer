@@ -12,7 +12,7 @@ Trip Viewer plays back footage from dashcams with one to four camera channels, k
 
 Hardware video decoding keeps playback smooth even at high resolution, and Trip Viewer runs as a lightweight native app on Windows, macOS, and Linux (~3 MB installer on Windows, signed DMG on macOS, Flatpak or AppImage on Linux).
 
-**Built by [@chrisl8](https://github.com/chrisl8) and [contributors](#contributors):** [@Marcus-P](https://github.com/Marcus-P), [@Gbilato](https://github.com/Gbilato), [@gubiq](https://github.com/gubiq) and [@alinnastac](https://github.com/alinnastac), with [samples, testing and ideas](#samples-testing-and-ideas) from many others.
+**Built by [@chrisl8](https://github.com/chrisl8) and [contributors](#contributors):** [@Marcus-P](https://github.com/Marcus-P), [@snipeTR](https://github.com/snipeTR), [@Gbilato](https://github.com/Gbilato), [@gubiq](https://github.com/gubiq) and [@alinnastac](https://github.com/alinnastac), with [samples, testing and ideas](#samples-testing-and-ideas) from many others.
 
 ![Trip Viewer screenshot showing 3-channel synchronized playback with GPS map](screenshot.png)
 
@@ -116,7 +116,8 @@ If your dashcam uses a different naming convention, [open an issue](https://gith
 
 Trip Viewer is better because of the people who have given their time and code to it. Thank you!
 
-- **[@Marcus-P](https://github.com/Marcus-P)** — VIOFO camera support, clicking the route to jump there, smoother jumps between clips, faster library scans, zooming in on paused video, more reliable playback, safer saved GPS routes, clearer event clips, and checking that an NVIDIA card can really encode before using it
+- **[@Marcus-P](https://github.com/Marcus-P)** — VIOFO camera support, clicking the route to jump there, smoother jumps between clips, faster library scans, zooming in on paused video, more reliable playback, safer saved GPS routes, clearer event clips, and making timelapses on NVIDIA, AMD and Intel graphics cards only after checking that they work
+- **[@snipeTR](https://github.com/snipeTR)** — importing only event clips, filtering trips by recording mode, GPS for the 70mai A810, and refusing imports that could damage a library on the card
 - **[@Gbilato](https://github.com/Gbilato)** — exporting a clip as one video with all its cameras, and 70mai T800 support, including GPS
 - **[@gubiq](https://github.com/gubiq)** — smoother video in the Linux AppImage, by using the computer's own video drivers
 - **[@alinnastac](https://github.com/alinnastac)** — the first version of VIOFO support, and testing it with an A129 Duo
@@ -132,9 +133,8 @@ Camera support depends on people sharing their clips, testing and explaining wha
 - **[@Adam368aol](https://github.com/Adam368aol)** — clips and testing for the Thinkware U3000 Pro and its GPS
 - **[@Volkor3-16](https://github.com/Volkor3-16)** — the first 70mai T800 sample and file details
 - **[@megrog2](https://github.com/megrog2)** — file details for the Wolfcam X5
-- **[@snipeTR](https://github.com/snipeTR)** — research into the 70mai A810's files and GPS log
 - **[@alex-noname](https://github.com/alex-noname)** — file details and early testing for the VIOFO A229 Pro
-- **[@supett](https://github.com/supett)** — untouched clips from the GM Surround Vision Recorder, details on how it stores them, and the idea for the surround view
+- **[@supett](https://github.com/supett)** — untouched clips from the GM Surround Vision Recorder, details on how it stores them, damaged recordings to test with, and the idea for the surround view
 - **[@KillerOfPie](https://github.com/KillerOfPie)** and **[@yotiko](https://github.com/yotiko)** — details, and some samples, for cameras we hope to support: the Rexing R4 and Garmin Tandem
 
 ## Built with AI
