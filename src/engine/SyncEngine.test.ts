@@ -690,6 +690,60 @@ describe("SyncEngine with a camera whose clip is shorter", () => {
   });
 });
 
+describe("SyncEngine when a restart of the master never finishes", () => {
+  beforeEach(() => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** Plays until the watchdog has restarted the stuck master. */
+  async function restartThatHangs() {
+    const master = new FakeVideo();
+    const slave = new FakeVideo();
+    const engine = engineFor(master, [slave]);
+    await engine.play();
+    const pending = deferredPlay(master);
+    master.play.mockClear();
+    while (master.play.mock.calls.length === 0) await vi.advanceTimersByTimeAsync(100);
+    return { master, slave, engine, pending };
+  }
+
+  it("restarts it again if it is still stuck", async () => {
+    const { master } = await restartThatHangs();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(master.play.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it("gives a slow restart time to finish", async () => {
+    const { master } = await restartThatHangs();
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(master.play).toHaveBeenCalledOnce();
+  });
+
+  it("matches the other cameras again if it plays after all", async () => {
+    const { master, slave } = await restartThatHangs();
+    slave.currentTime = 30;
+    for (let i = 0; i < 80; i++) {
+      master.currentTime += 0.1;
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(slave.currentTime).toBeLessThan(10);
+  });
+
+  it("stays stopped if the user pauses meanwhile", async () => {
+    const { master, slave, engine, pending } = await restartThatHangs();
+    engine.pause();
+    master.play.mockClear();
+    await vi.advanceTimersByTimeAsync(10_000);
+    pending.resolve();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(master.play).not.toHaveBeenCalled();
+    expect(master.paused && slave.paused).toBe(true);
+  });
+});
+
 describe("playback log", () => {
   it("shows a stuck camera, its restart, and the correction it causes", async () => {
     clearPlaybackLog();

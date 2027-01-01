@@ -55,6 +55,9 @@ const SKIP_DRIFT_CORRECTION =
 const WATCHDOG_INTERVAL_MS = 500;
 const WATCHDOG_STALL_MS = 1500;
 const WATCHDOG_COOLDOWN_MS = 1500;
+// Nothing else corrects playback while the master restarts. If that takes longer
+// than this, it may never finish, so everything goes on without it.
+const MAX_RESTART_MS = 5000;
 const ENABLE_STALL_WATCHDOG = SKIP_DRIFT_CORRECTION;
 
 // Coarse drift re-anchor for the same WebKit-based pipelines that need
@@ -568,6 +571,22 @@ export class SyncEngine {
     const isMaster = v === this.master;
     const generation = this.transportGeneration;
     const kickedAt = performance.now();
+    let over = false;
+    // Only once: a late end must not interfere with a newer restart.
+    const finish = () => {
+      clearTimeout(timer);
+      if (over) return;
+      over = true;
+      if (isMaster && generation === this.transportGeneration && !this.disposed) {
+        this.pauseIntentional = false;
+      }
+    };
+    const timer = setTimeout(() => {
+      if (generation === this.transportGeneration) {
+        logPlayback(`${label} restart still isn't finished after ${MAX_RESTART_MS} ms`);
+      }
+      finish();
+    }, MAX_RESTART_MS);
     if (isMaster) this.pauseIntentional = true;
     try {
       v.pause();
@@ -582,13 +601,7 @@ export class SyncEngine {
         logPlayback(
           `${label} restart finished after ${Math.round(performance.now() - kickedAt)} ms`,
         );
-        if (
-          isMaster &&
-          generation === this.transportGeneration &&
-          !this.disposed
-        ) {
-          this.pauseIntentional = false;
-        }
+        finish();
       });
   }
 

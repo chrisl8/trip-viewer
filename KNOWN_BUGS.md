@@ -2,7 +2,7 @@
 
 Every bug we know of that isn't fixed, in the order to fix them. Last checked against the code on 2026-12-31 (`4d5f3cf`). Features and bigger playback work are in [ROADMAP.md](ROADMAP.md).
 
-When you fix one, delete its entry and say so in the commit. Add new ones here, not in a separate list. Don't renumber: other notes may point to the numbers. Numbers 2 to 5 and 14 are fixed.
+When you fix one, delete its entry and say so in the commit. Add new ones here, not in a separate list. Don't renumber: other notes may point to the numbers. Numbers 2 to 5, 7 and 14 are fixed.
 
 **How sure we are** is part of each entry: *reproduced* means it was seen here, *from the code* means nobody has triggered it yet, *reported* means only a user has seen it.
 
@@ -15,21 +15,23 @@ When you fix one, delete its entry and say so in the commit. Add new ones here, 
 
 ## Second: playback
 
-Work on 6 to 8 together, because they probably affect each other. This is step 2 of the roadmap, and it doesn't wait for issue #30. Before each try, check that nothing is compiling (`pgrep rustc`), and repeat it at least 5 times. Seen on Linux with an RTX 3080 Ti, WebKitGTK 2.54.6 and GStreamer 1.28.10. Trip seconds are for the first trip of the `short-merge` footage.
+Work on 6, 23 and 8 together, because they probably affect each other. This is step 2 of the roadmap, and it doesn't wait for issue #30. Before each try, check that nothing is compiling (`pgrep rustc`), and repeat it at least 5 times. Seen on Linux with an RTX 3080 Ti, WebKitGTK 2.54.6 and GStreamer 1.28.10. Trip seconds are for the first trip of the `short-merge` footage.
 
 ### 6. After switching to 8x on a slow drive, Front stalls
-- **What happens:** Front stands still for about 1.5 s, the others got 0.9 s ahead and were moved back. Now they wait for Front instead. It recovers after 4-7 s.
-- **How sure:** reproduced in 2 of 2 early runs of `python3 scripts/playback-test.py --only "slow disk"`, step "switch to 8x". Later runs also needed 4-7 s, but their logs weren't kept. To see the log when the test passes, add `print(browser.details())` at the end of `play_through`.
+- **What happens:** Front stood still for about 1.5 s, and it took 4-7 s to recover.
+- **How sure:** probably fixed by the two changes to jumps listed at the end, but not proven. It was reproduced in 2 of 2 early runs of `python3 scripts/playback-test.py --only "slow disk"`, step "switch to 8x". On 2027-01-01, no camera stalled in 18 switches on that slow disk. With `ed46fd8`, from before those changes, Rear stalled for up to 1.5 s in 2 of 11, and Front never did.
+- **Next:** delete this if issue #30 doesn't show it in the next release.
 
-### 7. A restart of Front that never finishes turns off all recovery
-- **What happens:** the watchdog restarts a stuck Front by pausing and playing it. If that `play()` never finishes, the watchdog, drift correction and gap handling all stay off until the user acts.
-- **How sure:** from the code only. `kickStalled` in `SyncEngine.ts` sets `pauseIntentional` and clears it only when `play()` settles.
+### 23. A start that never finishes turns off all recovery
+- **What happens:** if Front's `play()` never finishes after Play or a jump, the watchdog and the correction of the other cameras stay off until the user acts.
+- **How sure:** from the code only. `play()` in `SyncEngine.ts` sets `startPending`, and clears it only when Front's `play()` settles. The same gap after a restart by the watchdog is fixed (`MAX_RESTART_MS`).
+- **Careful:** a start can take many seconds on a slow computer, and restarting it then makes it worse.
 
 ### 8. Front stalls, lost sync and a jumping GPS marker on a Linux laptop (issue #30, F12)
 - **What happens:** in the v0.9.1 Flatpak, Front stalls in Original, sync is lost at 8x and worse at 16x, and the GPS marker jumps back and forth. v0.7.0 played well there. The v0.9.1 AppImage is unusable at 8x and above, with "Video seek did not complete".
 - **How sure:** reported by Marcus-P (Intel graphics, 7.2 GB memory, USB hard drive). Not reproduced here, and the cause is unknown. Bug 6 looks similar, and so did 3 to 5, which are fixed.
 - **Idea for the marker (unproven):** `requestVideoFrameCallback` and `timeupdate` both write the playback time and can disagree. The log then says "Playback time went back".
-- **Next:** fix 6 and 7, release, then ask there for another try with "Copy playback details".
+- **Next:** release, then ask there for another try with "Copy playback details".
 
 ### 9. Half a second of black or frozen picture between clips (issue #30, F11)
 - **How sure:** reported by Marcus-P in the v0.9.1 Flatpak. It was 0.7-1.2 s before v0.9.1. Here the black part is gone.
@@ -105,3 +107,4 @@ They affect v0.10.0 and earlier:
 - After a jump, the cameras started one by one, and the app then moved the ones that were ahead or behind. On a slow computer such a move could take 10-15 s, and then needed another one. Now a jump starts all cameras together, and they wait for each other instead of being moved.
 - On Linux, the player copied each whole clip to `/var/tmp` while it played, as fast as it could. After a jump, a camera then stopped for 0.2-0.4 s although it had all the video it needed, and the others waited for it. Now it only reads a few seconds ahead.
 - On Linux, all cameras sometimes started again at 0:00 after a jump to the last seconds of a trip. With less than half a second left, it no longer starts to play and goes straight to the next clip, or stops.
+- On Linux and macOS, if Front got stuck and restarting it never finished, nothing corrected playback any more until the user paused or jumped. Now that goes on after 5 s, and Front can be restarted again.
