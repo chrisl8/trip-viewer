@@ -2,23 +2,16 @@
 
 Every bug we know of that isn't fixed, in the order to fix them. Last checked against the code on 2026-12-31 (`4d5f3cf`). Features and bigger playback work are in [ROADMAP.md](ROADMAP.md).
 
-When you fix one, delete its entry and say so in the commit. Add new ones here, not in a separate list. Don't renumber: other notes may point to the numbers.
+When you fix one, delete its entry and say so in the commit. Add new ones here, not in a separate list. Don't renumber: other notes may point to the numbers. Numbers 2 and 14 are fixed.
 
 **How sure we are** is part of each entry: *reproduced* means it was seen here, *from the code* means nobody has triggered it yet, *reported* means only a user has seen it.
 
-## First: lost data and lost warnings
+## First: lost data
 
-### 1. A trip loses its tags when its first clip is gone
-- **What happens:** a trip's id comes from its first clip. If that clip is missing at the next scan, the trip gets a new id. Its tags are deleted, or, if it has timelapses or a saved route, they all stay behind on an old entry without the remaining clips.
-- **How sure:** reproduced with a throwaway test of `persist_and_gc`, for a deleted clip and for a tombstone. Not tried in the app. What happens with timelapses or a route is from the code.
-- **Where:** `keep_ids` in `src-tauri/src/db/trip_changes.rs` only handles clips added in front, because it looks for the trip's original first clip.
-- **Careful:** a trip that really splits must not be joined again (test `a_trip_that_splits_is_not_joined_again`).
-
-### 2. The "Merge complete" summary never appears
-- **What happens:** the merge works, but the dialog just closes. The user never sees what has to be made again, whether the cleanup failed, or which clips' GPS couldn't be read.
-- **How sure:** reproduced, every time. Tick two trips, "Merge…", "Merge".
-- **Where:** `mergeMarkedTrips` in `src/state/store.ts` clears `selectedTripIds`, and `TripList.tsx` only shows the dialog while two trips are ticked (`showMergeDialog && canMerge`). The dialog also takes its trips from the selection.
-- **After fixing:** `merge_trips` in `scripts/library-test.py` has a comment where the summary should be checked.
+### 1. A timelapse can lose its protection or its place after all clips were gone
+- **What happens:** in two rare cases the library no longer knows which clips a timelapse shows. First, if all originals of a trip were deleted and *other* clips join that trip later, "Discard all" in a merge or a rebuild can drop the only copy of the deleted footage. Second, if a clip that a timelapse shows is deleted outside the app, in a trip without a saved route, or if a trip lost all its clips and one is imported again, video and timeline may not match.
+- **How sure:** reproduced with random histories in `src-tauri/src/db/rescan_tests.rs`, which leaves these cases out. Not seen in the app.
+- **Where:** `may_hold_only_copy` in `timelapse/coverage.rs` compares lengths, because the rows of deleted clips go away with the last original. A fix needs the database to remember which clips a timelapse shows.
 
 ## Second: playback
 
@@ -82,9 +75,6 @@ Work on 3 to 8 together, because they probably affect each other. This is step 2
 
 ## Fourth: small things, mostly quick
 
-### 14. The Miltona "Export GPS debug" button always fails
-- **How sure:** from the code. The button in `MapPanel.tsx` calls `dump_miltona_gps_debug`, which isn't registered in `src-tauri/src/lib.rs`. Register it, or remove both if nobody needs it any more.
-
 ### 15. Folder import refusals start with "internal error:"
 - **How sure:** reproduced. Choosing the library itself, for example, is an ordinary mistake and not an internal error. SD imports already have their own messages (`AppError::LibraryOnCard`); do the same for the folder checks in `src-tauri/src/import/mod.rs`.
 
@@ -126,5 +116,9 @@ So nobody looks for these again. They affect v0.9.1 and earlier:
 - Short rear clips restarting at 0:00 (1680fbe)
 - Much too short videos from damaged GM recordings, and making them again (b949f28, 066af59). supett (#7) is waiting for this release.
 - Black Flatpak window on computers with web fonts (951c0bc)
-- Tags lost when earlier clips of a trip are imported (34fa8e7)
+- Trips that came apart when earlier clips were imported, leaving their timelapses behind (34fa8e7)
+- The same when a trip's first clip was deleted, which also undid merges by hand
+- Merging with "Discard all" and rebuilding could destroy the only copy of deleted originals, if only some of a trip's originals were deleted
+- The "Merge complete" summary never appeared
+- The Miltona "Export GPS debug" button always failed
 - Import progress window that never closes after a very quick import (4d5f3cf)

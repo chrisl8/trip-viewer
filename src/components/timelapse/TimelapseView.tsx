@@ -93,7 +93,7 @@ const SCOPE_OPTIONS: {
   {
     value: "rebuildAll",
     label: "Rebuild all",
-    hint: "Re-encode everything the pickers above select, even if already done.",
+    hint: "Re-encode everything the pickers above select, even if already done. Finished timelapses of trips with deleted originals are kept, because they may be the only copy.",
   },
 ];
 
@@ -101,7 +101,8 @@ const SCOPE_OPTIONS: {
 const NOTHING_TO_ENCODE: Record<TimelapseJobScope, string> = {
   newOnly: "Nothing new or unfinished to encode in this selection.",
   failedOnly: "No failed timelapses to retry in this selection.",
-  rebuildAll: "Nothing to rebuild: no original clips in this selection.",
+  rebuildAll:
+    "Nothing to rebuild: the original clips in this selection are gone, or some of them are and the finished timelapses may be the only copy.",
 };
 
 function formatDurationShort(ms: number): string {

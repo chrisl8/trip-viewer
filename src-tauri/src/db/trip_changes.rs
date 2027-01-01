@@ -1,11 +1,13 @@
-//! Keeps what belongs to a trip when a scan finds more of its clips.
+//! Keeps what belongs to a trip when its clips change.
 //!
 //! A trip's id comes from its first clip. When earlier clips turn up, for
 //! example because only a drive's events were imported at first and the rest
 //! later, the same trip gets a new id. Clips that fill the gaps can also join
 //! several trips into one. Left alone, the tags would be deleted, and the
-//! timelapses and saved route would stay behind on an entry without clips. So:
+//! timelapses and saved route would stay behind on an entry without clips. The
+//! same happens when a trip's first clip is deleted. So:
 //!
+//! 0. `hand_on_ids`: when the first clip goes, the next one stands for the trip.
 //! 1. `keep_ids`: a trip that only gained earlier clips keeps its old id.
 //! 2. `absorb_joined_trips`: a trip that became part of another hands over its
 //!    tags, route and, if the other has none, its timelapses.
@@ -80,6 +82,57 @@ impl Before {
     }
 }
 
+/// Call before removing the rows of these clips, in the same transaction. Their
+/// files are already gone, so a problem here is only logged.
+pub(crate) fn before_removing(conn: &Connection, clip_ids: &[String]) {
+    let gone: HashSet<&str> = clip_ids.iter().map(String::as_str).collect();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let done = load_clips(conn)
+        .and_then(|clips| hand_on_ids(conn, &clips, |id| !gone.contains(id), now_ms));
+    if let Err(e) = done {
+        eprintln!("[trips] the rest of a trip may get a new id: {e}");
+    }
+}
+
+/// A drive's first clip gives its trip the id, or says which trip it was
+/// merged into by hand. If that clip goes, let the next one that stays say
+/// the same. Otherwise the rest would become a new trip at the next scan, and
+/// leave its timelapses, route and merges behind.
+fn hand_on_ids(
+    conn: &Connection,
+    clips: &Clips,
+    stays: impl Fn(&str) -> bool,
+    now_ms: i64,
+) -> Result<(), AppError> {
+    let mut merges = crate::db::manual_trip_merges::list_merges(conn)?;
+    for (trip, clips) in clips {
+        for (i, clip) in clips.iter().enumerate() {
+            let Some(own) = own_trip_id(&clip.id) else { continue };
+            let speaks = own == *trip || merges.get(&own) == Some(trip);
+            if !speaks || stays(&clip.id) {
+                continue;
+            }
+            let next = clips[i + 1..].iter().find(|c| stays(&c.id));
+            let Some(next) = next.and_then(|c| own_trip_id(&c.id)) else { continue };
+            if next == *trip || merges.get(&next) == Some(trip) {
+                continue;
+            }
+            crate::db::manual_trip_merges::insert_merge(conn, parse(trip)?, parse(&next)?, now_ms)?;
+            merges.insert(next, trip.clone());
+        }
+    }
+    Ok(())
+}
+
+fn parse(id: &str) -> Result<Uuid, AppError> {
+    Uuid::parse_str(id).map_err(|e| AppError::Internal(format!("invalid uuid {id}: {e}")))
+}
+
+/// The id of a trip that starts with this clip.
+fn own_trip_id(clip_id: &str) -> Option<String> {
+    Some(derive_trip_id(Uuid::parse_str(clip_id).ok()?).to_string())
+}
+
 fn finished_timelapses(conn: &Connection, trip_id: &str) -> Result<i64, AppError> {
     Ok(conn.query_row(
         "SELECT COUNT(*) FROM timelapse_jobs WHERE trip_id = ?1 AND status = ?2",
@@ -98,6 +151,9 @@ pub(super) fn keep_ids(
     trips: &[Trip],
     now_ms: i64,
 ) -> Result<(), AppError> {
+    let clips: HashSet<String> =
+        trips.iter().flat_map(|t| t.segments.iter().map(|s| s.id.to_string())).collect();
+    hand_on_ids(conn, &before.clips, |id| clips.contains(id), now_ms)?;
     let merges = crate::db::manual_trip_merges::list_merges(conn)?;
     let found: HashSet<String> = trips.iter().map(|t| t.id.to_string()).collect();
     for trip in trips {
@@ -126,9 +182,7 @@ pub(super) fn keep_ids(
             }
         }
         if let Some((_, old)) = best {
-            let old = Uuid::parse_str(&old)
-                .map_err(|e| AppError::Internal(format!("invalid trip uuid {old}: {e}")))?;
-            crate::db::manual_trip_merges::insert_merge(conn, old, trip.id, now_ms)?;
+            crate::db::manual_trip_merges::insert_merge(conn, parse(&old)?, trip.id, now_ms)?;
         }
     }
     Ok(())
@@ -233,12 +287,12 @@ struct Moves(Vec<Move>);
 struct Move {
     from: f64,
     to: f64,
-    by: f64,
+    /// `None` if the clip is no longer in the trip.
+    by: Option<f64>,
 }
 
 impl Moves {
-    /// `None` if a clip is no longer in the trip. Then nothing can be moved
-    /// safely.
+    /// `None` if none of the clips are in the trip any more.
     fn between(old: &[Clip], new: &[Clip]) -> Option<Self> {
         let mut start = 0.0;
         let mut now: HashMap<&str, f64> = HashMap::new();
@@ -249,40 +303,48 @@ impl Moves {
         let mut moves: Vec<Move> = Vec::new();
         let mut from = 0.0;
         for clip in old {
-            let by = now.get(clip.id.as_str())? - from;
+            let by = now.get(clip.id.as_str()).map(|now| now - from);
             let to = from + clip.duration_s;
             match moves.last_mut() {
-                Some(last) if (last.by - by).abs() < 1e-6 => last.to = to,
+                Some(last) if same(last.by, by) => last.to = to,
                 _ => moves.push(Move { from, to, by }),
             }
             from = to;
         }
         // Rounding can put the end of a timelapse just past the last clip.
         moves.last_mut()?.to = f64::INFINITY;
-        Some(Self(moves))
+        moves.iter().any(|m| m.by.is_some()).then_some(Self(moves))
     }
 
     fn is_empty(&self) -> bool {
-        self.0.iter().all(|m| m.by.abs() < 1e-6)
+        self.0.iter().all(|m| same(m.by, Some(0.0)))
+    }
+
+    fn all_clips_stayed(&self) -> bool {
+        self.0.iter().all(|m| m.by.is_some())
     }
 
     /// Cuts the curve where clips were added in between. The parts keep their
-    /// order, length and speed, so they still match the video file.
-    fn curve(&self, curve: &[CurveSegment]) -> Vec<CurveSegment> {
+    /// order, length and speed, so they still match the video file. `None` if
+    /// it shows a clip that is no longer in the trip.
+    fn curve(&self, curve: &[CurveSegment]) -> Option<Vec<CurveSegment>> {
         let mut out = Vec::new();
         for part in curve {
             for m in &self.0 {
                 let (start, end) = (part.concat_start.max(m.from), part.concat_end.min(m.to));
-                if end > start {
-                    out.push(CurveSegment {
-                        concat_start: start + m.by,
-                        concat_end: end + m.by,
-                        rate: part.rate,
-                    });
+                // A sliver from rounding doesn't count as showing a clip.
+                if end <= start || (m.by.is_none() && end - start < TOLERANCE_S) {
+                    continue;
                 }
+                let by = m.by?;
+                out.push(CurveSegment {
+                    concat_start: start + by,
+                    concat_end: end + by,
+                    rate: part.rate,
+                });
             }
         }
-        out
+        Some(out)
     }
 
     fn points(&self, points: Vec<GpsPoint>) -> Vec<GpsPoint> {
@@ -290,9 +352,16 @@ impl Moves {
             .into_iter()
             .filter_map(|p| {
                 let m = self.0.iter().find(|m| p.t_offset_s <= m.to)?;
-                Some(GpsPoint { t_offset_s: p.t_offset_s + m.by, ..p })
+                Some(GpsPoint { t_offset_s: p.t_offset_s + m.by?, ..p })
             })
             .collect()
+    }
+}
+
+fn same(a: Option<f64>, b: Option<f64>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => (a - b).abs() < 1e-6,
+        (a, b) => a.is_none() && b.is_none(),
     }
 }
 
@@ -316,7 +385,8 @@ pub(super) fn realign(
         }
 
         let routes = absorbed.routes.get(&id);
-        let own = moves_from(&id);
+        // A route is only moved as a whole.
+        let own = moves_from(&id).filter(Moves::all_clips_stayed);
         if routes.is_none() && own.as_ref().is_none_or(Moves::is_empty) {
             continue;
         }
@@ -332,7 +402,7 @@ pub(super) fn realign(
             (saved, _) => saved.unwrap_or_default(),
         };
         for (old, route) in routes.into_iter().flatten() {
-            if let Some(moves) = moves_from(old) {
+            if let Some(moves) = moves_from(old).filter(Moves::all_clips_stayed) {
                 points.extend(moves.points(route.clone()));
             }
         }
@@ -353,10 +423,11 @@ fn move_curves(conn: &Connection, trip_id: &str, moves: &Moves) -> Result<(), Ap
         .collect::<Result<_, _>>()?;
     for (tier, channel, json) in jobs {
         let Some(curve) = deserialize_curve(&json) else { continue };
+        let Some(curve) = moves.curve(&curve) else { continue };
         conn.execute(
             "UPDATE timelapse_jobs SET speed_curve_json = ?4
              WHERE trip_id = ?1 AND tier = ?2 AND channel = ?3",
-            params![trip_id, tier, channel, serialize_curve(&moves.curve(&curve))],
+            params![trip_id, tier, channel, serialize_curve(&curve)],
         )?;
     }
     Ok(())
@@ -563,6 +634,20 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_that_leaves_closes_the_gap_in_the_timelapse() {
+        let lib = Library::new();
+        let id = lib.scan(&[&[A, C]]).remove(0);
+        lib.timelapse(&id, "F", &[(0.0, 240.0, 8)]);
+        lib.scan(&[&[A, B, C]]);
+        lib.scan(&[&[A, C]]);
+        let whole = [(0.0, 180.0, 8), (180.0, 240.0, 8)];
+        assert_eq!(lib.timelapses()[0].2, whole);
+        // It shows this one, so its place can't be worked out.
+        lib.scan(&[&[C]]);
+        assert_eq!(lib.timelapses()[0].2, whole);
+    }
+
+    #[test]
     fn trips_that_become_one_combine_their_tags_and_routes() {
         let lib = Library::new();
         let ids = lib.scan(&[&[B], &[E]]);
@@ -643,6 +728,50 @@ mod tests {
                 assert_eq!(lib.tags(&now[0]), ["crash"]);
             }
         }
+    }
+
+    #[test]
+    fn a_trip_without_its_first_clip_is_still_the_same_trip() {
+        // Deleted in the app, which keeps a row if there is a timelapse.
+        for timelapse in [true, false] {
+            let lib = Library::new();
+            let old = lib.scan(&[&[A, B, C, D]]).remove(0);
+            if timelapse {
+                lib.timelapse(&old, "F", &[(0.0, 480.0, 8)]);
+            }
+            for (gone, left) in [(A, &[B, C, D][..]), (B, &[C, D])] {
+                let id = trip(lib.dir.path(), &[gone]).segments[0].id.to_string();
+                {
+                    let conn = lib.db.lock().unwrap();
+                    before_removing(&conn, std::slice::from_ref(&id));
+                    let sql = if timelapse {
+                        "UPDATE segments SET is_tombstone = 1, master_path = '' WHERE id = ?1"
+                    } else {
+                        "DELETE FROM segments WHERE id = ?1"
+                    };
+                    assert_eq!(conn.execute(sql, [&id]).unwrap(), 1);
+                }
+                assert_eq!(lib.scan(&[left]), [old.as_str()]);
+            }
+            assert_eq!(lib.count("SELECT COUNT(*) FROM trips"), 1);
+            if timelapse {
+                assert_eq!(lib.timelapses()[0].2, [(0.0, 480.0, 8)]);
+            }
+            // And when the clips come back.
+            assert_eq!(lib.scan(&[&[A, B, C, D]]), [old.as_str()]);
+        }
+    }
+
+    #[test]
+    fn a_trip_merged_by_hand_stays_together_without_its_first_clips() {
+        let (x, y): ((i64, f64), (i64, f64)) = ((9000, 60.0), (9060, 60.0));
+        let lib = Library::new();
+        let ids = lib.scan(&[&[A, B], &[x, y]]);
+        let id = |i: usize| Uuid::parse_str(&ids[i]).unwrap();
+        crate::db::manual_trip_merges::insert_merge(&lib.db.lock().unwrap(), id(0), id(1), 0).unwrap();
+        lib.scan(&[&[A, B], &[x, y]]);
+        // Removed outside the app, so only the scan notices.
+        assert_eq!(lib.scan(&[&[B], &[y]]), [ids[0].as_str()]);
     }
 
     #[test]

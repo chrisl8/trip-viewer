@@ -1362,6 +1362,11 @@ fn should_enqueue(
         (JobScope::NewOnly, Some(row)) => row.status != db::timelapse_jobs::STATUS_DONE,
         (JobScope::FailedOnly, Some(row)) => row.status == db::timelapse_jobs::STATUS_FAILED,
         (JobScope::FailedOnly, None) => false,
+        // A finished one may be the only copy of originals that were deleted.
+        // Encoding it again from what is left would lose them.
+        (JobScope::RebuildAll, Some(row)) if row.status == db::timelapse_jobs::STATUS_DONE => {
+            !crate::timelapse::coverage::may_hold_only_copy(&conn, trip_id)?
+        }
         (JobScope::RebuildAll, _) => true,
     })
 }
@@ -2046,6 +2051,25 @@ printf 'software output' > "$output"
         .unwrap();
         assert_eq!(work.len(), 1);
         assert_eq!(work[0].trip_id, trip_id);
+
+        // Once an original is deleted, a finished timelapse is kept, and only
+        // what isn't finished is made.
+        {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO segments (id, trip_id, start_time_ms, duration_s, master_path,
+                    is_event, camera_kind, gps_supported, last_seen_ms, is_tombstone)
+                 VALUES ('seg-gone', ?1, 0, 60.0, '', 0, 'wolfbox', 1, 0, 1)",
+                params![trip_id],
+            )
+            .unwrap();
+            conn.execute("UPDATE timelapse_jobs SET status = 'done'", []).unwrap();
+        }
+        let tiers = [Tier::Tier8x, Tier::Tier16x];
+        let work =
+            build_work_list(&db, None, &tiers, &[Channel::Front], JobScope::RebuildAll).unwrap();
+        assert_eq!(work.len(), 1);
+        assert_eq!(work[0].tier, Tier::Tier16x);
 
         let _ = fs::remove_dir_all(&scan_dir);
     }

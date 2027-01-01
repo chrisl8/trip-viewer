@@ -11,6 +11,8 @@ import type { Trip } from "../../types/model";
 import { formatBytes, formatTripStart } from "../../utils/format";
 
 interface Props {
+  /** The trips as they were when the dialog opened. Merging unticks them and
+   *  removes all but one from the list, and the result still has to show. */
   marked: Trip[];
   onClose: () => void;
 }
@@ -52,7 +54,7 @@ export function MergeTripsDialog({ marked, onClose }: Props) {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    void assessMergeMarked()
+    void assessMergeMarked(marked)
       .then((a) => {
         if (cancelled) return;
         setAssessment(a);
@@ -66,7 +68,7 @@ export function MergeTripsDialog({ marked, onClose }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [assessMergeMarked]);
+  }, [assessMergeMarked, marked]);
 
   // Sorted earliest-first so the user sees which trip becomes the
   // primary (it's the first row in this list). The store action uses
@@ -111,7 +113,7 @@ export function MergeTripsDialog({ marked, onClose }: Props) {
           ? assessment.tuples.length
           : assessment.tuples.filter((t) => t.status === "partialOutputs")
               .length;
-      const report = await mergeMarkedTrips(effective);
+      const report = await mergeMarkedTrips(marked, effective);
       setResult({ report, rebuildCount });
       setBusy(false);
     } catch (e) {
@@ -173,7 +175,7 @@ export function MergeTripsDialog({ marked, onClose }: Props) {
                   <span className="font-medium">
                     {trip ? formatTripStart(trip.startTime) : tripId}
                   </span>{" "}
-                  — originals already deleted; {tupleCount}{" "}
+                  — some or all originals are deleted; {tupleCount}{" "}
                   {tupleCount === 1 ? "render is" : "renders are"} the only
                   remaining copy and can&apos;t be rebuilt.
                 </li>

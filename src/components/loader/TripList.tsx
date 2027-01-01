@@ -106,7 +106,7 @@ export function TripList() {
     setFilterArchive(archiveRoot);
     setModeFilter("all");
   }
-  const [showMergeDialog, setShowMergeDialog] = useState(false);
+  const [merging, setMerging] = useState<Trip[] | null>(null);
   const [deleting, setDeleting] = useState<{
     kind: "trips" | "originals";
     trips: Trip[];
@@ -282,7 +282,7 @@ export function TripList() {
           </div>
           <div className="mt-1.5 flex flex-wrap gap-1.5">
             <button
-              onClick={() => setShowMergeDialog(true)}
+              onClick={() => setMerging(selectedTrips)}
               disabled={!canMerge}
               className={clsx(
                 "rounded px-2 py-0.5 font-medium",
@@ -431,10 +431,10 @@ export function TripList() {
         })}
       </ul>
 
-      {showMergeDialog && canMerge && (
+      {merging && (
         <MergeTripsDialog
-          marked={selectedTrips}
-          onClose={() => setShowMergeDialog(false)}
+          marked={merging}
+          onClose={() => setMerging(null)}
         />
       )}
       {deleting && (

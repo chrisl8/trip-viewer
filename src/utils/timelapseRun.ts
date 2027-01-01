@@ -77,6 +77,20 @@ export function tripRunAction(
           scope: "newOnly",
         };
   }
+  // The app never replaces these, so don't offer it.
+  if (done > 0 && trip.segments.some((s) => s.isTombstone)) {
+    return done < statuses.length
+      ? {
+          label: "Create missing",
+          hint: "Some original clips of this trip are deleted, so its finished timelapses are kept. This creates the others from the clips that are left.",
+          scope: "newOnly",
+        }
+      : {
+          label: "Rebuild",
+          hint: "Some original clips of this trip are deleted. Its timelapses may be the only copy, so they can't be rebuilt.",
+          scope: null,
+        };
+  }
   return {
     label: "Rebuild",
     hint: "Encode all selected timelapses of this trip again, including finished ones",

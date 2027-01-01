@@ -59,6 +59,41 @@ impl TripCoverage {
     }
 }
 
+/// Slack for `may_hold_only_copy`. Losing less than this isn't worth refusing
+/// a merge or a rebuild for.
+const ONLY_COPY_TOLERANCE_S: f64 = 1.0;
+
+/// Whether the trip's finished timelapses may show footage whose originals
+/// are gone, so that replacing or dropping them would lose it for good. True
+/// if all or some originals were deleted, or if a timelapse is longer than
+/// the clips that are left. That happens when one clip of a trip is imported
+/// again after all of them were deleted.
+pub fn may_hold_only_copy(conn: &Connection, trip_id: &str) -> Result<bool, AppError> {
+    let (live, deleted, live_s): (i64, i64, f64) = conn.query_row(
+        "SELECT COUNT(*) FILTER (WHERE is_tombstone = 0),
+                COUNT(*) FILTER (WHERE is_tombstone = 1),
+                TOTAL(duration_s) FILTER (WHERE is_tombstone = 0)
+         FROM segments WHERE trip_id = ?1",
+        [trip_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    if live == 0 || deleted > 0 {
+        return Ok(true);
+    }
+    let mut stmt = conn.prepare(
+        "SELECT speed_curve_json FROM timelapse_jobs
+         WHERE trip_id = ?1 AND status = ?2 AND speed_curve_json IS NOT NULL",
+    )?;
+    let curves = stmt.query_map([trip_id, STATUS_DONE], |r| r.get::<_, String>(0))?;
+    for curve in curves {
+        let end_s = deserialize_curve(&curve?).and_then(|c| c.last().map(|l| l.concat_end));
+        if end_s.is_some_and(|end| end > live_s + ONLY_COPY_TOLERANCE_S) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Directory listings, sorted by start time and shared across lookups, so
 /// assessing many trips reads each folder once. `None` = the folder couldn't be read.
 type Listings = HashMap<PathBuf, Option<Vec<ListingEntry>>>;

@@ -289,16 +289,18 @@ export interface AppState
    *  doesn't lose the filters or ticks. */
   manage: ManageState;
   setManage: (patch: Partial<ManageState>) => void;
-  /** Read-only assessment of what's possible for the selected trips'
-   *  existing timelapse outputs. Returns null when nothing is selected
-   *  or only one is selected (need 2+ for a merge). */
-  assessMergeMarked: () => Promise<TimelapseMergeAssessment | null>;
+  /** Read-only assessment of what's possible for these trips'
+   *  existing timelapse outputs. Returns null for fewer than 2. */
+  assessMergeMarked: (trips: Trip[]) => Promise<TimelapseMergeAssessment | null>;
   /** Perform the merge. Returns the backend report. The primary is
-   *  chosen as the earliest-starting selected trip (its segments come
+   *  chosen as the earliest-starting of `trips` (its segments come
    *  first in the merged timeline). On success, the in-memory trip
    *  list is rewritten to reflect the merge and `selectedTripIds` is
    *  cleared. */
-  mergeMarkedTrips: (strategy: TimelapseMergeStrategy) => Promise<MergeReport>;
+  mergeMarkedTrips: (
+    trips: Trip[],
+    strategy: TimelapseMergeStrategy,
+  ) => Promise<MergeReport>;
 
   /** Whether the timeline is in multi-select mode. While on, segment
    *  clicks toggle selection instead of seeking. */
@@ -802,31 +804,26 @@ export const useStore = create<AppState>((set) => ({
     return outcome;
   },
 
-  assessMergeMarked: async () => {
-    const state = useStore.getState();
-    if (state.selectedTripIds.size < 2) return null;
+  assessMergeMarked: async (trips) => {
     // Earliest-start wins — the resulting merged trip's UUID matches
     // the natural earliest trip's, so its segments come first in any
     // chronological view and the player resumes there naturally.
-    const marked: Trip[] = state.trips.filter((t) =>
-      state.selectedTripIds.has(t.id),
+    const marked = [...trips].sort((a, b) =>
+      a.startTime.localeCompare(b.startTime),
     );
-    marked.sort((a, b) => a.startTime.localeCompare(b.startTime));
     const primaryId = marked[0]?.id;
     const absorbedIds = marked.slice(1).map((t) => t.id);
     if (!primaryId || absorbedIds.length === 0) return null;
     return ipcAssessTripMerge(primaryId, absorbedIds);
   },
 
-  mergeMarkedTrips: async (strategy) => {
-    const state = useStore.getState();
-    if (state.selectedTripIds.size < 2) {
+  mergeMarkedTrips: async (trips, strategy) => {
+    if (trips.length < 2) {
       throw new Error("Need at least 2 trips selected to merge");
     }
-    const marked: Trip[] = state.trips.filter((t) =>
-      state.selectedTripIds.has(t.id),
+    const marked = [...trips].sort((a, b) =>
+      a.startTime.localeCompare(b.startTime),
     );
-    marked.sort((a, b) => a.startTime.localeCompare(b.startTime));
     const primaryId = marked[0].id;
     const absorbedIds = new Set(marked.slice(1).map((t) => t.id));
     const report = await ipcMergeTrips(

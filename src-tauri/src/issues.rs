@@ -51,7 +51,7 @@ fn forget_deleted_segments(
         return Ok(0);
     }
     let tx = conn.transaction()?;
-    let mut removed = 0;
+    let mut gone = Vec::new();
     for id in segment_ids {
         let master: Option<String> = tx
             .query_row(
@@ -65,6 +65,11 @@ fn forget_deleted_segments(
         if !matches!(file.try_exists(), Ok(false)) {
             continue;
         }
+        gone.push(id.clone());
+    }
+    crate::db::trip_changes::before_removing(&tx, &gone);
+    let mut removed = 0;
+    for id in &gone {
         tx.execute("DELETE FROM tags WHERE segment_id = ?1", params![id])?;
         tx.execute("DELETE FROM scan_runs WHERE segment_id = ?1", params![id])?;
         removed += tx.execute("DELETE FROM segments WHERE id = ?1", params![id])?;

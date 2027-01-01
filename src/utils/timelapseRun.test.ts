@@ -52,6 +52,16 @@ describe("tripRunAction", () => {
     ).toBe("failedOnly");
   });
 
+  it("never replaces what may be the only copy", () => {
+    const t = trip("Front");
+    t.segments.push({ channels: [], isTombstone: true } as never);
+    const one = [job("8x", "F", "done")];
+    const both = [...one, job("60x", "F", "done")];
+    expect(tripRunAction(t, one, tiers, all, "rebuildAll").scope).toBe("newOnly");
+    expect(tripRunAction(t, both, tiers, all, "rebuildAll").scope).toBeNull();
+    expect(tripRunAction(t, both, tiers, all, "newOnly").scope).toBeNull();
+  });
+
   it("has nothing to do without footage", () => {
     const gone = { segments: [], archiveOnly: true } as unknown as Trip;
     expect(tripRunAction(gone, [], tiers, all, "newOnly").scope).toBeNull();

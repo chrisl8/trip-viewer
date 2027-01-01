@@ -127,7 +127,7 @@ pub async fn delete_segments_to_trash(
     )
 }
 
-fn delete_segments(
+pub(crate) fn delete_segments(
     db: &DbHandle,
     segment_ids: &[String],
     in_memory_paths: &HashMap<String, Vec<String>>,
@@ -198,6 +198,7 @@ fn delete_segments(
             .lock()
             .map_err(|_| AppError::Internal("db mutex poisoned".into()))?;
         let tx = conn.transaction()?;
+        db::trip_changes::before_removing(&tx, &report.removed_segment_ids);
 
         // Trips that lost clips but live on in their timelapses.
         let mut archived_trips = std::collections::HashSet::new();

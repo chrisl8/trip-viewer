@@ -164,6 +164,7 @@ fn delete_trip_files(
         return Ok(report);
     }
     let tx = conn.transaction()?;
+    db::trip_changes::before_removing(&tx, &report.removed_segment_ids);
     for id in &report.removed_segment_ids {
         tx.execute("DELETE FROM tags WHERE segment_id = ?1", [id])?;
         tx.execute("DELETE FROM scan_runs WHERE segment_id = ?1", [id])?;

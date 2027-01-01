@@ -304,6 +304,7 @@ pub fn run() {
             gps::extract_gps,
             gps::progressive::read_trip_gps,
             gps::load_trip_gps,
+            gps::dump_miltona_gps_debug,
             import::discover_sources,
             import::start_import,
             import::get_keep_clips_on_card,
@@ -366,4 +367,65 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    /// The names of the commands called with `invoke("name")` or
+    /// `invoke<Type>("name")`.
+    fn called(source: &str) -> Vec<&str> {
+        let call = |rest: &'_ str| -> Option<usize> {
+            let mut depth = 0;
+            let open = rest.char_indices().find_map(|(i, c)| {
+                match c {
+                    '<' => depth += 1,
+                    '>' => depth -= 1,
+                    '(' if depth == 0 => return Some(Some(i)),
+                    _ if depth == 0 => return Some(None),
+                    _ => {}
+                }
+                None
+            })??;
+            let name = rest[open + 1..].trim_start();
+            name.starts_with(['"', '\'']).then(|| rest.len() - name.len() + 1)
+        };
+        source
+            .split("invoke")
+            .skip(1)
+            .filter_map(|rest| rest[call(rest)?..].split(['"', '\'']).next())
+            .collect()
+    }
+
+    fn sources(folder: &Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "ts" || e == "tsx") {
+                out.push(std::fs::read_to_string(path).unwrap());
+            }
+        }
+    }
+
+    /// Calling a command that isn't in the list fails only when the user
+    /// clicks the button.
+    #[test]
+    fn every_command_the_page_calls_exists() {
+        let list = include_str!("lib.rs").split("generate_handler![").nth(1).unwrap();
+        let known: Vec<&str> = list
+            .split(']')
+            .next()
+            .unwrap()
+            .split(',')
+            .map(|c| c.trim().rsplit("::").next().unwrap())
+            .collect();
+        let mut files = Vec::new();
+        sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../src"), &mut files);
+        let calls: Vec<&str> = files.iter().flat_map(|f| called(f)).collect();
+        assert!(calls.len() > 60, "only found {} calls, so this test needs fixing", calls.len());
+        let missing: Vec<_> = calls.iter().filter(|c| !known.contains(c)).collect();
+        assert!(missing.is_empty(), "not registered in lib.rs: {missing:?}");
+    }
 }

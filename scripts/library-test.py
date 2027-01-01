@@ -343,8 +343,14 @@ def merge_trips(t):
     t.step("Merge two trips with finished timelapses")
     t.open_merge()
     t.app.click(f"{MERGE}[not(@disabled)]")
-    # The app should show "Merge complete" now, but a bug closes the dialog
-    # first. Check for that summary here once it is fixed.
+    t.app.find("//h2[.='Merge complete']")
+    summary = t.app.run(
+        "return [...document.querySelectorAll('h2')]"
+        ".find((h) => h.textContent === 'Merge complete').parentElement.innerText"
+    )
+    shown = " ".join(summary.split())
+    t.check("the summary says what was merged", "Trips merged 2 Renders combined 9" in shown, True)
+    t.app.button("Close")
     t.wait_for_trips(1)
     check_merged()
 

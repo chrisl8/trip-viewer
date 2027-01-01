@@ -302,7 +302,7 @@ fn probe_segment(
     out
 }
 
-fn remerge_trips(segments: Vec<Segment>, trip_gap_s: i64) -> Vec<Trip> {
+pub(crate) fn remerge_trips(segments: Vec<Segment>, trip_gap_s: i64) -> Vec<Trip> {
     let mut segments = segments;
     segments.sort_by_key(|s| s.start_time);
 
