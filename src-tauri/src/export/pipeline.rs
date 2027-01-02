@@ -13,10 +13,11 @@ use std::sync::Arc;
 use crate::error::AppError;
 use crate::export::layout::{build_args, map_tile_size, ExportSpec, LayoutKind, MAP_FPS};
 use crate::export::minimap::{render_frames, Backdrop, TrackPoint};
-use crate::export::plan::{prepare, MapStyle, Prepared, StartExportArgs};
+use crate::export::plan::{concat_list_text, prepare, MapStyle, Prepared, StartExportArgs};
 use crate::export::runner::run_with_progress;
 use crate::export::tiles::{choose_view, render_backdrop, HttpTiles, TileSource, TILE_URL};
 use crate::gps;
+use crate::metadata::mp4_probe;
 use crate::timelapse::ffmpeg::{ffmpeg_command, tail_lines};
 use crate::timelapse::CancelFlag;
 
@@ -283,10 +284,28 @@ fn run_inner(
     drop_channels_without_sound(prepared, ffmpeg_path);
 
     let mut lists: Vec<PathBuf> = Vec::new();
-    for (i, text) in prepared.list_texts.iter().enumerate() {
+    let mut gaps = Vec::new();
+    for (i, files) in prepared.channel_files.iter().enumerate() {
+        let fit = prepared.fit(i, |file| {
+            mp4_probe::probe(Path::new(file)).ok().map(|m| m.duration_s)
+        });
+        let entries: Vec<(&str, f64, bool)> = files
+            .iter()
+            .zip(&prepared.gps_sources)
+            .zip(&fit.too_long)
+            .map(|((file, segment), &too_long)| (file.as_str(), segment.duration_s, too_long))
+            .collect();
         let p = scratch.join(format!("channel{i}.txt"));
-        fs::write(&p, text)?;
+        fs::write(&p, concat_list_text(&entries))?;
         lists.push(p);
+        let shown = i == prepared.main || prepared.slots.contains(&i);
+        if shown && !fit.gaps.is_empty() {
+            prepared.warnings.push(format!(
+                "{} is missing in part of this clip, because its recording ends too early",
+                prepared.labels[i]
+            ));
+        }
+        gaps.push(fit.gaps);
     }
 
     // Mini-map: a small lossless 1 fps video that the main run reads.
@@ -352,6 +371,7 @@ fn run_inner(
         map: map_video.as_deref(),
         audio: &prepared.audio,
         delays_s: &prepared.delays_s,
+        gaps: &gaps,
         output: partial,
     };
     let ff_args = build_args(&spec);
@@ -484,6 +504,163 @@ mod tests {
             partial_path(Path::new("/a/clip.mp4")),
             PathBuf::from("/a/.clip.mp4.partial.mp4")
         );
+    }
+
+    /// Exports two recordings of two cameras in one color at a time, and gives
+    /// the color Rear has in the middle of each second. Front's clips last
+    /// `front` seconds. Rear's first is red, and its second is green for 2 s
+    /// and then blue.
+    fn rear_colors(front: [f64; 2], rear_first: f64, start: f64, length: f64) -> Option<(String, Vec<String>)> {
+        let ff = which_ffmpeg().ok()?;
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        let make = |name: &str, parts: &[(&str, f64)]| {
+            let source: String = parts
+                .iter()
+                .enumerate()
+                .map(|(i, (color, s))| format!("color={color}:s=64x36:r=30:d={s}[c{i}];"))
+                .collect();
+            let ins: String = (0..parts.len()).map(|i| format!("[c{i}]")).collect();
+            let graph = format!("{source}{ins}concat=n={}", parts.len());
+            let done = ffmpeg_command(&ff)
+                .args(["-y", "-v", "error", "-filter_complex", &graph])
+                // No B-frames, like every camera so far. With them, ffmpeg 8.0
+                // can skip the first file of a list (9.1 doesn't).
+                .args(["-c:v", "libx264", "-bf", "0", "-pix_fmt", "yuv420p"])
+                .arg(path(name))
+                .status()
+                .unwrap();
+            assert!(done.success());
+        };
+        make("f1.mp4", &[("white", front[0])]);
+        make("f2.mp4", &[("white", front[1])]);
+        make("r1.mp4", &[("red", rear_first)]);
+        make("r2.mp4", &[("lime", 2.0), ("blue", 2.0)]);
+        let files = |n: u32| {
+            serde_json::json!([
+                {"label": "Front", "path": path(&format!("f{n}.mp4"))},
+                {"label": "Rear", "path": path(&format!("r{n}.mp4"))}])
+        };
+        let json = serde_json::json!({
+            "outputPath": path("out.mp4"), "cameraKind": "gm",
+            "segments": [{"durationS": front[0], "files": files(1)},
+                         {"durationS": front[1], "files": files(2)}],
+            "startS": start, "durationS": length, "layout": "surround", "slotSize": "medium",
+            "pipEdge": "top", "quality": "balanced", "mainLabel": "Front",
+            "slotLabels": null, "showMap": false, "audio": []
+        });
+        let args: StartExportArgs = serde_json::from_value(json).unwrap();
+        let done = run_export(&args, &ff, &CancelFlag::default(), None, Arc::new(|_| {})).unwrap();
+        let colors = (0..length as u32)
+            .map(|second| {
+                let out = ffmpeg_command(&ff)
+                    .args(["-v", "error", "-ss", &format!("{second}.5"), "-i"])
+                    .arg(&done.output_path)
+                    // Within Rear's place.
+                    .args(["-vf", "crop=64:64:1000:780,scale=1:1", "-frames:v", "1"])
+                    .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+                    .output()
+                    .unwrap();
+                let on: Vec<bool> = out.stdout.iter().map(|&v| v > 128).collect();
+                match on[..] {
+                    [false, false, false] => "black",
+                    [true, false, false] => "red",
+                    [false, true, false] => "green",
+                    [false, false, true] => "blue",
+                    _ => "?",
+                }
+                .to_string()
+            })
+            .collect();
+        Some((done.warnings.join("\n"), colors))
+    }
+
+    #[test]
+    fn a_camera_is_black_while_it_has_no_recording() {
+        let Some((warnings, colors)) = rear_colors([4.0, 4.0], 2.0, 0.0, 8.0) else {
+            return;
+        };
+        assert_eq!(colors, ["red", "red", "black", "black", "green", "green", "blue", "blue"]);
+        assert!(warnings.starts_with("Rear "), "{warnings}");
+    }
+
+    #[test]
+    fn a_camera_stays_in_step_if_the_clip_starts_where_it_has_no_recording() {
+        let Some((_, colors)) = rear_colors([4.0, 4.0], 2.0, 3.0, 5.0) else {
+            return;
+        };
+        assert_eq!(colors, ["black", "green", "green", "blue", "blue"]);
+    }
+
+    #[test]
+    fn a_camera_that_ends_moments_before_the_others_keeps_its_picture() {
+        let Some((warnings, colors)) = rear_colors([4.0, 4.0], 3.4, 0.0, 6.0) else {
+            return;
+        };
+        assert_eq!(colors, ["red", "red", "red", "red", "green", "green"]);
+        assert_eq!(warnings, "");
+    }
+
+    #[test]
+    fn cameras_stay_in_step_after_front_ended_early() {
+        // A trip is as long as its front recordings.
+        let Some((_, colors)) = rear_colors([2.0, 4.0], 4.0, 0.0, 6.0) else {
+            return;
+        };
+        assert_eq!(colors, ["red", "red", "green", "green", "blue", "blue"]);
+    }
+
+    /// Whether there is sound in the middle of each second. Front's first
+    /// recording ends after 2 of its 4 seconds.
+    fn sound(start: f64, length: u32) -> Option<Vec<bool>> {
+        let ff = which_ffmpeg().ok()?;
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        for (name, seconds) in [("1.mp4", 2), ("2.mp4", 4)] {
+            let done = ffmpeg_command(&ff)
+                .args(["-y", "-v", "error", "-f", "lavfi", "-i"])
+                .arg(format!("color=red:s=64x36:r=30:d={seconds}"))
+                .args(["-f", "lavfi", "-i"])
+                .arg(format!("sine=d={seconds}"))
+                .args(["-c:v", "libx264", "-bf", "0"])
+                .arg(path(name))
+                .status()
+                .unwrap();
+            assert!(done.success());
+        }
+        let segment = |n: u32| {
+            serde_json::json!({"durationS": 4.0, "files": [
+                {"label": "Front", "path": path(&format!("{n}.mp4"))}]})
+        };
+        let json = serde_json::json!({
+            "outputPath": path("out.mp4"), "cameraKind": "wolfBox",
+            "segments": [segment(1), segment(2)],
+            "startS": start, "durationS": length, "layout": "side", "slotSize": "medium",
+            "pipEdge": "top", "quality": "balanced", "mainLabel": "Front",
+            "slotLabels": null, "showMap": false, "audio": [{"label": "Front", "volume": 1.0}]
+        });
+        let args: StartExportArgs = serde_json::from_value(json).unwrap();
+        let done = run_export(&args, &ff, &CancelFlag::default(), None, Arc::new(|_| {})).unwrap();
+        let heard = |second: u32| {
+            let out = ffmpeg_command(&ff)
+                .args(["-v", "error", "-i"])
+                .arg(&done.output_path)
+                .args(["-ss", &format!("{second}.4"), "-t", "0.2", "-f", "s16le", "-ac", "1", "-"])
+                .output()
+                .unwrap();
+            let samples = out.stdout.as_chunks::<2>().0;
+            samples.iter().any(|&s| i16::from_le_bytes(s).abs() > 500)
+        };
+        Some((0..length).map(heard).collect())
+    }
+
+    #[test]
+    fn a_missing_part_is_silent_and_later_sound_stays_in_place() {
+        let Some(all) = sound(0.0, 8) else {
+            return;
+        };
+        assert_eq!(all, [true, true, false, false, true, true, true, true]);
+        assert_eq!(sound(3.0, 3).unwrap(), [false, true, true]);
     }
 
     #[test]

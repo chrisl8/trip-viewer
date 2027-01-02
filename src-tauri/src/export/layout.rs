@@ -244,12 +244,42 @@ pub struct ExportSpec<'a> {
     /// Time shift in seconds per channel (same order as `channel_lists`;
     /// missing entries mean none). Positive = show that channel later.
     pub delays_s: &'a [f64],
+    /// Parts of the clip without a recording, per channel (see `Fit`; missing
+    /// entries mean none). The channel isn't shown there.
+    pub gaps: &'a [Vec<(f64, f64)>],
     pub output: &'a Path,
 }
 
 impl ExportSpec<'_> {
     fn delay_of(&self, channel: usize) -> f64 {
         self.delays_s.get(channel).copied().unwrap_or(0.0)
+    }
+
+    fn gaps_of(&self, channel: usize) -> &[(f64, f64)] {
+        self.gaps.get(channel).map_or(&[], Vec::as_slice)
+    }
+
+    /// What to add to a channel's time after it was reset to start at 0: if the
+    /// clip starts where the channel has no recording, what ffmpeg reads first
+    /// belongs to the end of that gap.
+    fn late_start(&self, channel: usize) -> String {
+        match self.gaps_of(channel).first() {
+            Some(&(start, end)) if start <= 0.0 => format!("+{end:.3}/TB"),
+            _ => String::new(),
+        }
+    }
+
+    /// Option for `overlay` that hides the channel in its gaps.
+    fn hidden_in_gaps(&self, channel: usize) -> String {
+        let gaps: Vec<String> = self
+            .gaps_of(channel)
+            .iter()
+            .map(|(start, end)| format!("gte(t,{start:.3})*lt(t,{end:.3})"))
+            .collect();
+        if gaps.is_empty() {
+            return String::new();
+        }
+        format!(":enable='not({})'", gaps.join("+"))
     }
 
     /// Where to start reading a channel, and how long to hold its first
@@ -332,7 +362,8 @@ pub fn build_filter_graph(spec: &ExportSpec<'_>) -> (String, bool) {
             String::new()
         };
         format!(
-            "[{idx}:v]setpts=PTS-STARTPTS{hold},fps={OUT_FPS},{}{}[{label}]",
+            "[{idx}:v]setpts=PTS-STARTPTS{}{hold},fps={OUT_FPS},{}{}[{label}]",
+            spec.late_start(idx),
             turns[idx],
             fit(w, h)
         )
@@ -354,9 +385,16 @@ pub fn build_filter_graph(spec: &ExportSpec<'_>) -> (String, bool) {
     }
 
     // Chain the overlays: bg <- main <- s0 <- s1 ...
-    parts.push(format!("[bg][main]overlay={}:{}[o0]", plan.main.x, plan.main.y));
+    parts.push(format!(
+        "[bg][main]overlay={}:{}{}[o0]",
+        plan.main.x,
+        plan.main.y,
+        spec.hidden_in_gaps(spec.main)
+    ));
     for (k, r) in plan.slots.iter().enumerate().take(n_slots) {
-        parts.push(format!("[o{k}][s{k}]overlay={}:{}[o{}]", r.x, r.y, k + 1));
+        // The map, which comes last, has no gaps.
+        let hidden = spec.slots.get(k).map_or(String::new(), |&ch| spec.hidden_in_gaps(ch));
+        parts.push(format!("[o{k}][s{k}]overlay={}:{}{hidden}[o{}]", r.x, r.y, k + 1));
     }
     parts.push(format!("[o{n_slots}]format=yuv420p[vout]"));
 
@@ -369,8 +407,15 @@ pub fn build_filter_graph(spec: &ExportSpec<'_>) -> (String, bool) {
             } else {
                 String::new()
             };
+            // Fill gaps with silence, or later sound would move up.
+            let fill = if spec.gaps_of(ch).is_empty() {
+                ""
+            } else {
+                ",aresample=async=1:first_pts=0"
+            };
+            let late = spec.late_start(ch);
             parts.push(format!(
-                "[{ch}:a]asetpts=PTS-STARTPTS{silence},volume={vol:.3}[a{k}]"
+                "[{ch}:a]asetpts=PTS-STARTPTS{late}{fill}{silence},volume={vol:.3}[a{k}]"
             ));
         }
         if spec.audio.len() == 1 {
@@ -578,6 +623,7 @@ mod tests {
             map,
             audio,
             delays_s: &[],
+            gaps: &[],
             output: out,
         }
     }

@@ -100,6 +100,47 @@ pub struct GpsSource {
     pub duration_s: f64,
 }
 
+/// A camera's video can end this much before the others without being treated
+/// as missing: its last picture stays instead of a flash of black.
+const TOLERANCE_S: f64 = 1.0;
+
+/// Where a channel's files are shorter or longer than the trip thinks, for
+/// example because a recording is damaged. Most have neither.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Fit {
+    /// Parts of the clip without a recording, as start and end in clip time.
+    pub gaps: Vec<(f64, f64)>,
+    /// Files that run on after the trip has moved to the next recording.
+    pub too_long: Vec<bool>,
+}
+
+impl Prepared {
+    /// Compare the files of one channel with the trip. `length_of` gives the
+    /// length of a video, or `None` if it can't be read.
+    pub fn fit(&self, channel: usize, length_of: impl Fn(&str) -> Option<f64>) -> Fit {
+        let mut fit = Fit::default();
+        let files = &self.channel_files[channel];
+        for (i, (file, segment)) in files.iter().zip(&self.gps_sources).enumerate() {
+            let length = length_of(file).unwrap_or(segment.duration_s);
+            fit.too_long.push(length > segment.duration_s + TOLERANCE_S);
+            if length >= segment.duration_s - TOLERANCE_S {
+                continue;
+            }
+            let shift = segment.offset_s + self.delays_s[channel];
+            let start = (shift + length).max(0.0);
+            let end = if i + 1 == files.len() {
+                self.duration_s
+            } else {
+                (shift + segment.duration_s).min(self.duration_s)
+            };
+            if end > start {
+                fit.gaps.push((start, end));
+            }
+        }
+        fit
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Prepared {
     pub local_start_s: f64,
@@ -112,8 +153,6 @@ pub struct Prepared {
     pub audio: Vec<(usize, f64)>,
     /// Time shift in seconds for each entry of `labels` (0 = none).
     pub delays_s: Vec<f64>,
-    /// Concat-demuxer list text, one per entry of `labels`.
-    pub list_texts: Vec<String>,
     /// The files behind each entry of `labels`, in clip order.
     pub channel_files: Vec<Vec<String>>,
     /// Files to read GPS from (the camera's master channel per segment).
@@ -125,14 +164,18 @@ pub struct Prepared {
 /// escaped. The explicit `duration` gives every channel the same offset
 /// at each segment boundary: channels of one segment can differ by a
 /// fraction of a second in their own length (audio vs video tracks), and
-/// without it the channels would drift apart over a long trip.
-pub fn concat_list_text(entries: &[(&str, f64)]) -> String {
+/// without it the channels would drift apart over a long trip. It doesn't
+/// stop a file that is much longer (`true`), which needs an `outpoint`.
+pub fn concat_list_text(entries: &[(&str, f64, bool)]) -> String {
     let mut s = String::new();
-    for (path, dur) in entries {
+    for (path, dur, too_long) in entries {
         s.push_str("file '");
         s.push_str(&path.replace('\'', "'\\''"));
         s.push_str("'\n");
         s.push_str(&format!("duration {dur:.3}\n"));
+        if *too_long {
+            s.push_str(&format!("outpoint {dur:.3}\n"));
+        }
     }
     s
 }
@@ -290,29 +333,17 @@ pub fn prepare(args: &StartExportArgs) -> Result<Prepared, AppError> {
     // Shifting the main channel would just shift everything.
     delays_s[0] = 0.0;
 
-    let entries_of = |label: &String| -> Vec<(&str, f64)> {
-        selected
-            .iter()
-            .map(|s| {
-                let f = s
-                    .files
-                    .iter()
-                    .find(|f| &f.label == label)
-                    .expect("label checked present in every selected segment");
-                (f.path.as_str(), s.duration_s)
-            })
-            .collect()
-    };
-    let list_texts: Vec<String> = labels
-        .iter()
-        .map(|l| concat_list_text(&entries_of(l)))
-        .collect();
     let channel_files: Vec<Vec<String>> = labels
         .iter()
-        .map(|l| {
-            entries_of(l)
-                .into_iter()
-                .map(|(p, _)| p.to_string())
+        .map(|label| {
+            selected
+                .iter()
+                .map(|s| {
+                    let f = s.files.iter().find(|f| &f.label == label);
+                    f.expect("label checked present in every selected segment")
+                        .path
+                        .clone()
+                })
                 .collect()
         })
         .collect();
@@ -340,7 +371,6 @@ pub fn prepare(args: &StartExportArgs) -> Result<Prepared, AppError> {
         slots,
         audio,
         delays_s,
-        list_texts,
         channel_files,
         gps_sources,
         warnings,
@@ -405,7 +435,7 @@ mod tests {
 
     #[test]
     fn concat_list_escapes_quotes_and_sets_duration() {
-        let t = concat_list_text(&[("/a/it's.mp4", 60.0), ("/b.mp4", 59.5)]);
+        let t = concat_list_text(&[("/a/it's.mp4", 60.0, false), ("/b.mp4", 59.5, false)]);
         assert_eq!(
             t,
             "file '/a/it'\\''s.mp4'\nduration 60.000\nfile '/b.mp4'\nduration 59.500\n"
@@ -431,7 +461,7 @@ mod tests {
         assert_eq!(p.gps_sources.len(), 1);
         assert_eq!(p.gps_sources[0].path, "/f/2F.MP4");
         assert!((p.gps_sources[0].offset_s - (-10.0)).abs() < 1e-9);
-        assert_eq!(p.list_texts[0].matches("file '").count(), 1);
+        assert_eq!(p.channel_files[0].len(), 1);
     }
 
     #[test]
@@ -443,7 +473,26 @@ mod tests {
         assert_eq!(p.gps_sources.len(), 2);
         assert!((p.local_start_s - 50.0).abs() < 1e-9);
         assert!((p.gps_sources[1].offset_s - 10.0).abs() < 1e-9);
-        assert!(p.list_texts[1].contains("/c/1C.MP4"));
+        assert!(p.channel_files[1].contains(&"/c/1C.MP4".to_string()));
+    }
+
+    #[test]
+    fn a_short_recording_leaves_a_gap_until_the_next_one() {
+        let mut a = args(t800_segments(2));
+        a.start_s = 30.0;
+        a.duration_s = 60.0;
+        a.delays = vec![ExportDelay { label: "Rear".into(), ms: 500.0 }];
+        let p = prepare(&a).unwrap();
+        let rear = p.labels.iter().position(|l| l == "Rear").unwrap();
+        // Each recording should last 60 s. The clip is 30 s to 90 s.
+        let gaps = |first: f64, second: f64| {
+            p.fit(rear, |f| Some(if f == p.channel_files[rear][0] { first } else { second })).gaps
+        };
+        assert_eq!(gaps(50.0, 60.0), [(20.5, 30.5)]);
+        assert_eq!(gaps(10.0, 20.0), [(0.0, 30.5), (50.5, 60.0)]);
+        assert_eq!(gaps(59.5, 60.0), []);
+        assert_eq!(p.fit(rear, |_| None).gaps, []);
+        assert_eq!(p.fit(rear, |_| Some(70.0)).too_long, [true, true]);
     }
 
     #[test]
@@ -534,7 +583,7 @@ mod tests {
         assert_eq!(p.labels, vec!["Front", "Rear", "Interior"]);
         assert_eq!(p.slots, vec![1]);
         assert_eq!(p.audio, vec![(2, 0.8)]);
-        assert_eq!(p.list_texts.len(), 3);
+        assert_eq!(p.channel_files.len(), 3);
     }
 
     #[test]
