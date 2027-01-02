@@ -55,8 +55,9 @@ export interface DeleteReport {
   /**
    * Segment IDs that were converted to tombstones (timeline gap kept
    * in place because the trip has a completed timelapse). The rest of
-   * `removedSegmentIds` were hard-deleted; the frontend splices those
-   * out and converts these to `isTombstone: true` in place.
+   * `removedSegmentIds` have no place in the timeline any more; the
+   * frontend splices those out and converts these to `isTombstone: true`
+   * in place.
    */
   tombstonedSegmentIds: string[];
 }

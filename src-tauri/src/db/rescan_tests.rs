@@ -5,10 +5,9 @@
 //! A failure prints its seed and every step. Turn what it found into a small
 //! test of its own before fixing it.
 //!
-//! Not covered: renamed or moved files, saved routes, real video files, and
-//! files deleted outside the app that a timelapse shows. Timelapses are
-//! checked less once their trip lost all its clips. For both, see
-//! KNOWN_BUGS.md.
+//! Not covered: renamed or moved files, saved routes and real video files. Where
+//! a timelapse shows its clips isn't checked once one of them was in another
+//! trip (see KNOWN_BUGS.md), or once an older version forgot them.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -76,12 +75,7 @@ struct Library {
     present: BTreeSet<usize>,
     /// For each timelapse, by file name, the clips it shows.
     timelapses: BTreeMap<String, Vec<usize>>,
-    /// Timelapses whose trip had no clips at some point, and those where it
-    /// got some again after that. The library forgets which clips they show.
-    outlived_clips: BTreeSet<String>,
-    revived: BTreeSet<String>,
-    /// Timelapses whose trip had no files at some point. Nothing keeps them
-    /// lined up then.
+    /// Timelapses that may not be lined up with their clips any more.
     adrift: BTreeSet<String>,
     steps: Vec<String>,
 }
@@ -90,7 +84,7 @@ impl Library {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let db = crate::db::open_in_memory_with_root(dir.path()).unwrap();
-        Self { dir, db, scans: 0, present: BTreeSet::new(), timelapses: BTreeMap::new(), outlived_clips: BTreeSet::new(), revived: BTreeSet::new(), adrift: BTreeSet::new(), steps: Vec::new() }
+        Self { dir, db, scans: 0, present: BTreeSet::new(), timelapses: BTreeMap::new(), adrift: BTreeSet::new(), steps: Vec::new() }
     }
 
     fn id(&self, n: usize) -> String {
@@ -144,6 +138,19 @@ impl Library {
         for n in clips {
             std::fs::remove_file(self.dir.path().join(format!("{n:02}.MP4"))).unwrap();
             self.present.remove(n);
+        }
+        self.scan();
+    }
+
+    /// What versions up to 0.10.2 did when a trip's last original was deleted.
+    fn forget_deleted_clips(&mut self) {
+        let trip_of = self.trip_of();
+        let live: BTreeSet<&String> = self.present.iter().map(|n| &trip_of[n]).collect();
+        for (file, trip, _) in self.jobs() {
+            if !live.contains(&trip) {
+                self.db.lock().unwrap().execute("DELETE FROM segments WHERE trip_id = ?1", [&trip]).unwrap();
+                self.adrift.insert(file);
+            }
         }
         self.scan();
     }
@@ -213,20 +220,15 @@ impl Library {
         for (file, shown) in &self.timelapses {
             let only_copy: Vec<_> = shown.iter().filter(|n| !self.present.contains(n)).collect();
             let job = jobs.iter().find(|(f, ..)| f == file);
-            let known = job.is_some() || only_copy.is_empty() || self.revived.contains(file);
+            let known = job.is_some() || only_copy.is_empty();
             assert!(known, "lost {file}, the only copy of clips {only_copy:?}");
 
             // If its clips are all in its trip, it must show each where it is.
             let Some((_, trip, curve)) = job else { continue };
-            if !trip_of.values().any(|t| t == trip) {
-                self.outlived_clips.insert(file.clone());
-            } else if self.outlived_clips.contains(file) {
-                self.revived.insert(file.clone());
-            }
-            if !self.present.iter().any(|n| trip_of[n] == *trip) {
+            let whole = shown.iter().all(|n| trip_of.get(n) == Some(trip));
+            if shown.iter().any(|n| trip_of.get(n).is_some_and(|t| t != trip)) {
                 self.adrift.insert(file.clone());
             }
-            let whole = shown.iter().all(|n| trip_of.get(n) == Some(trip));
             if !whole || self.adrift.contains(file) {
                 continue;
             }
@@ -269,7 +271,7 @@ impl Library {
             .iter()
             .map(|t| present.iter().copied().filter(|n| t.segments.iter().any(|s| s.id.to_string() == self.id(*n))).collect())
             .collect();
-        match random.below(10) {
+        match random.below(11) {
             0..=3 if !missing.is_empty() => {
                 let n = missing[random.below(missing.len())];
                 self.steps.push(format!("add {n}"));
@@ -279,10 +281,7 @@ impl Library {
                 // Often the first clips of a trip, which give it its id.
                 let at = random.below(present.len());
                 let clips: Vec<usize> = present.iter().copied().skip(at).take(1 + random.below(3)).collect();
-                let jobs = self.jobs();
-                // The library can't know which clips a timelapse showed then.
-                let shown = jobs.iter().any(|(file, ..)| clips.iter().any(|n| self.timelapses[file].contains(n)));
-                if action == 6 && !shown {
+                if action == 6 {
                     self.steps.push(format!("delete {clips:?} outside the app"));
                     self.delete_outside(&clips);
                 } else {
@@ -312,6 +311,10 @@ impl Library {
                     let done = self.merge(&a, &b);
                     self.steps.push(format!("merge {b} into {a}: {done}"));
                 }
+            }
+            10 => {
+                self.steps.push("forget deleted clips, as an older version did".into());
+                self.forget_deleted_clips();
             }
             _ => return,
         }

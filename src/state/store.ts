@@ -649,8 +649,8 @@ export const useStore = create<AppState>((set) => ({
       const survivingNonTombstone = nextSegments.filter((seg) => !seg.isTombstone);
       const nextTrips = [...s.trips];
       if (survivingNonTombstone.length === 0) {
-        // No real segments left. Backend has hard-deleted any tombstones
-        // it just created (so the trip can flip cleanly to archive-only).
+        // No real segments left. The backend keeps their rows, but only so
+        // that it knows what the timelapses show.
         // If there's a timelapse archive, keep the trip in place with
         // empty segments + archiveOnly; otherwise drop it entirely.
         const hasArchive = s.timelapseJobs.some((j) => j.tripId === tripId);

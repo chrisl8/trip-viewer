@@ -43,7 +43,7 @@ fn camera_kind_from_str(s: &str) -> CameraKind {
     }
 }
 
-fn camera_kind_to_str(kind: CameraKind) -> &'static str {
+pub(super) fn camera_kind_to_str(kind: CameraKind) -> &'static str {
     match kind {
         CameraKind::WolfBox => "wolfBox",
         CameraKind::Thinkware => "thinkware",
@@ -395,11 +395,15 @@ struct GpsMember {
 
 type GpsMembership = Vec<GpsMember>;
 
+/// The clips of trips with a saved route or a finished timelapse, which both
+/// depend on knowing them even when their files are gone.
 fn gps_memberships(conn: &Connection) -> Result<HashMap<String, GpsMembership>, AppError> {
     let mut stmt = conn.prepare(
         "SELECT s.trip_id, s.id, s.master_path, s.start_time_ms, s.duration_s,
                 s.camera_kind, s.is_tombstone, s.gps_supported
-         FROM segments s JOIN trip_gps g ON g.trip_id = s.trip_id
+         FROM segments s
+         WHERE s.trip_id IN (SELECT trip_id FROM trip_gps)
+            OR s.trip_id IN (SELECT trip_id FROM timelapse_jobs WHERE status = 'done')
          ORDER BY s.start_time_ms, s.id",
     )?;
     let mut out: HashMap<String, GpsMembership> = HashMap::new();
@@ -447,6 +451,7 @@ pub fn persist_and_gc(
     archive_root: &Path,
 ) -> Result<Vec<Trip>, AppError> {
     let tx = conn.transaction()?;
+    trip_changes::stand_in_for_forgotten(&tx, trips)?;
     let previous_gps_members = gps_memberships(&tx)?;
     let mut before = trip_changes::Before::load(&tx)?;
     before.find_joined(&tx, trips, archive_root)?;
@@ -521,10 +526,12 @@ pub fn persist_and_gc(
         )?;
     }
 
-    // Keep evidence of missing originals while a saved route still needs
-    // them. Otherwise GC could forget a source between invalidation and
-    // refresh, making a partial input set look complete. Scanning a restored
-    // file clears its tombstone through upsert_segment.
+    // Keep evidence of missing originals while a saved route or timelapse
+    // still needs them. Otherwise a timelapse could look like something that
+    // can be made again from the clips that are left, and GC could forget a
+    // source between invalidation and refresh, making a partial input set look
+    // complete. Scanning a restored file clears its tombstone through
+    // upsert_segment.
     for members in previous_gps_members.values() {
         for member in members {
             if relocated.contains_key(&member.id)
@@ -610,7 +617,7 @@ pub fn persist_and_gc(
             )?;
         }
     }
-    trip_changes::realign(&tx, &before, absorbed, &coalesced)?;
+    trip_changes::realign(&tx, &before, absorbed)?;
     tx.commit()?;
     Ok(coalesced)
 }
@@ -805,18 +812,18 @@ mod tests {
 
         // Second scan sees no trips at all (e.g. SD card removed or
         // user pointed scan at a different folder). Without the
-        // timelapse-jobs guard, the trip and its segment would be GC'd.
+        // timelapse-jobs guard, the trip would be GC'd.
         {
             let mut conn = db.lock().unwrap();
             persist_and_gc(&mut conn, &[], 2_000, &test_archive_root()).unwrap();
         }
 
         let conn = db.lock().unwrap();
-        // Segments are still GC'd (the source file is gone) — this is correct.
-        let segs: i64 = conn
-            .query_row("SELECT COUNT(*) FROM segments", [], |r| r.get(0))
+        // The clip's file is gone, but the timelapse may show it.
+        let tombstones: i64 = conn
+            .query_row("SELECT COUNT(*) FROM segments WHERE is_tombstone = 1", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(segs, 0, "segments should be GC'd when not seen");
+        assert_eq!(tombstones, 1);
         // Trip survives because of the timelapse job.
         let trips: i64 = conn
             .query_row("SELECT COUNT(*) FROM trips", [], |r| r.get(0))

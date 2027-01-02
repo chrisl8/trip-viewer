@@ -184,7 +184,7 @@ fn assess_trip(
                     // there also check that the timelapses together show
                     // the timeline's whole length. Any one channel may
                     // have gaps because its camera was off.
-                    let outgrown = deleted_s > 0.0 && {
+                    let outgrown = deleted_s > 0.0 && !originals.is_empty() && {
                         let spans = done
                             .iter()
                             .filter(|((t, _), _)| *t == key.0)

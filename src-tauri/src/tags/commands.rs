@@ -187,10 +187,8 @@ pub(crate) fn delete_segments(
     //       timeline can render a hatched gap and the player can
     //       auto-switch to a tier across the deleted range.
     //
-    // After tombstoning, if a trip has zero surviving non-tombstone
-    // segments AND a completed timelapse, we hard-delete its tombstones
-    // so the trip flips cleanly to archive-only via the existing
-    // `list_archive_only_trips` path (which keys on "no segment rows").
+    // Tombstones stay even when no clip of the trip is left: they are how the
+    // library knows that its timelapses show footage which is gone.
     // Tags and scan_runs always cascade via explicit delete because
     // sqlite FKs aren't declared on these tables.
     {
@@ -246,65 +244,26 @@ pub(crate) fn delete_segments(
                 rusqlite::params![seg_id],
             )?;
 
-            if has_done_timelapse {
-                let n = tx.execute(
-                    "UPDATE segments
-                     SET is_tombstone = 1,
-                         master_path = '',
-                         size_bytes = NULL
-                     WHERE id = ?1",
-                    rusqlite::params![seg_id],
-                )?;
-                report.segments_removed += n;
-                if n > 0 {
-                    report.tombstoned_segment_ids.push(seg_id.clone());
-                }
-            } else {
-                let n = tx.execute(
-                    "DELETE FROM segments WHERE id = ?1",
-                    rusqlite::params![seg_id],
-                )?;
-                report.segments_removed += n;
+            if db::trip_changes::remove_clip(&tx, seg_id)? {
+                report.tombstoned_segment_ids.push(seg_id.clone());
             }
+            report.segments_removed += 1;
 
             touched_trips.insert(trip_id);
         }
 
-        // Per touched trip: if no surviving non-tombstone segments
-        // remain, drop the tombstones so the trip flips to archive-only
-        // (segment rows == 0). The timelapse_jobs guard on persist_and_gc
-        // keeps the trip row alive on subsequent scans.
+        // A trip without any clips left is shown by its timelapses alone, so
+        // the frontend drops its segments. Their rows stay.
         for trip_id in &touched_trips {
-            let surviving: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM segments
-                 WHERE trip_id = ?1 AND is_tombstone = 0",
-                rusqlite::params![trip_id],
-                |r| r.get(0),
-            )?;
-            if surviving == 0 {
-                tx.execute(
-                    "DELETE FROM segments WHERE trip_id = ?1 AND is_tombstone = 1",
-                    rusqlite::params![trip_id],
-                )?;
-                // The tombstones we just reported as such have been
-                // hard-deleted under our feet; the frontend should
-                // splice them out, not leave them in the timeline.
-                report
-                    .tombstoned_segment_ids
-                    .retain(|id| {
-                        // We don't know the seg→trip mapping here without
-                        // a re-query, but it's small: any id whose row no
-                        // longer exists has been folded into the archive.
-                        let still_exists: i64 = tx
-                            .query_row(
-                                "SELECT EXISTS(SELECT 1 FROM segments WHERE id = ?1)",
-                                rusqlite::params![id],
-                                |r| r.get(0),
-                            )
-                            .unwrap_or(0);
-                        still_exists != 0
-                    });
-            }
+            let gone: Vec<String> = tx
+                .prepare(
+                    "SELECT id FROM segments s WHERE trip_id = ?1
+                       AND NOT EXISTS (SELECT 1 FROM segments l
+                                       WHERE l.trip_id = s.trip_id AND l.is_tombstone = 0)",
+                )?
+                .query_map([trip_id], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            report.tombstoned_segment_ids.retain(|id| !gone.contains(id));
         }
 
         // The files are already gone, so a problem here must not undo the

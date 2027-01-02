@@ -72,7 +72,8 @@ fn forget_deleted_segments(
     for id in &gone {
         tx.execute("DELETE FROM tags WHERE segment_id = ?1", params![id])?;
         tx.execute("DELETE FROM scan_runs WHERE segment_id = ?1", params![id])?;
-        removed += tx.execute("DELETE FROM segments WHERE id = ?1", params![id])?;
+        crate::db::trip_changes::remove_clip(&tx, id)?;
+        removed += 1;
     }
     tx.commit()?;
     Ok(removed)

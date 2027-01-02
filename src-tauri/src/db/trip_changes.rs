@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 use crate::db::timelapse_jobs::STATUS_DONE;
 use crate::error::AppError;
-use crate::model::{derive_trip_id, GpsPoint, Trip};
+use crate::model::{derive_segment_id, derive_trip_id, GpsPoint, Segment, Trip};
 use crate::timelapse::speed_curve::{deserialize_curve, serialize_curve, CurveSegment};
 
 /// Slack when comparing summed durations, for rounding.
@@ -42,6 +42,7 @@ const JOINED_SLACK_S: f64 = 1.0;
 struct Clip {
     id: String,
     duration_s: f64,
+    tombstone: bool,
 }
 
 /// Each trip's clips in playing order, with those whose originals are gone.
@@ -49,10 +50,11 @@ type Clips = HashMap<String, Vec<Clip>>;
 
 fn load_clips(conn: &Connection) -> Result<Clips, AppError> {
     let mut stmt = conn.prepare(
-        "SELECT trip_id, id, duration_s FROM segments ORDER BY start_time_ms, master_path, id",
+        "SELECT trip_id, id, duration_s, is_tombstone FROM segments
+         ORDER BY start_time_ms, master_path, id",
     )?;
     let rows = stmt.query_map([], |r| {
-        Ok((r.get::<_, String>(0)?, Clip { id: r.get(1)?, duration_s: r.get(2)? }))
+        Ok((r.get::<_, String>(0)?, Clip { id: r.get(1)?, duration_s: r.get(2)?, tombstone: r.get(3)? }))
     })?;
     let mut out = Clips::new();
     for row in rows {
@@ -138,13 +140,137 @@ impl Before {
     }
 }
 
+/// Removes a clip whose files are gone. If its trip has a finished timelapse,
+/// which may show it, an empty row stays as a tombstone: it keeps the
+/// timelapse from being dropped as if it could be made again, and in line with
+/// the other clips. Returns whether it stayed. Call `before_removing` first.
+pub(crate) fn remove_clip(conn: &Connection, clip_id: &str) -> Result<bool, AppError> {
+    let stays = conn.execute(
+        "UPDATE segments SET is_tombstone = 1, master_path = '', size_bytes = NULL
+         WHERE id = ?1 AND trip_id IN (SELECT trip_id FROM timelapse_jobs WHERE status = ?2)",
+        params![clip_id, STATUS_DONE],
+    )? > 0;
+    if !stays {
+        conn.execute("DELETE FROM segments WHERE id = ?1", [clip_id])?;
+    }
+    Ok(stays)
+}
+
+/// The id of a tombstone that stands for clips we know nothing about.
+fn unknown_id(camera_kind: &str, start_ms: i64) -> Option<String> {
+    let start = chrono::DateTime::from_timestamp_millis(start_ms)?.naive_utc();
+    Some(derive_segment_id(&format!("unknown clips: {camera_kind}"), start).to_string())
+}
+
+fn insert_unknown(
+    conn: &Connection,
+    (trip, camera_kind): (&str, &str),
+    start_ms: i64,
+    duration_s: f64,
+) -> Result<(), AppError> {
+    let Some(id) = unknown_id(camera_kind, start_ms).filter(|_| duration_s > TOLERANCE_S) else {
+        return Ok(());
+    };
+    conn.execute(
+        "INSERT OR IGNORE INTO segments (id, trip_id, start_time_ms, duration_s, master_path,
+                                         is_event, camera_kind, last_seen_ms, is_tombstone)
+         VALUES (?1, ?2, ?3, ?4, '', 0, ?5, 0, 1)",
+        params![id, trip, start_ms, duration_s, camera_kind],
+    )?;
+    Ok(())
+}
+
+/// Versions up to 0.10.2 forgot a trip's clips when its last original was
+/// deleted. Give a trip that only has timelapses one tombstone for all of them,
+/// so that clips which join it later can't be taken for what they show. If the
+/// scan found some of those clips again, the tombstone makes room for them.
+/// Must run before `Before::load`.
+pub(super) fn stand_in_for_forgotten(
+    conn: &Connection,
+    scanned: &[Trip],
+) -> Result<(), AppError> {
+    let forgotten: Vec<(String, String, i64, i64)> = conn
+        .prepare(
+            "SELECT id, camera_kind, start_time_ms, end_time_ms FROM trips t
+             WHERE EXISTS (SELECT 1 FROM timelapse_jobs j WHERE j.trip_id = t.id AND j.status = ?1)
+               AND NOT EXISTS (SELECT 1 FROM segments s WHERE s.trip_id = t.id)",
+        )?
+        .query_map([STATUS_DONE], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<Result<_, _>>()?;
+    for (trip, kind, start_ms, end_ms) in &forgotten {
+        let shown = conn
+            .prepare("SELECT speed_curve_json FROM timelapse_jobs WHERE trip_id = ?1 AND status = ?2")?
+            .query_map([trip.as_str(), STATUS_DONE], |r| r.get::<_, Option<String>>(0))?
+            .collect::<Result<Vec<_>, _>>()?
+            .iter()
+            .filter_map(|json| Some(deserialize_curve(json.as_deref()?)?.last()?.concat_end))
+            .fold(0.0, f64::max);
+        let length = if shown > 0.0 { shown } else { (end_ms - start_ms) as f64 / 1000.0 };
+        insert_unknown(conn, (trip, kind), *start_ms, length)?;
+    }
+
+    let unknown: Vec<(String, String, String, i64, f64)> = conn
+        .prepare(
+            "SELECT id, trip_id, camera_kind, start_time_ms, duration_s
+             FROM segments WHERE is_tombstone = 1 AND master_path = ''",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+        .collect::<Result<_, _>>()?;
+    let found: HashSet<String> = scanned
+        .iter()
+        .flat_map(|t| &t.segments)
+        .map(|clip| derive_trip_id(clip.id).to_string())
+        .collect();
+    for (id, trip, kind, start_ms, duration_s) in unknown {
+        if unknown_id(&kind, start_ms).as_ref() != Some(&id) {
+            continue;
+        }
+        // The trip got its id from a clip that is still gone. That one may be
+        // what the timelapses show, and not the clips that are back.
+        if !found.contains(&trip) {
+            continue;
+        }
+        let end_ms = start_ms + (duration_s * 1000.0) as i64;
+        let starts_at = |clip: &Segment| clip.start_time.and_utc().timestamp_millis();
+        let mut back: Vec<&Segment> = scanned
+            .iter()
+            .flat_map(|t| &t.segments)
+            .filter(|c| super::segments::camera_kind_to_str(c.camera_kind) == kind)
+            .filter(|c| (start_ms..end_ms).contains(&starts_at(c)))
+            .collect();
+        if back.is_empty() {
+            continue;
+        }
+        back.sort_by_key(|c| c.start_time);
+        conn.execute("DELETE FROM segments WHERE id = ?1", [&id])?;
+        let mut from = start_ms;
+        for clip in back {
+            let at = starts_at(clip);
+            insert_unknown(conn, (&trip, &kind), from, (at - from) as f64 / 1000.0)?;
+            // As if its row had never been lost. The scan then revives it.
+            conn.execute(
+                "INSERT OR IGNORE INTO segments (id, trip_id, start_time_ms, duration_s, master_path,
+                                                 is_event, camera_kind, last_seen_ms, is_tombstone)
+                 VALUES (?1, ?2, ?3, ?4, '', ?5, ?6, 0, 1)",
+                params![clip.id.to_string(), trip, at, clip.duration_s, clip.is_event, kind],
+            )?;
+            from = from.max(at + (clip.duration_s * 1000.0) as i64);
+        }
+        insert_unknown(conn, (&trip, &kind), from, (end_ms - from) as f64 / 1000.0)?;
+    }
+    Ok(())
+}
+
 /// Call before removing the rows of these clips, in the same transaction. Their
 /// files are already gone, so a problem here is only logged.
 pub(crate) fn before_removing(conn: &Connection, clip_ids: &[String]) {
     let gone: HashSet<&str> = clip_ids.iter().map(String::as_str).collect();
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let done = load_clips(conn)
-        .and_then(|clips| hand_on_ids(conn, &clips, |id| !gone.contains(id), now_ms));
+    let done = load_clips(conn).and_then(|clips| {
+        let here: HashSet<&str> =
+            clips.values().flatten().filter(|c| !c.tombstone).map(|c| c.id.as_str()).collect();
+        hand_on_ids(conn, &clips, |id| here.contains(id) && !gone.contains(id), now_ms)
+    });
     if let Err(e) = done {
         eprintln!("[trips] the rest of a trip may get a new id: {e}");
     }
@@ -171,6 +297,12 @@ fn hand_on_ids(
             let next = clips[i + 1..].iter().find(|c| stays(&c.id));
             let Some(next) = next.and_then(|c| own_trip_id(&c.id)) else { continue };
             if next == *trip || merges.get(&next) == Some(trip) {
+                continue;
+            }
+            // A tombstone did this when its clip went, except in versions that
+            // didn't know how. By now, the next clip can be from a trip that
+            // has only just joined. Don't bring along what was merged into it.
+            if clip.tombstone && merges.values().any(|primary| *primary == next) {
                 continue;
             }
             crate::db::manual_trip_merges::insert_merge(conn, parse(trip)?, parse(&next)?, now_ms)?;
@@ -449,33 +581,30 @@ fn same(a: Option<f64>, b: Option<f64>) -> bool {
 }
 
 /// Move the trips' timelapses and routes to where their footage is now. Must
-/// run after the scan's clips are saved and stale rows are gone.
+/// run after the scan's clips are saved and stale rows are gone. Trips without
+/// any files aren't in the scan, but a clip can leave them too.
 pub(super) fn realign(
     conn: &Connection,
     before: &Before,
     absorbed: Absorbed,
-    trips: &[Trip],
 ) -> Result<(), AppError> {
-    let after = load_clips(conn)?;
-    for trip in trips {
-        let id = trip.id.to_string();
-        let Some(new) = after.get(&id) else { continue };
+    for (id, new) in &load_clips(conn)? {
         let moves_from = |old: &str| Moves::between(before.clips.get(old)?, new, &before.joined);
 
-        let timelapses_from = absorbed.timelapses_from.get(&id).unwrap_or(&id);
+        let timelapses_from = absorbed.timelapses_from.get(id).unwrap_or(id);
         if let Some(moves) = moves_from(timelapses_from).filter(|m| !m.is_empty()) {
-            move_curves(conn, &id, &moves)?;
+            move_curves(conn, id, &moves)?;
         }
 
-        let routes = absorbed.routes.get(&id);
+        let routes = absorbed.routes.get(id);
         // A route is only moved as a whole.
-        let own = moves_from(&id).filter(Moves::all_clips_stayed);
+        let own = moves_from(id).filter(Moves::all_clips_stayed);
         if routes.is_none() && own.as_ref().is_none_or(Moves::is_empty) {
             continue;
         }
-        let saved = crate::db::trip_gps::load(conn, &id)?;
+        let saved = crate::db::trip_gps::load(conn, id)?;
         let version: Option<i32> = conn
-            .query_row("SELECT parser_version FROM trip_gps WHERE trip_id = ?1", [&id], |r| r.get(0))
+            .query_row("SELECT parser_version FROM trip_gps WHERE trip_id = ?1", [id], |r| r.get(0))
             .optional()?;
         if saved.is_none() && routes.is_none() {
             continue;
@@ -491,7 +620,7 @@ pub(super) fn realign(
         }
         points.sort_by(|a, b| a.t_offset_s.total_cmp(&b.t_offset_s));
         // Version 0 has it read again from the clips, for the added ones.
-        crate::db::trip_gps::upsert(conn, &id, &points, version.unwrap_or(0))?;
+        crate::db::trip_gps::upsert(conn, id, &points, version.unwrap_or(0))?;
     }
     Ok(())
 }
@@ -917,5 +1046,115 @@ mod tests {
         // The rear clip's points are for the same moments as the front's.
         let at: Vec<f64> = lib.routes(&id).iter().map(|p| p.0.round()).collect();
         assert_eq!(at, [10.0, 190.0]);
+    }
+
+    fn only_copy(lib: &Library, trip: &str) -> bool {
+        crate::timelapse::coverage::may_hold_only_copy(&lib.db.lock().unwrap(), trip).unwrap()
+    }
+
+    #[test]
+    fn other_clips_cannot_stand_in_for_deleted_ones() {
+        // The user deletes a trip's only original, and keeps its timelapse.
+        // Then a longer clip of the same drive turns up.
+        for forgotten in [false, true] {
+            let lib = Library::new();
+            let id = lib.scan(&[&[B]]).remove(0);
+            lib.timelapse(&id, "F", &[(0.0, 60.0, 16)]);
+            let clip = trip(lib.dir.path(), &[B]).segments.remove(0);
+            std::fs::remove_file(&clip.channels[0].file_path).unwrap();
+            let clip = clip.id.to_string();
+            let trash = |_: &Path| Ok(());
+            crate::tags::commands::delete_segments(&lib.db, &[clip], &HashMap::new(), true, true, &trash).unwrap();
+            if forgotten {
+                // Versions up to 0.10.2 kept no row.
+                lib.db.lock().unwrap().execute("DELETE FROM segments", []).unwrap();
+            }
+            lib.scan(&[]);
+            lib.scan(&[&[D]]);
+            // They become one trip, such as by a merge or a clip in between.
+            let conn = lib.db.lock().unwrap();
+            conn.execute("UPDATE segments SET trip_id = ?1", [&id]).unwrap();
+            drop(conn);
+            assert!(only_copy(&lib, &id), "forgotten: {forgotten}");
+        }
+    }
+
+    #[test]
+    fn a_clip_deleted_outside_the_app_keeps_its_place_in_the_timelapse() {
+        let lib = Library::new();
+        let id = lib.scan(&[&[A, B, C]]).remove(0);
+        lib.timelapse(&id, "F", &[(0.0, 300.0, 16)]);
+        std::fs::remove_file(lib.dir.path().join("180.MP4")).unwrap();
+        lib.scan(&[&[A, C]]);
+        assert_eq!(lib.count("SELECT count(*) FROM segments WHERE is_tombstone = 1"), 1);
+        assert_eq!(lib.timelapses()[0].2, [(0.0, 300.0, 16)]);
+        assert!(only_copy(&lib, &id));
+        // It is found again.
+        lib.scan(&[&[A, B, C]]);
+        assert_eq!(lib.count("SELECT count(*) FROM segments WHERE is_tombstone = 1"), 0);
+        assert!(!only_copy(&lib, &id));
+    }
+
+    #[test]
+    fn originals_of_a_forgotten_trip_replace_its_tombstone() {
+        let lib = Library::new();
+        let id = lib.scan(&[&[A, B, C]]).remove(0);
+        lib.timelapse(&id, "F", &[(0.0, 300.0, 16)]);
+        for at in [0, 180, 240] {
+            std::fs::remove_file(lib.dir.path().join(format!("{at}.MP4"))).unwrap();
+        }
+        lib.db.lock().unwrap().execute("DELETE FROM segments", []).unwrap();
+        lib.scan(&[]);
+        let rows = "SELECT count(*) FROM segments";
+        let gone = "SELECT CAST(TOTAL(duration_s) AS INTEGER) FROM segments WHERE is_tombstone = 1";
+        assert_eq!((lib.count(rows), lib.count(gone)), (1, 300));
+        // The last clip comes back, then all of them.
+        lib.scan(&[&[A, C]]);
+        assert_eq!((lib.count(rows), lib.count(gone)), (3, 60));
+        assert!(only_copy(&lib, &id));
+        assert_eq!(lib.scan(&[&[A, B, C]]), [id.as_str()]);
+        assert_eq!((lib.count(rows), lib.count(gone)), (3, 0));
+        assert!(!only_copy(&lib, &id));
+        assert_eq!(lib.timelapses()[0].2, [(0.0, 300.0, 16)]);
+    }
+
+    #[test]
+    fn a_later_clip_does_not_replace_the_tombstone_of_a_forgotten_trip() {
+        // The first clip was deleted before the others, so the trip's saved
+        // start is the second clip's.
+        let lib = Library::new();
+        let id = lib.scan(&[&[C]]).remove(0);
+        lib.timelapse(&id, "F", &[(0.0, 60.0, 16)]);
+        lib.scan(&[&[C, D]]);
+        std::fs::remove_file(lib.dir.path().join("240.MP4")).unwrap();
+        assert_eq!(lib.scan(&[&[D]]), [id.as_str()]);
+        std::fs::remove_file(lib.dir.path().join("300.MP4")).unwrap();
+        lib.db.lock().unwrap().execute("DELETE FROM segments", []).unwrap();
+        lib.scan(&[]);
+        assert_eq!(lib.scan(&[&[D]]), [id.as_str()]);
+        assert!(only_copy(&lib, &id));
+    }
+
+    #[test]
+    fn a_merge_survives_a_first_clip_that_an_older_version_deleted() {
+        let lib = Library::new();
+        let far = (9000, 60.0);
+        let ids = lib.scan(&[&[A, B], &[far]]);
+        {
+            let conn = lib.db.lock().unwrap();
+            let now = chrono::Utc::now().timestamp_millis();
+            crate::db::manual_trip_merges::insert_merge(&conn, parse(&ids[0]).unwrap(), parse(&ids[1]).unwrap(), now)
+                .unwrap();
+        }
+        assert_eq!(lib.scan(&[&[A, B], &[far]]), [ids[0].as_str()]);
+        lib.timelapse(&ids[0], "F", &[(0.0, 300.0, 16)]);
+        // It kept a tombstone, but didn't hand on the trip's id.
+        std::fs::remove_file(lib.dir.path().join("0.MP4")).unwrap();
+        lib.db
+            .lock()
+            .unwrap()
+            .execute("UPDATE segments SET is_tombstone = 1, master_path = '' WHERE duration_s = 180", [])
+            .unwrap();
+        assert_eq!(lib.scan(&[&[B], &[far]]), [ids[0].as_str()]);
     }
 }

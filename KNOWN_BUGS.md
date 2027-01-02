@@ -8,10 +8,11 @@ When you fix one, delete its entry and say so in the commit. Add new ones here, 
 
 ## First: lost data
 
-### 1. A timelapse can lose its protection or its place after all clips were gone
-- **What happens:** in two rare cases the library no longer knows which clips a timelapse shows. First, if all originals of a trip were deleted and *other* clips join that trip later, "Discard all" in a merge or a rebuild can drop the only copy of the deleted footage. Second, if a clip that a timelapse shows is deleted outside the app, in a trip without a saved route, or if a trip lost all its clips and one is imported again, video and timeline may not match.
-- **How sure:** reproduced with random histories in `src-tauri/src/db/rescan_tests.rs`, which leaves these cases out. Not seen in the app.
-- **Where:** `may_hold_only_copy` in `timelapse/coverage.rs` compares lengths, because the rows of deleted clips go away with the last original. A fix needs the database to remember which clips a timelapse shows.
+### 1. A timelapse can show a clip at the wrong time after the clip was in another trip
+- **What happens:** if a clip that a timelapse shows ends up in another trip and later comes back, video and timeline of that timelapse may not match. Nothing is lost. This is what is left of a bug that could also drop the only copy of deleted footage.
+- **How sure:** reproduced with random histories in `src-tauri/src/db/rescan_tests.rs`, which skips this check (`adrift`). Not seen in the app.
+- **Where:** `realign` in `src-tauri/src/db/trip_changes.rs` only knows which clips were in the trip before and after a scan, not which ones a timelapse shows.
+- **Can't be fixed:** if v0.10.2 or older forgot the clips of a trip, the same can happen when some of them are imported again.
 
 ## Second: playback
 
@@ -99,4 +100,5 @@ They affect v0.10.2 and earlier:
 - In an exported clip, a camera whose recording ended early kept showing its last picture. Cameras could also be out of step if the clip started after that end, or if the front recording was the short one. The missing part is now empty, and a message says so.
 - "Make videos again" didn't say which AVI files failed, or why (issue #7). Now the dialog lists them with the reason, and `.logs/dashcam-<date>-videos.log` has every file. If no video is too short but some AVIs have none, Manage now offers "Make missing videos…". Tell supett when it's released.
 - Front and rear files of a VIOFO whose names are 4 or 5 seconds apart showed as two clips (reported by alinnastac in PR #21, for an A129 Duo). Now they are one. In a library that already has them as two, tags and timelapses move to the joined clip. Tell alinnastac when it's released.
+- If all originals of a trip were deleted and other clips joined it later, "Discard all" in a merge or "Rebuild all" could drop timelapses that were the only copy. The library now remembers that those clips are gone, also in libraries from older versions. A clip deleted outside the app keeps its place in the timeline if its trip has a timelapse. Found here, not reported.
 - Previews from a 70mai A410 that v0.8.0 and earlier imported stayed in the library, even after their trip was deleted (issue #11). Now they go with their video, and Manage offers "Remove previews…". A preview without a readable full video stays. Tell handras1 when it's released: we had told them to delete the files by hand.
