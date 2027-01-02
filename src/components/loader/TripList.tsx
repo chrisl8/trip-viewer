@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { useStore } from "../../state/store";
 import type { Trip } from "../../types/model";
 import type { TimelapseJobRow } from "../../ipc/timelapse";
+import { getNewestTripsFirst, setNewestTripsFirst } from "../../ipc/tripOrder";
 import { TripBadges } from "../sidebar/TripBadges";
 import { TripActionsMenu } from "../trip/TripActionsMenu";
 import { MergeTripsDialog } from "../trip/MergeTripsDialog";
@@ -95,6 +96,22 @@ export function TripList() {
   // Session-only filter: every library initially shows all of its trips.
   const [modeFilter, setModeFilter] = useState<RecordingModeFilter>("all");
   const [filterArchive, setFilterArchive] = useState(archiveRoot);
+  const [newestFirst, setNewestFirst] = useState(false);
+  const list = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    getNewestTripsFirst()
+      .then(setNewestFirst)
+      .catch((e) => console.error("Couldn't load the trip order:", e));
+  }, []);
+
+  function changeOrder(next: boolean) {
+    setNewestFirst(next);
+    list.current?.scrollTo({ top: 0 });
+    setNewestTripsFirst(next).catch((e) =>
+      console.error("Couldn't save the trip order:", e),
+    );
+  }
+
   const presentModes = useMemo(() => availableRecordingModes(trips), [trips]);
 
   // Reset when switching libraries or when deletion removes the selected mode,
@@ -130,10 +147,11 @@ export function TripList() {
 
   // Apply both filters together; the existing selection effect then removes
   // hidden trips from selection, keeping bulk merge and delete actions safe.
-  const visibleTrips = useMemo(
-    () => filterTripsByRecordingMode(reclaimableTrips, activeModeFilter),
-    [reclaimableTrips, activeModeFilter],
-  );
+  const visibleTrips = useMemo(() => {
+    // The store keeps trips from oldest to newest.
+    const shown = filterTripsByRecordingMode(reclaimableTrips, activeModeFilter);
+    return newestFirst ? [...shown].reverse() : shown;
+  }, [reclaimableTrips, activeModeFilter, newestFirst]);
   const withoutMode = useMemo(
     () =>
       activeModeFilter === "all" ? 0 : countTripsWithoutMode(reclaimableTrips),
@@ -330,10 +348,25 @@ export function TripList() {
         </div>
       )}
 
+      {trips.length > 1 && (
+        <select
+          aria-label="Order of the trips"
+          value={newestFirst ? "newest" : "oldest"}
+          onChange={(e) => changeOrder(e.target.value === "newest")}
+          className="mx-4 mt-2 self-start rounded border border-neutral-700 bg-neutral-900 px-2 py-1 text-xs text-neutral-300"
+        >
+          <option value="oldest">Oldest first</option>
+          <option value="newest">Newest first</option>
+        </select>
+      )}
+
       {/* Extra right padding reserves a gutter for the scroll container's
           scrollbar so the per-row kebab (right-1) sits clear of the
           scrollbar track and can't be clicked through it by accident. */}
-      <ul className="flex flex-col gap-1 overflow-y-auto py-2 pl-2 pr-4 [scrollbar-gutter:stable]">
+      <ul
+        ref={list}
+        className="flex flex-col gap-1 overflow-y-auto py-2 pl-2 pr-4 [scrollbar-gutter:stable]"
+      >
         {visibleTrips.map((trip) => {
           const active = trip.id === selectedTripId;
           const archive = trip.archiveOnly === true;

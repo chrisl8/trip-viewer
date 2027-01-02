@@ -74,7 +74,7 @@ Everything here was asked for or offered by someone. Tell them in the issue when
   - It changes how every camera's MP4s are read when there is old data after the end, and raises the GPS `CACHE_VERSION`. Check that other cameras still give the same results.
   - Nobody has tried the map or playback in the running app yet.
   - Left out on purpose: finding G930 cards in "Import from SD", and the more precise `.NMEA` files, which they have on another branch.
-- **Newest trips first** in the trip list, as an option. Asked for by supett ([issue #7](https://github.com/chrisl8/trip-viewer/issues/7)).
+- **Newest trips first** in the trip list, for supett ([issue #7](https://github.com/chrisl8/trip-viewer/issues/7)), is built. Tell them when it's released.
 - **Surround view export** for supett ([issue #7](https://github.com/chrisl8/trip-viewer/issues/7)) is built. Tell them when it's released.
 
 ## Waiting for someone else

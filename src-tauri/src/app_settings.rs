@@ -70,6 +70,22 @@ pub struct AppSettings {
     /// are deleted from the card.
     #[serde(default)]
     pub keep_clips_on_card: bool,
+    /// Order of the trip list in the sidebar.
+    #[serde(default)]
+    pub newest_trips_first: bool,
+}
+
+#[tauri::command]
+pub fn get_newest_trips_first(settings: tauri::State<'_, AppSettingsHandle>) -> bool {
+    settings.read().newest_trips_first
+}
+
+#[tauri::command]
+pub fn set_newest_trips_first(
+    newest_first: bool,
+    settings: tauri::State<'_, AppSettingsHandle>,
+) -> Result<(), AppError> {
+    settings.update(|s| s.newest_trips_first = newest_first)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -252,6 +268,7 @@ mod tests {
             s.ffmpeg_path = Some("/usr/bin/ffmpeg".into());
             s.nvenc_hevc = Some(true);
             s.keep_clips_on_card = true;
+            s.newest_trips_first = true;
             s.schema_version = 1;
         })
         .unwrap();
@@ -260,6 +277,7 @@ mod tests {
         assert_eq!(s.ffmpeg_path.as_deref(), Some("/usr/bin/ffmpeg"));
         assert_eq!(s.nvenc_hevc, Some(true));
         assert!(s.keep_clips_on_card);
+        assert!(s.newest_trips_first);
         assert_eq!(s.schema_version, 1);
     }
 

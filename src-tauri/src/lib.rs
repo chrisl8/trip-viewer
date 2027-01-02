@@ -311,6 +311,8 @@ pub fn run() {
             gps::dump_miltona_gps_debug,
             import::discover_sources,
             import::start_import,
+            app_settings::get_newest_trips_first,
+            app_settings::set_newest_trips_first,
             import::get_keep_clips_on_card,
             import::set_keep_clips_on_card,
             import::start_folder_import,
