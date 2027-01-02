@@ -2,7 +2,7 @@
 
 Every bug we know of that isn't fixed, in the order to fix them. Last checked against the code on 2026-12-31 (`4d5f3cf`). Features and bigger playback work are in [ROADMAP.md](ROADMAP.md).
 
-When you fix one, delete its entry and say so in the commit. Add new ones here, not in a separate list. Don't renumber: other notes may point to the numbers. Numbers 2 to 5, 7, 11, 14, 21 to 24 and 26 are fixed.
+When you fix one, delete its entry and say so in the commit. Add new ones here, not in a separate list. Don't renumber: other notes may point to the numbers. Numbers 2 to 5, 7, 11, 13, 14, 21 to 24 and 26 are fixed.
 
 **How sure we are** is part of each entry: *reproduced* means it was seen here, *from the code* means nobody has triggered it yet, *reported* means only a user has seen it.
 
@@ -46,10 +46,6 @@ Work on 6 and 8 together, because they probably affect each other. This is step 
 - **What happens:** in one real trip, Front lost 4 s and Rear 8 s of video while the sound went on. Those cameras then lag up to about 1 s of playback at 8x for the rest of the timelapse.
 - **How sure:** reproduced in one trip. Four others have similar small jumps and weren't checked.
 - **Where:** the plan uses each clip's video length, but ffmpeg joins clips by their longest track. Likely fix: use the same length in both. Existing timelapses would have to be made again.
-
-### 13. Old 70mai A410 previews stay in the library
-- **What happens:** previews that v0.8.0 and earlier imported (`…F_1.MP4`, about 27 MB each) are hidden, but still take up space, and deleting their trip doesn't remove them. The user has to delete them by hand.
-- **How sure:** known since the fix in v0.8.1. It affects handras1 (issue #11), who reported the previews.
 
 ### 27. An export of several recordings can leave out the first one
 - **What happens:** if the recordings have B-frames (pictures stored out of order), the export starts with the second recording. With a keyframe every second, only up to a second is missing. Nothing warns about it.
@@ -103,3 +99,4 @@ They affect v0.10.2 and earlier:
 - In an exported clip, a camera whose recording ended early kept showing its last picture. Cameras could also be out of step if the clip started after that end, or if the front recording was the short one. The missing part is now empty, and a message says so.
 - "Make videos again" didn't say which AVI files failed, or why (issue #7). Now the dialog lists them with the reason, and `.logs/dashcam-<date>-videos.log` has every file. If no video is too short but some AVIs have none, Manage now offers "Make missing videos…". Tell supett when it's released.
 - Front and rear files of a VIOFO whose names are 4 or 5 seconds apart showed as two clips (reported by alinnastac in PR #21, for an A129 Duo). Now they are one. In a library that already has them as two, tags and timelapses move to the joined clip. Tell alinnastac when it's released.
+- Previews from a 70mai A410 that v0.8.0 and earlier imported stayed in the library, even after their trip was deleted (issue #11). Now they go with their video, and Manage offers "Remove previews…". A preview without a readable full video stays. Tell handras1 when it's released: we had told them to delete the files by hand.

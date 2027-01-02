@@ -51,7 +51,7 @@ fn make_scan_error(path: &Path, err: &AppError) -> ScanError {
 /// Is this the small copy a 70mai A410 makes of each front clip? Versions up to
 /// 0.8.0 imported them, usually as `…F_1.MP4`. They are 640x360 H.264, and the
 /// real clips are HEVC. Goes by the video, because `_1` can be a real clip too.
-fn is_camera_preview(path: &Path, probe: impl Fn(&Path) -> Result<ChannelMeta, AppError>) -> bool {
+pub(crate) fn is_camera_preview(path: &Path, probe: impl Fn(&Path) -> Result<ChannelMeta, AppError>) -> bool {
     // About 11 MB a minute. Skips opening most real clips a second time.
     const MAX_BYTES: u64 = 100_000_000;
     std::fs::metadata(path).is_ok_and(|m| m.len() <= MAX_BYTES)
@@ -374,7 +374,7 @@ fn close_trip(segments: Vec<Segment>) -> Trip {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::env::temp_dir;
     use std::fs;
@@ -416,7 +416,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    fn write_clip(path: &Path, media_conf: mp4::MediaConfig) {
+    pub(crate) fn write_clip(path: &Path, media_conf: mp4::MediaConfig) {
         let config = mp4::Mp4Config {
             major_brand: "isom".parse().unwrap(),
             minor_version: 0,
@@ -435,17 +435,18 @@ mod tests {
         writer.write_end().unwrap();
     }
 
+    pub(crate) fn h264(width: u16, height: u16) -> mp4::MediaConfig {
+        mp4::MediaConfig::AvcConfig(mp4::AvcConfig {
+            width,
+            height,
+            seq_param_set: vec![0x67, 0x64, 0, 0x1f],
+            pic_param_set: vec![0x68],
+        })
+    }
+
     #[test]
     fn camera_previews_are_not_clips() {
         let dir = tempfile::tempdir().unwrap();
-        let h264 = |width, height| {
-            mp4::MediaConfig::AvcConfig(mp4::AvcConfig {
-                width,
-                height,
-                seq_param_set: vec![0x67, 0x64, 0, 0x1f],
-                pic_param_set: vec![0x68],
-            })
-        };
         let hevc = mp4::MediaConfig::HevcConfig(mp4::HevcConfig { width: 640, height: 360 });
         let clip = |name: &str| dir.path().join(name);
         write_clip(&clip("NO20260103-120010-000001F_1.MP4"), h264(640, 360));

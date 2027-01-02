@@ -45,6 +45,7 @@ pub fn segment_files(
 ///
 /// The AVI that a video was made from goes with it, and goes first: the video
 /// is what leads to the AVI, so while the AVI can't go, the video stays too.
+/// The same goes for the camera's preview of a video.
 pub fn trash_files(
     files: &[PathBuf],
     archive_root: &Path,
@@ -56,7 +57,9 @@ pub fn trash_files(
     for file in files {
         let result = match file.try_exists() {
             Ok(false) => continue,
-            Ok(true) => trash_avi_of(file, archive_root, trash, trashed).and_then(|()| trash(file)),
+            Ok(true) => trash_avi_of(file, archive_root, trash, trashed)
+                .and_then(|()| trash_previews_of(file, trash, trashed))
+                .and_then(|()| trash(file)),
             Err(e) => Err(e.to_string()),
         };
         match result {
@@ -86,6 +89,15 @@ fn trash_avi_of(
     };
     result.map_err(|e| format!("the AVI file it was made from couldn't be deleted: {e}"))?;
     *trashed += 1;
+    Ok(())
+}
+
+fn trash_previews_of(video: &Path, trash: TrashFn, trashed: &mut usize) -> Result<(), String> {
+    let previews = crate::camera_previews::of_video(video).map_err(|e| e.to_string());
+    for preview in previews? {
+        trash(&preview).map_err(|e| format!("its small preview couldn't be deleted: {e}"))?;
+        *trashed += 1;
+    }
     Ok(())
 }
 

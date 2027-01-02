@@ -32,6 +32,28 @@ export function removeAviOriginal(name: string): Promise<boolean> {
   return invoke<boolean>("remove_avi_original", { name });
 }
 
+/** A camera's small copy of a video, which older versions imported too. */
+export interface CameraPreview {
+  path: string;
+  sizeBytes: number;
+  /** The full video it is a copy of. Null if that is gone. */
+  video: string | null;
+}
+
+export function listCameraPreviews(): Promise<CameraPreview[]> {
+  return invoke<CameraPreview[]>("list_camera_previews");
+}
+
+export interface RemovedPreviews {
+  removed: number;
+  failures: { path: string; message: string }[];
+}
+
+/** Trashes every preview whose full video is in the library. */
+export function removeCameraPreviews(): Promise<RemovedPreviews> {
+  return invoke<RemovedPreviews>("remove_camera_previews");
+}
+
 export interface RemakeReport {
   outcome: "made" | "notNeeded" | "unusable" | "failed";
   /** Why there is no new video, if there should be one. */

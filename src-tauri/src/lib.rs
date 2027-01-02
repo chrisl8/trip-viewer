@@ -2,6 +2,7 @@ mod app_settings;
 mod archive;
 pub mod avi;
 mod avi_originals;
+mod camera_previews;
 mod db;
 mod deletion;
 mod error;
@@ -359,6 +360,8 @@ pub fn run() {
             avi_originals::list_avi_originals,
             avi_originals::remove_avi_original,
             avi_originals::remake_avi_video,
+            camera_previews::list_camera_previews,
+            camera_previews::remove_camera_previews,
             startup::get_startup_status,
             get_video_port,
             playback_details::get_system_details,

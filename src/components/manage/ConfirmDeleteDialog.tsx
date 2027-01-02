@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { listAviOriginals } from "../../ipc/library";
+import { listAviOriginals, listCameraPreviews } from "../../ipc/library";
 import { listScanCoverage } from "../../ipc/scanner";
 import { getAllTags } from "../../ipc/tags";
 import { tripTimelapseCoverage } from "../../ipc/timelapse";
@@ -65,8 +65,9 @@ export function ConfirmDeleteDialog({
       // Only used for a warning, so a failure here doesn't block.
       listScanCoverage().catch(() => []),
       listAviOriginals(),
+      listCameraPreviews(),
     ])
-      .then(([timelapses, tags, scans, avis]) => {
+      .then(([timelapses, tags, scans, avis, previews]) => {
         if (!active) return;
         const tagged = (name: string) =>
           new Set(
@@ -78,6 +79,7 @@ export function ConfirmDeleteDialog({
           timelapses,
           scans,
           avis,
+          previews,
           keptIds: tagged("keep"),
           eventIds: tagged("event"),
           library: useStore.getState().trips,
@@ -203,6 +205,15 @@ export function ConfirmDeleteDialog({
                   {size(plan.avis.bytes)}
                   <div className="text-xs text-neutral-500">
                     The recordings these videos were made from
+                  </div>
+                </div>
+              )}
+              {plan.previews.count > 0 && (
+                <div>
+                  {plural(plan.previews.count, "preview video")}
+                  {size(plan.previews.bytes)}
+                  <div className="text-xs text-neutral-500">
+                    Small copies that the camera made of these videos
                   </div>
                 </div>
               )}

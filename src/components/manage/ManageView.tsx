@@ -7,8 +7,14 @@ import {
   type UserApplicableTag,
 } from "../../ipc/tags";
 import { type TripCoverage, tripTimelapseCoverage } from "../../ipc/timelapse";
-import { type AviOriginal, listAviOriginals } from "../../ipc/library";
+import {
+  type AviOriginal,
+  type CameraPreview,
+  listAviOriginals,
+  listCameraPreviews,
+} from "../../ipc/library";
 import { avisToRemake, removableAvis, sumAvis } from "../../utils/aviOriginals";
+import { removablePreviews, sumPreviews } from "../../utils/cameraPreviews";
 import { describeMissing, isComplete } from "../../utils/timelapseCoverage";
 import { useStore } from "../../state/store";
 import type { Segment, Tag, Trip } from "../../types/model";
@@ -35,6 +41,7 @@ import { ConfirmTagDialog } from "./ConfirmTagDialog";
 import { planTagChange, type TagPlan } from "../../utils/tagPlan";
 import { RemakeVideosDialog } from "./RemakeVideosDialog";
 import { RemoveAvisDialog } from "./RemoveAvisDialog";
+import { RemovePreviewsDialog } from "./RemovePreviewsDialog";
 import { TagBadge } from "./TagBadge";
 
 const LENGTHS = [1, 2, 5, 10, 30];
@@ -92,6 +99,8 @@ export function ManageView() {
   const [avis, setAvis] = useState<AviOriginal[]>([]);
   const [removingAvis, setRemovingAvis] = useState(false);
   const [remaking, setRemaking] = useState(false);
+  const [previews, setPreviews] = useState<CameraPreview[]>([]);
+  const [removingPreviews, setRemovingPreviews] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tagging, setTagging] = useState<{
     tag: UserApplicableTag;
@@ -136,6 +145,16 @@ export function ManageView() {
       active = false;
     };
   }, [trips, removingAvis, remaking]);
+
+  useEffect(() => {
+    let active = true;
+    listCameraPreviews()
+      .then((all) => active && setPreviews(all))
+      .catch((e) => console.error("listCameraPreviews failed", e));
+    return () => {
+      active = false;
+    };
+  }, [trips, removingPreviews]);
 
   const tagsBySegment = useMemo(() => {
     const map = new Map<string, Tag[]>();
@@ -309,6 +328,8 @@ export function ManageView() {
   );
 
   const withoutVideo = avis.filter((a) => a.video === null).length;
+  const removable = removablePreviews(previews);
+  const lonePreviews = previews.filter((p) => p.video === null);
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-neutral-950 text-neutral-100">
@@ -369,6 +390,29 @@ export function ManageView() {
               className="shrink-0 rounded-md border border-neutral-700 px-3 py-1 text-neutral-300 hover:bg-neutral-800"
             >
               Remove AVI files…
+            </button>
+          )}
+        </div>
+      )}
+
+      {previews.length > 0 && (
+        <div className="flex items-center gap-3 border-b border-neutral-800 px-4 py-2 text-xs text-neutral-400">
+          <span className="mr-auto">
+            {plural(previews.length, "small preview video")} from your 70mai{" "}
+            {previews.length === 1 ? "takes" : "take"} up{" "}
+            {formatBytes(sumPreviews(previews).bytes)}. Older versions of Trip
+            Viewer imported these with the full videos.{" "}
+            {removable.length > 0 &&
+              `You can remove ${lonePreviews.length > 0 ? `${removable.length} of them` : previews.length === 1 ? "it" : "them"} without losing any trips. `}
+            {lonePreviews.length > 0 &&
+              `Trip Viewer can't find or read the full ${lonePreviews.length === 1 ? "video" : "videos"} of ${lonePreviews[0].path.split(/[\\/]/).pop()}${lonePreviews.length > 1 ? ` and ${lonePreviews.length - 1} more` : ""}, so you can only delete ${lonePreviews.length === 1 ? "that one" : "those"} by hand, from your library's folder.`}
+          </span>
+          {removable.length > 0 && (
+            <button
+              onClick={() => setRemovingPreviews(true)}
+              className="shrink-0 rounded-md border border-neutral-700 px-3 py-1 text-neutral-300 hover:bg-neutral-800"
+            >
+              Remove previews…
             </button>
           )}
         </div>
@@ -636,6 +680,12 @@ export function ManageView() {
             setRemovingAvis(false);
             void useStore.getState().refreshLibrarySummary();
           }}
+        />
+      )}
+      {removingPreviews && (
+        <RemovePreviewsDialog
+          previews={previews}
+          onClose={() => setRemovingPreviews(false)}
         />
       )}
       {deleting && (

@@ -21,6 +21,7 @@ const facts = (extra: Partial<DeleteFacts> = {}): DeleteFacts => ({
   keptIds: new Set(),
   eventIds: new Set(),
   avis: [],
+  previews: [],
   library: [],
   ...extra,
 });
@@ -63,6 +64,19 @@ describe("planDelete", () => {
       expect(plan.avis).toEqual({ count: 1, bytes: 7 });
     }
     expect(planDelete("trips", [item("x")], facts(), false).avis.count).toBe(0);
+  });
+
+  it("counts the previews that go with their videos", () => {
+    const preview = (path: string, video: string | null) => ({ path, sizeBytes: 3, video });
+    const previews = [
+      preview("/lib/a_1.MP4", "/lib/a.MP4"),
+      preview("/lib/b_1.MP4", "/lib/b.MP4"),
+      preview("/lib/c_1.MP4", null),
+    ];
+    const ok = item("ok");
+    ok.segments[0].channels = [{ filePath: "/lib/a.MP4", label: "Front" }] as never;
+    const plan = planDelete("trips", [ok], facts({ previews }), false);
+    expect(plan.previews).toEqual({ count: 1, bytes: 3 });
   });
 
   it("counts cameras without timelapses as a risk", () => {
