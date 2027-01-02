@@ -1,6 +1,6 @@
 //! Filename parsing with auto-detection across multiple dashcam formats.
 //!
-//! We try each parser in order (Wolf Box → Thinkware → Miltona → 70mai → VIOFO → Wolfcam → GM → Generic4Channel)
+//! We try each parser in order (Wolf Box G930 → Wolf Box → Thinkware → Miltona → 70mai → VIOFO → Wolfcam → GM → Generic4Channel)
 //! and use the first one that recognizes the filename. This lets the app
 //! accept footage from any supported dashcam without the user having to
 //! configure anything or rename files.
@@ -11,6 +11,7 @@ use crate::model::{
 };
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventMode {
@@ -151,6 +152,7 @@ fn parsers() -> Vec<Box<dyn FilenameParser>> {
     // can't conflict; the generic 4-channel parser runs last so it only
     // catches leftovers.
     vec![
+        Box::new(WolfBoxG930Parser),
         Box::new(WolfBoxParser),
         Box::new(ThinkwareParser),
         Box::new(MiltonaParser),
@@ -171,6 +173,15 @@ fn strip_video_ext(filename: &str) -> Option<&str> {
         }
     }
     None
+}
+
+/// Is this a clip from a Wolf Box G930? It shares `CameraKind::WolfBox` but
+/// stores GPS differently (see `gps/g930.rs`).
+pub fn is_g930(clip: &Path) -> bool {
+    let matches = |name: &str| WolfBoxG930Parser.parse(name).is_some();
+    clip.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
+        matches(name) || split_copy_number(name).is_some_and(|(original, _)| matches(&original))
+    })
 }
 
 // ── Wolf Box ────────────────────────────────────────────────────────────────
@@ -216,6 +227,43 @@ impl FilenameParser for WolfBoxParser {
             event_mode,
             channel_label,
             group_key,
+            camera_kind: CameraKind::WolfBox,
+        })
+    }
+}
+
+// ── Wolf Box G930 ───────────────────────────────────────────────────────────
+//
+// Format: `CHn-YYYYMMDD-HHMMSS.mp4`, with `[G]` at the end for g-sensor events
+// Examples: `CH1-20261226-194319.mp4`, `CH2-20261223-080040[G].mp4`
+//   CH1 = Front, CH2 = Rear
+
+struct WolfBoxG930Parser;
+
+impl FilenameParser for WolfBoxG930Parser {
+    fn parse(&self, filename: &str) -> Option<ParsedName> {
+        let stem = strip_video_ext(filename)?;
+        let (stem, event_mode, event_code) = match stem.strip_suffix("[G]") {
+            Some(stem) => (stem, EventMode::Event, "02"),
+            None => (stem, EventMode::Normal, "00"),
+        };
+        let (channel, date_time) = stem.split_once('-')?;
+        let channel_label = match channel {
+            "CH1" => LABEL_FRONT,
+            "CH2" => LABEL_REAR,
+            _ => return None,
+        };
+        // chrono also accepts numbers without their leading zeros.
+        if date_time.len() != 15 {
+            return None;
+        }
+        let start_time = NaiveDateTime::parse_from_str(date_time, "%Y%m%d-%H%M%S").ok()?;
+
+        Some(ParsedName {
+            start_time,
+            event_mode,
+            channel_label: channel_label.to_string(),
+            group_key: format!("wb:{}_{event_code}", start_time.format("%Y_%m_%d_%H%M%S")),
             camera_kind: CameraKind::WolfBox,
         })
     }
@@ -814,6 +862,49 @@ mod tests {
     }
 
     #[test]
+    fn parses_wolfbox_g930() {
+        let p = parse("CH1-20261226-194319.mp4").unwrap();
+        assert_eq!(p.camera_kind, CameraKind::WolfBox);
+        assert_eq!(p.channel_label, LABEL_FRONT);
+        assert_eq!(p.event_mode, EventMode::Normal);
+        let start = NaiveDate::from_ymd_opt(2026, 12, 26).unwrap().and_hms_opt(19, 43, 19);
+        assert_eq!(p.start_time, start.unwrap());
+    }
+
+    #[test]
+    fn g930_events_pair_up_apart_from_normal_clips() {
+        let front = parse("CH1-20261223-080040[G].mp4").unwrap();
+        let rear = parse("CH2-20261223-080040[G].mp4").unwrap();
+        let normal = parse("CH1-20261223-080040.mp4").unwrap();
+        assert_eq!(front.event_mode, EventMode::Event);
+        assert_eq!(rear.channel_label, LABEL_REAR);
+        assert_eq!(front.group_key, rear.group_key);
+        assert_ne!(front.group_key, normal.group_key);
+    }
+
+    #[test]
+    fn recognizes_g930_clips_by_name() {
+        for name in [
+            "CH1-20261226-194319.mp4",
+            "CH2-20261223-080040[G].MP4",
+            "CH1-20261226-194319_1.mp4",
+            "CH2-20261223-080040[G]_12.mp4",
+        ] {
+            assert!(is_g930(&Path::new("/Normal/CH1").join(name)), "{name}");
+        }
+        for name in [
+            "CH3-20261226-194319.mp4",
+            "CH1-20261326-194319.mp4",
+            "CH1-20261226-19431.mp4",
+            "CH1-20261226-194319[X].mp4",
+            "CH1-20261226-194319.NMEA",
+            "2026_03_15_173951_02_F.MP4",
+        ] {
+            assert!(!is_g930(Path::new(name)), "{name}");
+        }
+    }
+
+    #[test]
     fn parses_rear_lowercase_extension() {
         let p = parse("2026_04_10_162529_00_R.mp4").unwrap();
         assert_eq!(p.channel_label, LABEL_REAR);
@@ -1044,6 +1135,8 @@ mod tests {
             "2025_0706_201953_F",
             "20260830154425_000001F",
             "2026_03_06_072552_A",
+            "CH1-20261226-194319",
+            "CH2-20261223-080040[G]",
         ] {
             let original = parse(&format!("{name}.MP4")).unwrap();
             let copy = parse(&format!("{name}_1.MP4")).unwrap();

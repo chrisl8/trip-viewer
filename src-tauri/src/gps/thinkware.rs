@@ -16,17 +16,14 @@
 //! track with no RMC sentence in it, so support is detected per file with
 //! [`has_gps_track`] instead of being assumed for the brand.
 
-use super::mp4_samples::{movie_duration_s, read_moov, track_samples};
+use super::mp4_samples::{movie_duration_s, read_moov, read_sample, track_samples};
 use crate::error::AppError;
 use crate::model::GpsPoint;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 const KNOTS_TO_MPS: f64 = 1852.0 / 3600.0;
 const FALLBACK_SAMPLES_PER_S: f64 = 10.0;
-/// Real samples are about 140 bytes. Anything huge is a corrupt size.
-const MAX_SAMPLE_LEN: u32 = 4096;
 /// Three seconds of samples: enough to see whether RMC sentences are present.
 const DETECT_SAMPLES: usize = 30;
 
@@ -85,13 +82,6 @@ pub fn has_gps_track(path: &Path) -> bool {
         .any(|&(offset, size)| {
             read_sample(&mut file, offset, size).is_ok_and(|s| rmc_sentence(&s).is_some())
         })
-}
-
-fn read_sample(file: &mut File, offset: u64, size: u32) -> std::io::Result<Vec<u8>> {
-    let mut buf = vec![0u8; size.min(MAX_SAMPLE_LEN) as usize];
-    file.seek(SeekFrom::Start(offset))?;
-    file.read_exact(&mut buf)?;
-    Ok(buf)
 }
 
 /// The RMC sentence from its talker id up to the checksum, if the checksum

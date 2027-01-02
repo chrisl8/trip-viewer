@@ -22,7 +22,7 @@ use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 /// Bump when a decoder's output changes without a `GPS_PARSER_VERSION` bump.
-const CACHE_VERSION: i32 = 1;
+const CACHE_VERSION: i32 = 2;
 
 static OPEN: Mutex<Option<(PathBuf, Connection)>> = Mutex::new(None);
 

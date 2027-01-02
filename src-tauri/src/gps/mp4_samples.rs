@@ -8,6 +8,14 @@ use std::io::{Read, Seek, SeekFrom};
 /// Refuse absurd box sizes / sample counts from corrupt files.
 const MAX_MOOV_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_SAMPLES: usize = 500_000;
+/// Real GPS samples are about 140 bytes. Anything huge is a corrupt size.
+const MAX_SAMPLE_LEN: u32 = 4096;
+
+pub(super) struct TimedSample {
+    pub time_s: f64,
+    pub offset: u64,
+    pub size: u32,
+}
 
 /// Walk top-level boxes and return the body of `moov`.
 pub(super) fn read_moov(file: &mut File) -> Result<Option<Vec<u8>>, AppError> {
@@ -112,6 +120,48 @@ pub(super) fn track_samples(moov: &[u8], handler: &[u8; 4]) -> Option<Vec<(u64, 
     None
 }
 
+/// Every track with this handler type, with each sample's time in the video.
+pub(super) fn timed_tracks(moov: &[u8], handler: &[u8; 4]) -> Vec<Vec<TimedSample>> {
+    children(moov)
+        .into_iter()
+        .filter(|(typ, _)| typ == b"trak")
+        .filter_map(|(_, trak)| {
+            let samples = samples_if_handler(trak, handler)?;
+            let times = sample_times(trak, samples.len())?;
+            let timed = samples.into_iter().zip(times);
+            Some(timed.map(|((offset, size), time_s)| TimedSample { time_s, offset, size }).collect())
+        })
+        .collect()
+}
+
+fn sample_times(trak: &[u8], count: usize) -> Option<Vec<f64>> {
+    let mdia = child(trak, b"mdia")?;
+    let mdhd = child(mdia, b"mdhd")?;
+    let timescale = be_u32(mdhd, if *mdhd.first()? == 1 { 20 } else { 12 })?;
+    if timescale == 0 {
+        return None;
+    }
+    let stts = child(child(child(mdia, b"minf")?, b"stbl")?, b"stts")?;
+    let mut times = Vec::with_capacity(count);
+    let (mut ticks, mut entry) = (0u64, 8);
+    while times.len() < count {
+        let (run, delta) = (be_u32(stts, entry)?, be_u32(stts, entry + 4)?);
+        for _ in 0..(run as usize).min(count - times.len()) {
+            times.push(ticks as f64 / f64::from(timescale));
+            ticks += u64::from(delta);
+        }
+        entry += 8;
+    }
+    Some(times)
+}
+
+pub(super) fn read_sample(file: &mut File, offset: u64, size: u32) -> std::io::Result<Vec<u8>> {
+    let mut buf = vec![0u8; size.min(MAX_SAMPLE_LEN) as usize];
+    file.seek(SeekFrom::Start(offset))?;
+    file.read_exact(&mut buf)?;
+    Ok(buf)
+}
+
 fn samples_if_handler(trak: &[u8], handler: &[u8; 4]) -> Option<Vec<(u64, u32)>> {
     let mdia = child(trak, b"mdia")?;
     let hdlr = child(mdia, b"hdlr")?;
@@ -199,18 +249,27 @@ pub(super) mod test_support {
         v
     }
 
-    fn build_moov(handler: &[u8; 4], sizes: &[u32], duration_ms: u32, data_offset: u32) -> Vec<u8> {
-        let mut mvhd = vec![0u8; 100];
-        mvhd[12..16].copy_from_slice(&1000u32.to_be_bytes()); // timescale
-        mvhd[16..20].copy_from_slice(&duration_ms.to_be_bytes());
+    /// Handler type, samples, and how long each sample lasts in ms.
+    type Track<'a> = (&'a [u8; 4], &'a [Vec<u8>], &'a [u32]);
+
+    fn build_trak((handler, samples, durations_ms): Track, data_offset: u32) -> Vec<u8> {
+        let mut mdhd = vec![0u8; 24];
+        mdhd[12..16].copy_from_slice(&1000u32.to_be_bytes()); // timescale
 
         let mut hdlr = vec![0u8; 24];
         hdlr[8..12].copy_from_slice(handler);
 
-        let sample_count = sizes.len() as u32;
+        let sample_count = samples.len() as u32;
+        let mut stts = vec![0u8; 4];
+        stts.extend_from_slice(&(durations_ms.len() as u32).to_be_bytes());
+        for ms in durations_ms {
+            stts.extend_from_slice(&1u32.to_be_bytes()); // one entry per sample
+            stts.extend_from_slice(&ms.to_be_bytes());
+        }
+
         let mut stsz = vec![0u8; 8]; // uniform size 0: one size per sample
         stsz.extend_from_slice(&sample_count.to_be_bytes());
-        stsz.extend(sizes.iter().flat_map(|s| s.to_be_bytes()));
+        stsz.extend(samples.iter().flat_map(|s| (s.len() as u32).to_be_bytes()));
 
         let mut stsc = vec![0u8; 8];
         stsc[4..8].copy_from_slice(&1u32.to_be_bytes());
@@ -222,31 +281,50 @@ pub(super) mod test_support {
         stco[4..8].copy_from_slice(&1u32.to_be_bytes());
         stco.extend_from_slice(&data_offset.to_be_bytes());
 
-        let stbl = mp4_box(
-            b"stbl",
-            &[mp4_box(b"stsz", &stsz), mp4_box(b"stsc", &stsc), mp4_box(b"stco", &stco)].concat(),
-        );
-        let minf = mp4_box(b"minf", &stbl);
-        let mdia = mp4_box(b"mdia", &[mp4_box(b"hdlr", &hdlr), minf].concat());
-        let trak = mp4_box(b"trak", &mdia);
-        mp4_box(b"moov", &[mp4_box(b"mvhd", &mvhd), trak].concat())
+        let tables = [(b"stts", stts), (b"stsz", stsz), (b"stsc", stsc), (b"stco", stco)];
+        let stbl: Vec<u8> = tables.iter().flat_map(|(typ, body)| mp4_box(typ, body)).collect();
+        let minf = mp4_box(b"minf", &mp4_box(b"stbl", &stbl));
+        let mdia = [mp4_box(b"mdhd", &mdhd), mp4_box(b"hdlr", &hdlr), minf].concat();
+        mp4_box(b"trak", &mp4_box(b"mdia", &mdia))
     }
 
-    /// A minimal MP4 with one data track holding `samples`.
+    fn build_moov(tracks: &[Track], duration_ms: u32, mut data_offset: u32) -> Vec<u8> {
+        let mut mvhd = vec![0u8; 100];
+        mvhd[12..16].copy_from_slice(&1000u32.to_be_bytes()); // timescale
+        mvhd[16..20].copy_from_slice(&duration_ms.to_be_bytes());
+
+        let mut body = mp4_box(b"mvhd", &mvhd);
+        for &track in tracks {
+            body.extend(build_trak(track, data_offset));
+            data_offset += track.1.iter().map(|s| s.len() as u32).sum::<u32>();
+        }
+        mp4_box(b"moov", &body)
+    }
+
+    fn write(tracks: &[Track], duration_ms: u32) -> tempfile::NamedTempFile {
+        let moov_len = build_moov(tracks, duration_ms, 0).len();
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        f.write_all(&build_moov(tracks, duration_ms, moov_len as u32)).unwrap();
+        for sample in tracks.iter().flat_map(|(_, samples, _)| *samples) {
+            f.write_all(sample).unwrap();
+        }
+        f.flush().unwrap();
+        f
+    }
+
+    /// A minimal MP4 with several data tracks.
+    pub(crate) fn write_tracks(tracks: &[Track]) -> tempfile::NamedTempFile {
+        let length = |(_, _, durations): &Track| durations.iter().sum();
+        write(tracks, tracks.iter().map(length).max().unwrap_or(0))
+    }
+
+    /// A minimal MP4 with one data track holding `samples`, evenly spaced.
     pub(crate) fn write_clip(
         handler: &[u8; 4],
         samples: &[Vec<u8>],
         duration_ms: u32,
     ) -> tempfile::NamedTempFile {
-        let sizes: Vec<u32> = samples.iter().map(|s| s.len() as u32).collect();
-        let moov_len = build_moov(handler, &sizes, duration_ms, 0).len();
-        let moov = build_moov(handler, &sizes, duration_ms, moov_len as u32);
-        let mut f = tempfile::NamedTempFile::new().unwrap();
-        f.write_all(&moov).unwrap();
-        for s in samples {
-            f.write_all(s).unwrap();
-        }
-        f.flush().unwrap();
-        f
+        let each = vec![duration_ms / samples.len().max(1) as u32; samples.len()];
+        write(&[(handler, samples, &each)], duration_ms)
     }
 }

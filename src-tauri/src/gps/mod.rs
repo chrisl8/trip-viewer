@@ -2,6 +2,7 @@
 //! `CameraKind` since each dashcam stores GPS in its own proprietary layout.
 
 pub(crate) mod cache;
+pub mod g930;
 pub mod mai70;
 pub(crate) mod mai70_log;
 pub mod miltona;
@@ -15,7 +16,7 @@ mod viofo_timing;
 use crate::archive::{require_db, ArchiveSlot};
 use crate::error::AppError;
 use crate::model::GpsPoint;
-use crate::scan::naming::CameraKind;
+use crate::scan::naming::{is_g930, CameraKind};
 use rayon::prelude::*;
 use serde::Deserialize;
 use std::path::Path;
@@ -75,6 +76,9 @@ fn decode_complete(request: &GpsRequest) -> Result<Decoded, AppError> {
         None => {
             let decoded = match kind {
                 CameraKind::Viofo => Decoded::Viofo(viofo::extract_video_timed(path)?),
+                CameraKind::WolfBox if is_g930(path) => {
+                    Decoded::Other(g930::extract_complete(path)?)
+                }
                 CameraKind::WolfBox => Decoded::Other(shenshu::extract_complete(path)?),
                 CameraKind::Mai70 => Decoded::Other(mai70::extract_complete(path)?),
                 CameraKind::Thinkware => Decoded::Other(thinkware::extract_complete(path)?),
@@ -193,6 +197,7 @@ pub fn extract_for_kind(path: &Path, kind: CameraKind) -> Result<Vec<GpsPoint>, 
 
 fn extract_tolerant(path: &Path, kind: CameraKind) -> Result<Vec<GpsPoint>, AppError> {
     match kind {
+        CameraKind::WolfBox if is_g930(path) => g930::extract(path),
         CameraKind::WolfBox => shenshu::extract(path),
         CameraKind::Miltona => miltona::extract(path),
         CameraKind::Thinkware => thinkware::extract(path),
@@ -243,6 +248,21 @@ mod tests {
         assert!(clips[1].as_ref().unwrap_err().to_string().contains("bad"));
         assert!(clips[2].as_ref().unwrap().is_empty());
         assert_eq!(clips[3].as_ref().unwrap(), &[point(2.0)]);
+    }
+
+    #[test]
+    fn g930_clips_use_their_own_decoder_for_playback_and_saved_routes() {
+        let records = [g930::tests::record(4530.0, 1030.0, 36, 90)];
+        let clip = mp4_samples::test_support::write_clip(b"meta", &records, 1000);
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["CH1-20260110-100000.mp4", "CH1-20260110-100000[G].mp4"] {
+            let path = dir.path().join(name);
+            std::fs::copy(clip.path(), &path).unwrap();
+            let live = extract_for_kind(&path, CameraKind::WolfBox).unwrap();
+            assert_eq!(live.len(), 1, "{name}");
+            let saved = extract_clips(&[request(path.to_str().unwrap(), CameraKind::WolfBox)]);
+            assert_eq!(saved[0].as_ref().unwrap(), &live, "{name}");
+        }
     }
 
     #[test]
