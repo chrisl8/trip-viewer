@@ -356,7 +356,7 @@ fn run_inner(
         }
     }
 
-    let spec = ExportSpec {
+    let mut spec = ExportSpec {
         layout: args.layout,
         slot_size: args.slot_size,
         pip_edge: args.pip_edge,
@@ -372,8 +372,21 @@ fn run_inner(
         audio: &prepared.audio,
         delays_s: &prepared.delays_s,
         gaps: &gaps,
+        from_start: &[],
         output: partial,
     };
+    // A second more, because ffmpeg aims a bit early and pictures can be stored
+    // out of order.
+    let from_start: Vec<bool> = prepared
+        .channel_files
+        .iter()
+        .enumerate()
+        .map(|(i, files)| {
+            let second = mp4_probe::second_keyframe_s(Path::new(&files[0])).unwrap_or(0.0);
+            spec.seek_and_lead(i).0 < second + 1.0
+        })
+        .collect();
+    spec.from_start = &from_start;
     let ff_args = build_args(&spec);
 
     let mut cmd = ffmpeg_command(ffmpeg_path);
@@ -422,9 +435,10 @@ mod tests {
     }
 
     /// The ffmpeg on PATH, if any (the tests that need it are skipped
-    /// without one).
+    /// without one). `TEST_FFMPEG` chooses another one, such as an old version.
     fn which_ffmpeg() -> Result<String, ()> {
-        let ok = ffmpeg_command("ffmpeg")
+        let ffmpeg = std::env::var("TEST_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
+        let ok = ffmpeg_command(&ffmpeg)
             .arg("-version")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -432,7 +446,7 @@ mod tests {
             .map(|s| s.success())
             .unwrap_or(false);
         if ok {
-            Ok("ffmpeg".to_string())
+            Ok(ffmpeg)
         } else {
             Err(())
         }
@@ -524,9 +538,9 @@ mod tests {
             let graph = format!("{source}{ins}concat=n={}", parts.len());
             let done = ffmpeg_command(&ff)
                 .args(["-y", "-v", "error", "-filter_complex", &graph])
-                // No B-frames, like every camera so far. With them, ffmpeg 8.0
-                // can skip the first file of a list (9.1 doesn't).
-                .args(["-c:v", "libx264", "-bf", "0", "-pix_fmt", "yuv420p"])
+                // With B-frames and a single keyframe, which is the hardest to
+                // seek in.
+                .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
                 .arg(path(name))
                 .status()
                 .unwrap();
@@ -608,6 +622,42 @@ mod tests {
             return;
         };
         assert_eq!(colors, ["red", "red", "green", "green", "blue", "blue"]);
+    }
+
+    #[test]
+    fn the_first_recording_is_shown_wherever_the_clip_starts() {
+        // ffmpeg before 9.1 left it out if the seek had to go back to its first
+        // keyframe.
+        for (start, colors) in [
+            (0.0, &["red", "red", "red", "red", "green", "green", "blue"][..]),
+            (0.04, &["red", "red", "red", "red", "green", "green", "blue"][..]),
+            (2.0, &["red", "red", "green", "green", "blue"][..]),
+        ] {
+            let Some((_, shown)) = rear_colors([4.0, 4.0], 4.0, start, colors.len() as f64) else {
+                return;
+            };
+            assert_eq!(shown, colors, "from {start} s");
+        }
+    }
+
+    #[test]
+    fn the_second_keyframe_is_found() {
+        let Ok(ff) = which_ffmpeg() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        for (every, expected) in [("45", 1.5), ("1000", f64::INFINITY)] {
+            let clip = dir.path().join(format!("{every}.mp4"));
+            let done = ffmpeg_command(&ff)
+                .args(["-v", "error", "-f", "lavfi", "-i", "color=red:s=64x36:r=30:d=4"])
+                .args(["-c:v", "libx264", "-g", every])
+                .arg(&clip)
+                .status()
+                .unwrap();
+            assert!(done.success());
+            assert_eq!(mp4_probe::second_keyframe_s(&clip), Some(expected));
+        }
+        assert_eq!(mp4_probe::second_keyframe_s(&dir.path().join("gone.mp4")), None);
     }
 
     /// Whether there is sound in the middle of each second. Front's first

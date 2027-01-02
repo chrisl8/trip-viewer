@@ -146,6 +146,30 @@ pub fn keyframe_spacing(path: &Path) -> Option<KeyframeSpacing> {
     (fps.is_finite() && fps > 0.0).then_some(KeyframeSpacing { max_gap_s, fps })
 }
 
+/// When the video can be decoded from scratch for the second time, in seconds.
+/// Infinite if it has only one keyframe, `None` if the index can't be read or
+/// doesn't say.
+pub fn second_keyframe_s(path: &Path) -> Option<f64> {
+    let mp4 = open_mp4(path).ok()?;
+    let track = mp4
+        .tracks()
+        .values()
+        .find(|t| matches!(t.track_type(), Ok(TrackType::Video)))?;
+    let stbl = &track.trak.mdia.minf.stbl;
+    let Some(&second) = stbl.stss.as_ref()?.entries.get(1) else {
+        return Some(f64::INFINITY);
+    };
+    let mut before = u64::from(second.checked_sub(1)?);
+    let mut ticks = 0;
+    for entry in &stbl.stts.entries {
+        let count = before.min(u64::from(entry.sample_count));
+        ticks += count * u64::from(entry.sample_delta);
+        before -= count;
+    }
+    let timescale = track.trak.mdia.mdhd.timescale;
+    (timescale > 0).then(|| ticks as f64 / f64::from(timescale))
+}
+
 /// `deltas` is the `stts` table (sample count, ticks per sample) and
 /// `keyframes` the `stss` table (sample numbers, counted from 1).
 fn max_keyframe_gap_s(deltas: &[(u32, u32)], keyframes: &[u32], timescale: u32) -> Option<f64> {

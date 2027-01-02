@@ -247,6 +247,11 @@ pub struct ExportSpec<'a> {
     /// Parts of the clip without a recording, per channel (see `Fit`; missing
     /// entries mean none). The channel isn't shown there.
     pub gaps: &'a [Vec<(f64, f64)>],
+    /// Channels to read from the start of their list instead of seeking to the
+    /// clip (missing entries mean seek). Needed if the clip starts before the
+    /// second keyframe: ffmpeg before 9.1 can then leave out the whole first
+    /// recording. It costs nothing, as decoding starts at the first one anyway.
+    pub from_start: &'a [bool],
     pub output: &'a Path,
 }
 
@@ -282,11 +287,26 @@ impl ExportSpec<'_> {
         format!(":enable='not({})'", gaps.join("+"))
     }
 
+    /// The filter that cuts off what comes before the clip, for a channel that
+    /// is read from the start. `name` is `trim` or `atrim`.
+    fn cut(&self, channel: usize, name: &str) -> String {
+        let (from, _) = self.seek_and_lead(channel);
+        if self.reads_from_start(channel) && from > 0.0 {
+            format!("{name}=start={from:.3},")
+        } else {
+            String::new()
+        }
+    }
+
+    fn reads_from_start(&self, channel: usize) -> bool {
+        self.from_start.get(channel).copied().unwrap_or(false)
+    }
+
     /// Where to start reading a channel, and how long to hold its first
     /// frame / stay silent first. A delayed channel is read earlier; if
     /// that would be before the start of the recording, the missing part
     /// becomes the lead-in.
-    fn seek_and_lead(&self, channel: usize) -> (f64, f64) {
+    pub fn seek_and_lead(&self, channel: usize) -> (f64, f64) {
         let want = self.trim_start_s - self.delay_of(channel);
         if want >= 0.0 {
             (want, 0.0)
@@ -362,7 +382,8 @@ pub fn build_filter_graph(spec: &ExportSpec<'_>) -> (String, bool) {
             String::new()
         };
         format!(
-            "[{idx}:v]setpts=PTS-STARTPTS{}{hold},fps={OUT_FPS},{}{}[{label}]",
+            "[{idx}:v]{}setpts=PTS-STARTPTS{}{hold},fps={OUT_FPS},{}{}[{label}]",
+            spec.cut(idx, "trim"),
             spec.late_start(idx),
             turns[idx],
             fit(w, h)
@@ -414,8 +435,9 @@ pub fn build_filter_graph(spec: &ExportSpec<'_>) -> (String, bool) {
                 ",aresample=async=1:first_pts=0"
             };
             let late = spec.late_start(ch);
+            let cut = spec.cut(ch, "atrim");
             parts.push(format!(
-                "[{ch}:a]asetpts=PTS-STARTPTS{late}{fill}{silence},volume={vol:.3}[a{k}]"
+                "[{ch}:a]{cut}asetpts=PTS-STARTPTS{late}{fill}{silence},volume={vol:.3}[a{k}]"
             ));
         }
         if spec.audio.len() == 1 {
@@ -444,10 +466,16 @@ pub fn build_args(spec: &ExportSpec<'_>) -> Vec<String> {
         // Seek to the clip start inside the concatenated channel (the
         // lists carry per-file durations, which is what makes seeking
         // across files possible) and read only as much as the clip needs.
-        a.push("-ss".into());
-        a.push(format!("{:.3}", spec.seek_and_lead(idx).0));
+        let (from, _) = spec.seek_and_lead(idx);
+        let mut length = spec.duration_s;
+        if spec.reads_from_start(idx) {
+            length += from; // the filter graph cuts this off
+        } else {
+            a.push("-ss".into());
+            a.push(format!("{from:.3}"));
+        }
         a.push("-t".into());
-        a.push(format!("{:.3}", spec.duration_s));
+        a.push(format!("{length:.3}"));
         a.extend(["-f", "concat", "-safe", "0", "-i"].map(String::from));
         a.push(list.to_string_lossy().into_owned());
     }
@@ -624,6 +652,7 @@ mod tests {
             audio,
             delays_s: &[],
             gaps: &[],
+            from_start: &[],
             output: out,
         }
     }
@@ -800,5 +829,21 @@ mod tests {
             map_tile_size(LayoutKind::Pip, SlotSize::Small, PipEdge::Top, 2),
             (384, 216)
         );
+    }
+
+    #[test]
+    fn a_channel_read_from_the_start_is_cut_in_the_graph() {
+        let lists = [PathBuf::from("/t/f.txt"), PathBuf::from("/t/r.txt")];
+        let out = Path::new("/t/out.mp4");
+        let mut s = spec(&lists, &[1], None, &[(0, 1.0)], out);
+        s.from_start = &[true, false];
+        let joined = build_args(&s).join(" ");
+        assert!(joined.starts_with(
+            "-t 42.500 -f concat -safe 0 -i /t/f.txt -ss 12.500 -t 30.000 -f concat -safe 0 -i /t/r.txt"
+        ), "{joined}");
+        let (g, _) = build_filter_graph(&s);
+        assert!(g.contains("[0:v]trim=start=12.500,setpts=PTS-STARTPTS"), "{g}");
+        assert!(g.contains("[0:a]atrim=start=12.500,asetpts=PTS-STARTPTS"), "{g}");
+        assert!(g.contains("[1:v]setpts=PTS-STARTPTS"), "{g}");
     }
 }

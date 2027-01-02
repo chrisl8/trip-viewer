@@ -2,7 +2,7 @@
 
 Every bug we know of that isn't fixed, in the order to fix them. Last checked against the code on 2026-12-31 (`4d5f3cf`). Features and bigger playback work are in [ROADMAP.md](ROADMAP.md).
 
-When you fix one, delete its entry and say so in the commit. Add new ones here, not in a separate list. Don't renumber: other notes may point to the numbers. Numbers 2 to 5, 7, 11, 13, 14, 21 to 24 and 26 are fixed.
+When you fix one, delete its entry and say so in the commit. Add new ones here, not in a separate list. Don't renumber: other notes may point to the numbers. Numbers 2 to 5, 7, 11, 13, 14, 21 to 24, 26 and 27 are fixed.
 
 **How sure we are** is part of each entry: *reproduced* means it was seen here, *from the code* means nobody has triggered it yet, *reported* means only a user has seen it.
 
@@ -48,12 +48,6 @@ Work on 6 and 8 together, because they probably affect each other. This is step 
 - **How sure:** reproduced in one trip. Four others have similar small jumps and weren't checked.
 - **Where:** the plan uses each clip's video length, but ffmpeg joins clips by their longest track. Likely fix: use the same length in both. Existing timelapses would have to be made again.
 
-### 27. An export of several recordings can leave out the first one
-- **What happens:** if the recordings have B-frames (pictures stored out of order), the export starts with the second recording. With a keyframe every second, only up to a second is missing. Nothing warns about it.
-- **How sure:** reproduced with ffmpeg alone, versions 8.0.1 and 8.1.4. The second one is in our Flatpak. Version 9.1 is fine. Only clips made or converted with ffmpeg are affected: none of the camera originals we have use B-frames.
-- **Where:** `build_args` in `src-tauri/src/export/layout.rs` seeks with `-ss` in a list of files. Without `-ss`, the same list is read correctly. To try it: two clips from `libx264` with its default settings, in a concat list, read with `-ss 0`.
-- **Not checked:** timelapses, which also join recordings.
-
 ## Fourth: small things, mostly quick
 
 ### 15. Folder import refusals start with "internal error:"
@@ -95,4 +89,6 @@ Work on 6 and 8 together, because they probably affect each other. This is step 
 
 ## Fixed on `main`, not released yet
 
-Nothing at the moment.
+They affect v0.10.3 and earlier:
+
+- An export of several recordings could leave out the whole first one without a warning, and then show the others too early. It happened with ffmpeg before 9.1, such as the one in the Flatpak, if the recordings have no sound and the clip started before the first one's second keyframe. Mostly recordings with B-frames were affected, such as ones made or converted with ffmpeg. Timelapses weren't. Found here, not reported.
