@@ -23,9 +23,9 @@ It doesn't log every frame or write to disk, so it needs no debug mode. Nothing 
 - **Fixed:** after a jump, the other cameras played on without Front while it was still seeking.
 - **Fixed:** after a jump far into a clip, a camera sometimes stopped for data, and the others waited for it for up to a second or so.
 
-**Done when** both are fixed and the playback test passes every time. The rest is in [KNOWN_BUGS.md](KNOWN_BUGS.md), 6 and 8.
+**Done when** both are fixed and the playback test passes every time. The rest is in [KNOWN_BUGS.md](KNOWN_BUGS.md), 8.
 
-[Issue #30](https://github.com/chrisl8/trip-viewer/issues/30) reports Front stalls, lost sync and a jumping GPS marker in the v0.9.1 Flatpak on a Linux laptop where v0.7.0 played well. We don't know the cause, and these may be part of it. It stays open, but nothing here waits for it. When these are fixed, ask there for another try with "Copy playback details".
+[Issue #30](https://github.com/chrisl8/trip-viewer/issues/30) reported Front stalls and lost sync on a Linux laptop. In v0.10.3 the cameras recover there by themselves within a second or two. Why Front is slow is still unknown.
 
 ### 3. Review the playback code
 
@@ -69,13 +69,14 @@ mpv comes before the other native options because it is a complete player made f
 
 Everything here was asked for or offered by someone. Tell them in the issue when it's done. Bugs they reported are in [KNOWN_BUGS.md](KNOWN_BUGS.md).
 
-Nothing at the moment.
+- **supett** ([issue #7](https://github.com/chrisl8/trip-viewer/issues/7)):
+  - **Newest first in the Timelapse Library too**, like the trip list (`TimelapseView.tsx` always starts with the oldest trip).
+  - **Video from GM recordings that lost their beginning.** We only promised to look into it. `avi.rs` refuses them because the AVI header is missing, but ffmpeg decodes them as raw H.264 (`-f h264`): about a minute from `18762`, and a few seconds from `18412` and `18863`. All three are in the private test footage. The video may belong to another camera or recording than the file name says, so the app can't just trust the name for camera and time.
 
 ## Waiting for someone else
 
-- **Marcus-P** ([issue #30](https://github.com/chrisl8/trip-viewer/issues/30)): playback details from v0.10.2, and whether the folder window stays in front on GNOME. They also plan to build map following with a margin (F07). The playback design questions in [issue #45](https://github.com/chrisl8/trip-viewer/issues/45) come after that.
+- **Marcus-P** ([issue #30](https://github.com/chrisl8/trip-viewer/issues/30)): whether the colored noise goes away with "Direct" video frames, and the output of two timed starts ([KNOWN_BUGS.md](KNOWN_BUGS.md), 9 and "Slow start"). They also plan to build map following with a margin (F07). The playback design questions in [issue #45](https://github.com/chrisl8/trip-viewer/issues/45) come after that.
 - **PartyLich** ([pull request #47](https://github.com/chrisl8/trip-viewer/pull/47)): playback, the map and a scan with real G930 clips, because we only had made-up ones. They may also add finding G930 cards in "Import from SD", and the more precise `.NMEA` files. We also asked them in [issue #48](https://github.com/chrisl8/trip-viewer/issues/48) for a few untouched files from the card, for our private test footage.
-- **supett** ([issue #7](https://github.com/chrisl8/trip-viewer/issues/7)): why 8 AVIs couldn't be made into videos. v0.10.3 shows the reasons.
 - **alinnastac** ([pull request #21](https://github.com/chrisl8/trip-viewer/pull/21)): whether v0.10.3 pairs the clips of a real VIOFO A129.
 - **handras1** ([issue #11](https://github.com/chrisl8/trip-viewer/issues/11)): whether the 70mai A410 cleans up old previews on the card by itself.
 - **Sample files** for cameras we can't support without them: Garmin Tandem from yotiko ([issue #9](https://github.com/chrisl8/trip-viewer/issues/9)), Rexing R4 from KillerOfPie ([issue #13](https://github.com/chrisl8/trip-viewer/issues/13)), and GPS for the Wolfcam X5 from megrog2 ([issue #14](https://github.com/chrisl8/trip-viewer/issues/14)).
