@@ -8,7 +8,9 @@
 use serde::Deserialize;
 
 use crate::error::AppError;
-use crate::export::layout::{ExportCodec, ExportQuality, LayoutKind, PipEdge, SlotSize};
+use crate::export::layout::{
+    surround_cell, ExportCodec, ExportQuality, LayoutKind, PipEdge, SlotSize,
+};
 use crate::model::label_rank;
 use crate::scan::naming::CameraKind;
 
@@ -104,7 +106,6 @@ pub struct Prepared {
     pub duration_s: f64,
     /// Channel labels in ffmpeg input order: main, small tiles, then any
     /// channel used only for its audio.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub labels: Vec<String>,
     pub main: usize,
     pub slots: Vec<usize>,
@@ -212,20 +213,34 @@ pub fn prepare(args: &StartExportArgs) -> Result<Prepared, AppError> {
         }
     }
 
-    if !available.contains(&args.main_label) {
+    let mut wanted = args.slot_labels.clone();
+    let mut main_label = args.main_label.clone();
+    if args.layout == LayoutKind::Surround {
+        // No camera is the main one, so any of them may be missing. Its place
+        // stays black.
+        let cells: Vec<String> = available
+            .iter()
+            .filter(|l| surround_cell(l).is_some())
+            .cloned()
+            .collect();
+        main_label = cells.first().cloned().ok_or_else(|| {
+            err("no camera recorded the whole of this part of the trip: choose a shorter part")
+        })?;
+        wanted = Some(cells);
+    }
+    if !available.contains(&main_label) {
         return Err(err(format!(
-            "main channel '{}' is not available in the selected segments",
-            args.main_label
+            "main channel '{main_label}' is not available in the selected segments"
         )));
     }
 
-    let mut labels = vec![args.main_label.clone()];
-    let wanted: Vec<String> = match &args.slot_labels {
+    let mut labels = vec![main_label.clone()];
+    let wanted: Vec<String> = match &wanted {
         Some(v) => v.clone(),
         None => available.clone(),
     };
     for l in wanted {
-        if l == args.main_label || labels.contains(&l) {
+        if l == main_label || labels.contains(&l) {
             continue;
         }
         if available.contains(&l) {
@@ -470,6 +485,21 @@ mod tests {
         let p = prepare(&a).unwrap();
         assert_eq!(p.labels, vec!["Front", "Interior"]);
         assert!(p.warnings.iter().any(|w| w.starts_with("Rear skipped")));
+    }
+
+    #[test]
+    fn a_surround_view_works_without_one_of_its_cameras() {
+        let all = [("Front", "/f"), ("Rear", "/r"), ("Left mirror", "/l"), ("Right mirror", "/m")];
+        let mut a = args(vec![seg(60.0, &all), seg(60.0, &all[1..])]);
+        a.layout = LayoutKind::Surround;
+        a.show_map = false;
+        a.audio.clear();
+        assert_eq!(prepare(&a).unwrap().labels, ["Front", "Rear", "Left mirror", "Right mirror"]);
+
+        a.duration_s = 90.0;
+        let p = prepare(&a).unwrap();
+        assert_eq!(p.labels, ["Rear", "Left mirror", "Right mirror"]);
+        assert!(p.warnings[0].starts_with("Front skipped"));
     }
 
     #[test]

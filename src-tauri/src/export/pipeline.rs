@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use crate::error::AppError;
-use crate::export::layout::{build_args, map_tile_size, ExportSpec, MAP_FPS};
+use crate::export::layout::{build_args, map_tile_size, ExportSpec, LayoutKind, MAP_FPS};
 use crate::export::minimap::{render_frames, Backdrop, TrackPoint};
 use crate::export::plan::{prepare, MapStyle, Prepared, StartExportArgs};
 use crate::export::runner::run_with_progress;
@@ -291,7 +291,7 @@ fn run_inner(
 
     // Mini-map: a small lossless 1 fps video that the main run reads.
     let mut map_video: Option<PathBuf> = None;
-    if args.show_map {
+    if args.show_map && args.layout != LayoutKind::Surround {
         let track = gather_track(args, prepared);
         if track.is_empty() {
             prepared
@@ -346,6 +346,7 @@ fn run_inner(
         trim_start_s: prepared.local_start_s,
         duration_s: prepared.duration_s,
         channel_lists: &lists,
+        labels: &prepared.labels,
         main: prepared.main,
         slots: &prepared.slots,
         map: map_video.as_deref(),

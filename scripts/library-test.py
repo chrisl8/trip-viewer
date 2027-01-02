@@ -379,13 +379,14 @@ def merge_trips(t):
     check_merged()
 
 
-def looks_like(picture, clip, second, size, corner):
+def looks_like(picture, clip, second, size, corner, turn=""):
     """How much a part of `picture` looks like that moment of a clip, where 1 is
     the same. The right moment gives 0.92 or more. A tenth of a second off gives
     less than 0.9 for Front and Rear, but not always for Interior, where little
     moves."""
     (width, height), (left, top) = size, corner
-    filters = f"[0]crop={width}:{height}:{left}:{top}[a];[1]scale={width}:{height}[b];[a][b]ssim"
+    filters = f"[0]crop={width}:{height}:{left}:{top}[a];"
+    filters += f"[1]{turn}scale={width}:{height}[b];[a][b]ssim"
     command = ["ffmpeg", "-nostdin", "-i", str(picture), "-ss", str(second), "-i", str(clip)]
     done = subprocess.run(
         [*command, "-lavfi", filters, "-frames:v", "1", "-f", "null", "-"],
@@ -446,12 +447,51 @@ def export_clip(t):
     t.check("the originals are unchanged", contents(videos_dir), videos)
 
 
+def export_surround(t):
+    t.start(trips=0)
+    t.app.button("Import from SD")
+    t.app.button("Start Import")
+    t.finish_import()
+    t.wait_for_trips(1)
+    videos_dir, output = t.archive / "Videos", t.archive / "export.mp4"
+    videos = contents(videos_dir)
+
+    t.step("Export 5 seconds of GM's surround view, which is the first choice")
+    t.open_menu("1 segment", "Export clip…")
+    surround = "//label[contains(., 'Surround view')]/input"
+    t.check("it is chosen", t.app.is_ticked(surround), True)
+    t.app.fill("//label[contains(., 'Start (m:ss)')]/input", "1:00")
+    t.app.fill("//label[contains(., 'Length')]/input", "5")
+    t.app.button("Choose file and export")
+    t.app.save_as(output, "Export clip")
+    t.app.find("//*[text()='Clip exported.']")
+    warnings = "return document.querySelectorAll('.fixed.inset-0 .text-amber-300').length"
+    t.check("it has no warnings", t.app.run(warnings), 0)
+    t.app.button("Done")
+    t.check("it has H.264 video, and no sound", probe(output, "stream=codec_name"), ["h264"])
+    t.check("it lasts 5 seconds", round(float(probe(output, "format=duration")[0]), 1), 5.0)
+    picture = t.archive / "frame.png"
+    command = ["ffmpeg", "-nostdin", "-v", "error", "-ss", "2", "-i", str(output)]
+    subprocess.run([*command, "-frames:v", "1", str(picture)], check=True)
+    for camera, size, corner, turn in (
+        ("ML", (610, 1084), (0, 0), "transpose=cclock,"),
+        ("FR", (960, 540), (614, 0), ""),
+        ("RR", (960, 540), (614, 544), ""),
+        ("MR", (610, 1084), (1578, 0), "transpose=clock,"),
+    ):
+        clip = next(videos_dir.glob(f"*_{camera}_*"))
+        score = looks_like(picture, clip, 62, size, corner, turn)
+        t.check(f"{camera} is in its place at the right moment ({score:.2f})", score > 0.9, True)
+    t.check("the originals are unchanged", contents(videos_dir), videos)
+
+
 PARTS = {
     "import": import_and_delete,
     "originals": delete_originals,
     "events": import_events,
     "merge": merge_trips,
     "export": export_clip,
+    "surround": export_surround,
 }
 
 
@@ -481,6 +521,9 @@ def run_part_in(name, part, app):
     if part in ("originals", "merge", "export"):
         card, sandbox = "", [name]
         archive = test_data("archive", name, "short-merge", "--processed")
+    elif part == "surround":
+        card = test_data("card", name, "gm-surround-vision")
+        archive, sandbox = test_data("archive", name), [name, "--card", name]
     else:
         footage = "short-merge" if part == "import" else "event-day"
         card = test_data("card", name, footage, "photos")

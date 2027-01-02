@@ -3,7 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { pickMp4ToSave } from "./dialog";
 import type { CameraKind } from "../types/model";
 
-export type ExportLayout = "side" | "pip";
+export type ExportLayout = "side" | "pip" | "surround";
 export type ExportSlotSize = "small" | "medium" | "large";
 export type ExportPipEdge = "top" | "bottom";
 export type ExportQuality = "high" | "balanced" | "small";

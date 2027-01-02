@@ -65,10 +65,6 @@ An experiment, not a decision to switch. It asks whether the web engines are the
 
 mpv comes before the other native options because it is a complete player made for embedding. WebKitGTK already uses GStreamer on Linux, and shipping it on Windows and macOS is more work. Precise sync between cameras is likely harder with LibVLC. FFmpeg only decodes, so we would have to write the player. `DESIGN.md` rejects an experimental Tauri plugin for mpv, not mpv itself.
 
-## Surround view export
-
-Asked for in [issue #7](https://github.com/chrisl8/trip-viewer/issues/7). Clip export will be able to save all four GM Surround Vision cameras in one video, arranged like the surround view in the player: front above rear, with the mirrors turned beside them. It adds a layout to the existing export. The pull requests it waited for are merged. Promised to supett.
-
 ## People who are waiting for us
 
 Everything here was asked for or offered by someone. Tell them in the issue when it's done. Bugs they reported are in [KNOWN_BUGS.md](KNOWN_BUGS.md).
@@ -79,7 +75,7 @@ Everything here was asked for or offered by someone. Tell them in the issue when
   - Nobody has tried the map or playback in the running app yet.
   - Left out on purpose: finding G930 cards in "Import from SD", and the more precise `.NMEA` files, which they have on another branch.
 - **Newest trips first** in the trip list, as an option. Asked for by supett ([issue #7](https://github.com/chrisl8/trip-viewer/issues/7)).
-- **Surround view export** for supett, see above.
+- **Surround view export** for supett ([issue #7](https://github.com/chrisl8/trip-viewer/issues/7)) is built. Tell them when it's released.
 
 ## Waiting for someone else
 

@@ -11,9 +11,14 @@
 //!   (burned-in date/speed/coordinates stay readable).
 //! - [`LayoutKind::Pip`]: picture-in-picture. The canvas stays 1920x1080
 //!   and the small videos sit along the top or bottom edge.
+//! - [`LayoutKind::Surround`]: the four cameras of a surround view together,
+//!   without a main one and without a map, as in the player
+//!   (`surroundLayout.ts`).
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+
+use crate::model::{LABEL_FRONT, LABEL_LEFT_MIRROR, LABEL_REAR, LABEL_RIGHT_MIRROR};
 
 pub const MAIN_W: u32 = 1920;
 pub const MAIN_H: u32 = 1080;
@@ -30,6 +35,7 @@ pub const MAP_FPS: u32 = 1;
 pub enum LayoutKind {
     Side,
     Pip,
+    Surround,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,11 +108,41 @@ pub struct Plan {
     pub slots: Vec<Rect>,
 }
 
+const SURROUND_GAP: u32 = 4;
+/// Front and rear at the size a GM Surround Vision Recorder stores them.
+const SURROUND_MIDDLE: (u32, u32) = (960, 540);
+/// The mirrors are as high as front and rear together, and keep their shape.
+const SURROUND_MIRROR: (u32, u32) = (610, 2 * 540 + SURROUND_GAP);
+const SURROUND_CANVAS: (u32, u32) = (
+    2 * (SURROUND_MIRROR.0 + SURROUND_GAP) + SURROUND_MIDDLE.0,
+    SURROUND_MIRROR.1,
+);
+
+/// Where a camera goes in the surround view, and the ffmpeg filter that turns
+/// it so that forward is up. `None` if it isn't one of the four.
+pub fn surround_cell(label: &str) -> Option<(Rect, &'static str)> {
+    let middle_x = SURROUND_MIRROR.0 + SURROUND_GAP;
+    let (x, y, (w, h), turn) = match label {
+        LABEL_LEFT_MIRROR => (0, 0, SURROUND_MIRROR, "transpose=cclock,"),
+        LABEL_FRONT => (middle_x, 0, SURROUND_MIDDLE, ""),
+        LABEL_REAR => (middle_x, SURROUND_MIDDLE.1 + SURROUND_GAP, SURROUND_MIDDLE, ""),
+        LABEL_RIGHT_MIRROR => (
+            middle_x + SURROUND_MIDDLE.0 + SURROUND_GAP,
+            0,
+            SURROUND_MIRROR,
+            "transpose=clock,",
+        ),
+        _ => return None,
+    };
+    Some((Rect { x, y, w, h }, turn))
+}
+
 fn even_down(v: u32) -> u32 {
     v & !1
 }
 
-/// Compute the canvas and slot rectangles for `n_slots` small tiles.
+/// Compute the canvas and slot rectangles for `n_slots` small tiles. Not for
+/// the surround view, where a camera's place depends on which one it is.
 pub fn plan_layout(kind: LayoutKind, size: SlotSize, edge: PipEdge, n_slots: usize) -> Plan {
     let main = Rect {
         x: 0,
@@ -124,6 +160,7 @@ pub fn plan_layout(kind: LayoutKind, size: SlotSize, edge: PipEdge, n_slots: usi
     }
     let n = n_slots as u32;
     match kind {
+        LayoutKind::Surround => unreachable!("see surround_cell"),
         LayoutKind::Side => {
             let requested = match size {
                 SlotSize::Small => 270,
@@ -193,6 +230,8 @@ pub struct ExportSpec<'a> {
     pub duration_s: f64,
     /// ffmpeg concat-demuxer list file for each channel.
     pub channel_lists: &'a [PathBuf],
+    /// Camera of each entry of `channel_lists`.
+    pub labels: &'a [String],
     /// Index into `channel_lists` of the full-size channel.
     pub main: usize,
     /// Indices into `channel_lists` of the small tiles, in display order.
@@ -256,7 +295,24 @@ fn fit(w: u32, h: u32) -> String {
 /// produces an `[aout]` audio label.
 pub fn build_filter_graph(spec: &ExportSpec<'_>) -> (String, bool) {
     let n_slots = slot_count(spec.slots.len(), spec.map.is_some());
-    let plan = plan_layout(spec.layout, spec.slot_size, spec.pip_edge, n_slots);
+    // What to do with a channel before it is scaled.
+    let mut turns = vec![""; spec.channel_lists.len()];
+    let plan = if spec.layout == LayoutKind::Surround {
+        // `prepare` only lets the four cameras through, and no map.
+        let mut cell = |ch: usize| {
+            let (rect, turn) = surround_cell(&spec.labels[ch]).expect("a surround camera");
+            turns[ch] = turn;
+            rect
+        };
+        Plan {
+            canvas_w: SURROUND_CANVAS.0,
+            canvas_h: SURROUND_CANVAS.1,
+            main: cell(spec.main),
+            slots: spec.slots.iter().map(|&ch| cell(ch)).collect(),
+        }
+    } else {
+        plan_layout(spec.layout, spec.slot_size, spec.pip_edge, n_slots)
+    };
     let dur = spec.duration_s;
     let mut parts: Vec<String> = Vec::new();
 
@@ -276,7 +332,8 @@ pub fn build_filter_graph(spec: &ExportSpec<'_>) -> (String, bool) {
             String::new()
         };
         format!(
-            "[{idx}:v]setpts=PTS-STARTPTS{hold},fps={OUT_FPS},{}[{label}]",
+            "[{idx}:v]setpts=PTS-STARTPTS{hold},fps={OUT_FPS},{}{}[{label}]",
+            turns[idx],
             fit(w, h)
         )
     };
@@ -297,7 +354,7 @@ pub fn build_filter_graph(spec: &ExportSpec<'_>) -> (String, bool) {
     }
 
     // Chain the overlays: bg <- main <- s0 <- s1 ...
-    parts.push("[bg][main]overlay=0:0[o0]".to_string());
+    parts.push(format!("[bg][main]overlay={}:{}[o0]", plan.main.x, plan.main.y));
     for (k, r) in plan.slots.iter().enumerate().take(n_slots) {
         parts.push(format!("[o{k}][s{k}]overlay={}:{}[o{}]", r.x, r.y, k + 1));
     }
@@ -515,6 +572,7 @@ mod tests {
             trim_start_s: 12.5,
             duration_s: 30.0,
             channel_lists: lists,
+            labels: &[],
             main: 0,
             slots,
             map,
@@ -550,6 +608,26 @@ mod tests {
         assert!(g.contains("[0:a]asetpts=PTS-STARTPTS,volume=1.000[a0]"));
         assert!(!g.contains("trim"));
         assert!(g.ends_with("[a0]anull[aout]"));
+    }
+
+    #[test]
+    fn the_surround_view_turns_the_mirrors_beside_front_and_rear() {
+        let mut lists = lists3();
+        lists.push("/t/l.txt".into());
+        // In another order than on screen: the name decides the place.
+        let labels = [LABEL_REAR, LABEL_RIGHT_MIRROR, LABEL_FRONT, LABEL_LEFT_MIRROR].map(String::from);
+        let mut s = spec(&lists, &[1, 2, 3], None, &[], Path::new("/o.mp4"));
+        s.layout = LayoutKind::Surround;
+        s.labels = &labels;
+        let (g, _) = build_filter_graph(&s);
+        assert!(g.contains("color=c=black:s=2188x1084:"), "{g}");
+        assert!(g.contains("[1:v]setpts=PTS-STARTPTS,fps=30,transpose=clock,scale=610:1084:"), "{g}");
+        assert!(g.contains("[3:v]setpts=PTS-STARTPTS,fps=30,transpose=cclock,scale=610:1084:"), "{g}");
+        assert!(g.contains("[bg][main]overlay=614:544[o0]"), "{g}");
+        assert!(g.contains("[o0][s0]overlay=1578:0[o1]"), "{g}");
+        assert!(g.contains("[o1][s1]overlay=614:0[o2]"), "{g}");
+        assert!(g.contains("[o2][s2]overlay=0:0[o3]"), "{g}");
+        assert_eq!(g.matches("transpose").count(), 2);
     }
 
     #[test]

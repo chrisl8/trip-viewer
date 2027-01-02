@@ -57,7 +57,7 @@ After changing `import/`, `export/`, `deletion.rs`, `trips/merge.rs`, `db/trip_c
 python3 scripts/library-test.py                   # build this checkout and test it, about a minute
 ```
 
-It imports a card (cancelled, kept on the card, with an unreadable clip, then deleted from the card), deletes a trip and a trip's originals, imports only events and then the rest of the drive, merges two trips with finished timelapses, cancels an export, exports a clip and compares its picture with the originals, restarts the app, and compares every file on the card, in the library and in the trash with what should be there. Several checkouts can test at the same time: the playback test waits for its turn. Both tests share `scripts/real_app.py`, which finds page elements by their text, so changing a button's text can break them.
+It imports a card (cancelled, kept on the card, with an unreadable clip, then deleted from the card), deletes a trip and a trip's originals, imports only events and then the rest of the drive, merges two trips with finished timelapses, cancels an export, exports a clip and GM's surround view and compares their pictures with the originals, restarts the app, and compares every file on the card, in the library and in the trash with what should be there. Several checkouts can test at the same time: the playback test waits for its turn. Both tests share `scripts/real_app.py`, which finds page elements by their text, so changing a button's text can break them.
 
 ## Testing updates from old releases in the real app
 

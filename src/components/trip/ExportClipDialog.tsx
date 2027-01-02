@@ -18,6 +18,7 @@ import {
   type ExportSlotSize,
 } from "../../ipc/export";
 import type { Trip } from "../../types/model";
+import { hasSurroundView } from "../video/surroundLayout";
 import { computeTripTime } from "../../utils/tripTime";
 import {
   audioArgsFromPercent,
@@ -46,7 +47,8 @@ const labelCls = "text-xs uppercase tracking-wide text-neutral-500";
 /**
  * "Export clip…" dialog: renders a stretch of a trip as one MP4 with the
  * camera's channels combined — the main channel full size and the others
- * small beside it (or on top of it), optionally with a GPS route map.
+ * small beside it (or on top of it), optionally with a GPS route map. Four
+ * surround cameras can also be arranged as in the player's surround view.
  * The encoding itself runs in the backend through the user's ffmpeg.
  */
 export function ExportClipDialog({ trip, onClose }: Props) {
@@ -74,11 +76,16 @@ export function ExportClipDialog({ trip, onClose }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const canSurround = hasSurroundView(labels);
+  // A GM Surround Vision Recorder records no sound.
+  const hasSound = trip.cameraKind !== "gm";
   const initialMain = labels.includes("Front") ? "Front" : (labels[0] ?? "");
 
   const [startText, setStartText] = useState(formatClock(initialStart));
   const [lengthText, setLengthText] = useState("30");
-  const [layout, setLayout] = useState<ExportLayout>("side");
+  const [layout, setLayout] = useState<ExportLayout>(
+    canSurround ? "surround" : "side",
+  );
   const [mainLabel, setMainLabel] = useState(initialMain);
   const [hidden, setHidden] = useState<Record<string, boolean>>({});
   const [slotSize, setSlotSize] = useState<ExportSlotSize>("medium");
@@ -88,7 +95,7 @@ export function ExportClipDialog({ trip, onClose }: Props) {
   const [showMap, setShowMap] = useState(trip.gpsSupported);
   const [mapStyle, setMapStyle] = useState<ExportMapStyle>("route");
   const [volumes, setVolumes] = useState<Record<string, number>>(() =>
-    initialMain ? { [initialMain]: 100 } : {},
+    initialMain && hasSound ? { [initialMain]: 100 } : {},
   );
 
   // Time shift per channel in ms (positive = show it later).
@@ -106,6 +113,7 @@ export function ExportClipDialog({ trip, onClose }: Props) {
     parseClockInput(lengthText),
     totalS,
   );
+  const surround = layout === "surround";
   const others = labels.filter((l) => l !== mainLabel);
   const slotLabels = others.filter((l) => !hidden[l]);
   const canExport = phase === "form" && ffmpegPath != null && range != null;
@@ -187,7 +195,7 @@ export function ExportClipDialog({ trip, onClose }: Props) {
         codec,
         mainLabel,
         slotLabels,
-        showMap: showMap && trip.gpsSupported,
+        showMap: showMap && trip.gpsSupported && !surround,
         mapStyle,
         audio: audioArgsFromPercent(volumes),
         delays: delayArgsFromMs(delays),
@@ -249,6 +257,32 @@ export function ExportClipDialog({ trip, onClose }: Props) {
 
             <div className="flex flex-col gap-1">
               <span className={labelCls}>Layout</span>
+              {canSurround && (
+                <label className="flex items-start gap-2 text-sm">
+                  <input
+                    type="radio"
+                    checked={surround}
+                    onChange={() => {
+                      setLayout("surround");
+                      // Delays are measured against the main channel, and
+                      // here that can't be chosen.
+                      if (mainLabel !== initialMain) {
+                        setMainLabel(initialMain);
+                        setDelays({});
+                        setSyncNote(null);
+                      }
+                    }}
+                    className="mt-1"
+                  />
+                  <span>
+                    Surround view
+                    <span className="block text-xs text-neutral-500">
+                      All four cameras as in the player: front above rear, with
+                      the mirrors turned beside them.
+                    </span>
+                  </span>
+                </label>
+              )}
               <label className="flex items-start gap-2 text-sm">
                 <input
                   type="radio"
@@ -282,39 +316,43 @@ export function ExportClipDialog({ trip, onClose }: Props) {
             </div>
 
             <div className="flex flex-wrap gap-4">
-              <label className="flex flex-col gap-1">
-                <span className={labelCls}>Main camera</span>
-                <select
-                  className={inputCls}
-                  value={mainLabel}
-                  onChange={(e) => {
-                    setMainLabel(e.target.value);
-                    // Delays are measured against the main channel.
-                    setDelays({});
-                    setSyncNote(null);
-                  }}
-                >
-                  {labels.map((l) => (
-                    <option key={l} value={l}>
-                      {l}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="flex flex-col gap-1">
-                <span className={labelCls}>Small tiles</span>
-                <select
-                  className={inputCls}
-                  value={slotSize}
-                  onChange={(e) =>
-                    setSlotSize(e.target.value as ExportSlotSize)
-                  }
-                >
-                  <option value="small">Small</option>
-                  <option value="medium">Medium</option>
-                  <option value="large">Large</option>
-                </select>
-              </label>
+              {!surround && (
+                <>
+                  <label className="flex flex-col gap-1">
+                    <span className={labelCls}>Main camera</span>
+                    <select
+                      className={inputCls}
+                      value={mainLabel}
+                      onChange={(e) => {
+                        setMainLabel(e.target.value);
+                        // Delays are measured against the main channel.
+                        setDelays({});
+                        setSyncNote(null);
+                      }}
+                    >
+                      {labels.map((l) => (
+                        <option key={l} value={l}>
+                          {l}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className={labelCls}>Small tiles</span>
+                    <select
+                      className={inputCls}
+                      value={slotSize}
+                      onChange={(e) =>
+                        setSlotSize(e.target.value as ExportSlotSize)
+                      }
+                    >
+                      <option value="small">Small</option>
+                      <option value="medium">Medium</option>
+                      <option value="large">Large</option>
+                    </select>
+                  </label>
+                </>
+              )}
               <label className="flex flex-col gap-1">
                 <span className={labelCls}>Quality</span>
                 <select
@@ -356,93 +394,97 @@ export function ExportClipDialog({ trip, onClose }: Props) {
               )}
             </div>
 
-            <div className="flex flex-col gap-1">
-              <span className={labelCls}>Also show</span>
-              <div className="flex flex-wrap gap-x-4 gap-y-1">
-                {others.map((l) => (
-                  <label key={l} className="flex items-center gap-1.5 text-sm">
+            {!surround && (
+              <div className="flex flex-col gap-1">
+                <span className={labelCls}>Also show</span>
+                <div className="flex flex-wrap gap-x-4 gap-y-1">
+                  {others.map((l) => (
+                    <label key={l} className="flex items-center gap-1.5 text-sm">
+                      <input
+                        type="checkbox"
+                        checked={!hidden[l]}
+                        onChange={(e) =>
+                          setHidden((h) => ({ ...h, [l]: !e.target.checked }))
+                        }
+                      />
+                      {l}
+                    </label>
+                  ))}
+                  <label
+                    className={clsx(
+                      "flex items-center gap-1.5 text-sm",
+                      !trip.gpsSupported && "text-neutral-600",
+                    )}
+                  >
                     <input
                       type="checkbox"
-                      checked={!hidden[l]}
-                      onChange={(e) =>
-                        setHidden((h) => ({ ...h, [l]: !e.target.checked }))
-                      }
+                      disabled={!trip.gpsSupported}
+                      checked={showMap && trip.gpsSupported}
+                      onChange={(e) => setShowMap(e.target.checked)}
                     />
-                    {l}
+                    GPS route map
                   </label>
-                ))}
-                <label
-                  className={clsx(
-                    "flex items-center gap-1.5 text-sm",
-                    !trip.gpsSupported && "text-neutral-600",
-                  )}
-                >
-                  <input
-                    type="checkbox"
-                    disabled={!trip.gpsSupported}
-                    checked={showMap && trip.gpsSupported}
-                    onChange={(e) => setShowMap(e.target.checked)}
-                  />
-                  GPS route map
-                </label>
+                </div>
+                {showMap && trip.gpsSupported && (
+                  <label className="flex items-center gap-2 text-sm">
+                    <span className="text-neutral-400">Map background</span>
+                    <select
+                      className={inputCls}
+                      value={mapStyle}
+                      onChange={(e) =>
+                        setMapStyle(e.target.value as ExportMapStyle)
+                      }
+                    >
+                      <option value="route">Route only (works offline)</option>
+                      <option value="streets">Street map (needs internet)</option>
+                    </select>
+                  </label>
+                )}
+                {showMap && trip.gpsSupported && mapStyle === "streets" && (
+                  <p className="text-xs text-neutral-500">
+                    Downloads a few OpenStreetMap tiles (kept for 7 days so the
+                    same route isn&apos;t downloaded again) and credits
+                    OpenStreetMap contributors in the picture. Falls back to the
+                    route only if it can&apos;t connect.
+                  </p>
+                )}
               </div>
-              {showMap && trip.gpsSupported && (
-                <label className="flex items-center gap-2 text-sm">
-                  <span className="text-neutral-400">Map background</span>
-                  <select
-                    className={inputCls}
-                    value={mapStyle}
-                    onChange={(e) =>
-                      setMapStyle(e.target.value as ExportMapStyle)
-                    }
-                  >
-                    <option value="route">Route only (works offline)</option>
-                    <option value="streets">Street map (needs internet)</option>
-                  </select>
-                </label>
-              )}
-              {showMap && trip.gpsSupported && mapStyle === "streets" && (
-                <p className="text-xs text-neutral-500">
-                  Downloads a few OpenStreetMap tiles (kept for 7 days so the
-                  same route isn&apos;t downloaded again) and credits
-                  OpenStreetMap contributors in the picture. Falls back to the
-                  route only if it can&apos;t connect.
-                </p>
-              )}
-            </div>
+            )}
 
-            <div className="flex flex-col gap-1">
-              <span className={labelCls}>Sound (volume per camera)</span>
-              {labels.map((l) => {
-                const v = volumes[l] ?? 0;
-                return (
-                  <label key={l} className="flex items-center gap-3 text-sm">
-                    <span className="w-20">{l}</span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={200}
-                      step={10}
-                      value={v}
-                      onChange={(e) =>
-                        setVolumes((all) => ({
-                          ...all,
-                          [l]: Number(e.target.value),
-                        }))
-                      }
-                      className="flex-1"
-                    />
-                    <span className="w-12 text-right text-xs text-neutral-400">
-                      {v === 0 ? "off" : `${v}%`}
-                    </span>
-                  </label>
-                );
-              })}
-              <span className="text-xs text-neutral-500">
-                Cameras with a single microphone record the same sound on every
-                channel, so use just one. Several are mixed.
-              </span>
-            </div>
+            {hasSound && (
+              <div className="flex flex-col gap-1">
+                <span className={labelCls}>Sound (volume per camera)</span>
+                {labels.map((l) => {
+                  const v = volumes[l] ?? 0;
+                  return (
+                    <label key={l} className="flex items-center gap-3 text-sm">
+                      <span className="w-20">{l}</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={200}
+                        step={10}
+                        value={v}
+                        onChange={(e) =>
+                          setVolumes((all) => ({
+                            ...all,
+                            [l]: Number(e.target.value),
+                          }))
+                        }
+                        className="flex-1"
+                      />
+                      <span className="w-12 text-right text-xs text-neutral-400">
+                        {v === 0 ? "off" : `${v}%`}
+                      </span>
+                    </label>
+                  );
+                })}
+                <span className="text-xs text-neutral-500">
+                  Cameras with a single microphone record the same sound on every
+                  channel, so use just one. Several are mixed.
+                </span>
+              </div>
+            )}
 
             {others.length > 0 && (
               <div className="flex flex-col gap-1">
@@ -450,14 +492,16 @@ export function ExportClipDialog({ trip, onClose }: Props) {
                   <span className={labelCls}>
                     Sync (delay per camera, ms)
                   </span>
-                  <button
-                    type="button"
-                    disabled={!canExport || syncing}
-                    onClick={() => void onSync()}
-                    className="rounded border border-neutral-700 px-2 py-0.5 text-xs text-neutral-200 hover:bg-neutral-800 disabled:opacity-40"
-                  >
-                    {syncing ? "Measuring…" : "Sync from sound"}
-                  </button>
+                  {hasSound && (
+                    <button
+                      type="button"
+                      disabled={!canExport || syncing}
+                      onClick={() => void onSync()}
+                      className="rounded border border-neutral-700 px-2 py-0.5 text-xs text-neutral-200 hover:bg-neutral-800 disabled:opacity-40"
+                    >
+                      {syncing ? "Measuring…" : "Sync from sound"}
+                    </button>
+                  )}
                 </div>
                 {others.map((l) => (
                   <label key={l} className="flex items-center gap-3 text-sm">
@@ -488,8 +532,9 @@ export function ExportClipDialog({ trip, onClose }: Props) {
                 <span className="text-xs text-neutral-500">
                   The cameras' own clocks can be a little apart. Positive
                   delays a camera that runs ahead; {mainLabel} is the
-                  reference. Sync measures it from the sound, which needs
-                  the cameras to have recorded audio.
+                  reference.
+                  {hasSound &&
+                    " Sync measures it from the sound, which needs the cameras to have recorded audio."}
                 </span>
                 {syncNote && (
                   <span className="text-xs text-neutral-400">{syncNote}</span>
