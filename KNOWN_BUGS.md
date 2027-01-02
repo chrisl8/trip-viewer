@@ -21,14 +21,14 @@ Work on 6 and 8 together, because they probably affect each other. This is step 
 - **What happens:** Front stood still for about 1.5 s, and it took 4-7 s to recover.
 - **How sure:** probably fixed by the two changes to jumps in v0.10.1 (`1958bf1`, `0261301`), but not proven. It was reproduced in 2 of 2 early runs of `python3 scripts/playback-test.py --only "slow disk"`, step "switch to 8x". On 2027-01-01, no camera stalled in 18 switches on that slow disk. With `ed46fd8`, from before those changes, Rear stalled for up to 1.5 s in 2 of 11, and Front never did.
 - **Also:** Marcus-P saw Front stall after a switch to 8x in the v0.10.0 Flatpak, which doesn't have those changes. There, recovery was off while Front started, which v0.10.1 fixes too.
-- **Next:** delete this if issue #30 doesn't show it in v0.10.1.
+- **Next:** delete this if issue #30 doesn't show it in v0.10.1 or later.
 
 ### 8. Cameras stall and lose sync on a Linux laptop (issue #30, F12)
 - **What happens:** in the v0.10.0 Flatpak, Front or Rear sometimes stands still after a start or a switch between Original, 8x, 16x and 60x. Pause and Play helps. Later runs, and jumps at 8x, were fine. In v0.9.1 it was worse, and v0.7.0 played well there. The v0.9.1 AppImage was unusable at 8x and above, with "Video seek did not complete".
 - **How sure:** reported by Marcus-P with playback details (Intel graphics, 7.2 GB memory with 5.4 GB of swap in use, USB hard drive, H.264 from a VIOFO). Not reproduced here. They didn't recover because recovery was off while Front started, which v0.10.1 fixes. Why they stalled is unknown.
 - **Also there:** Rear played 0.4 s behind for 18 s in Original. The app only corrects a camera that is more than 0.5 s behind (`REANCHOR_DRIFT_S`).
 - **The GPS marker** jumped back and forth at 8x in v0.9.1, but not in v0.10.0. If it comes back: `requestVideoFrameCallback` and `timeupdate` both write the playback time and can disagree. The log then says "Playback time went back".
-- **Next:** look at the playback details from v0.10.1 that we asked for there.
+- **Next:** look at the playback details from v0.10.1 or later that we asked for there.
 
 ### 9. Black picture with colored noise between clips (issue #30, F11)
 - **What happens:** between two clips, all cameras are black for a moment, with horizontal bands of colored noise.
@@ -97,9 +97,4 @@ Work on 6 and 8 together, because they probably affect each other. This is step 
 
 ## Fixed on `main`, not released yet
 
-They affect v0.10.1 and earlier:
-
-- In the AppImage, the first video after a launch stood still for as long as the user had waited before clicking Play. Its PulseAudio library from Ubuntu 22.04 reported the wrong time on computers with PipeWire, and the cameras take their time from the sound. Now it carries PulseAudio 17 (`scripts/ci-libpulse.sh`).
-- On Linux, a click on the app put an open folder or file window behind it (issue #30, F13), because the dialog library didn't say which window it belonged to. The app now opens these windows itself (`file_window.rs`).
-- In the Flatpak, the app quit after choosing a file or folder if the desktop couldn't pass on the path. Now it shows a message.
-- On Linux, a trip sometimes started over by itself after playing to its end, mostly after a jump to its last seconds. v0.10.1 made that rarer. WebKitGTK restarts the video, so the app now notices that and stops it (`watchForRestart` in `videoLifecycle.ts`).
+Nothing at the moment.
