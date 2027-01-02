@@ -95,10 +95,4 @@ Work on 6 and 8 together, because they probably affect each other. This is step 
 
 ## Fixed on `main`, not released yet
 
-They affect v0.10.2 and earlier:
-
-- In an exported clip, a camera whose recording ended early kept showing its last picture. Cameras could also be out of step if the clip started after that end, or if the front recording was the short one. The missing part is now empty, and a message says so.
-- "Make videos again" didn't say which AVI files failed, or why (issue #7). Now the dialog lists them with the reason, and `.logs/dashcam-<date>-videos.log` has every file. If no video is too short but some AVIs have none, Manage now offers "Make missing videos…". Tell supett when it's released.
-- Front and rear files of a VIOFO whose names are 4 or 5 seconds apart showed as two clips (reported by alinnastac in PR #21, for an A129 Duo). Now they are one. In a library that already has them as two, tags and timelapses move to the joined clip. Tell alinnastac when it's released.
-- If all originals of a trip were deleted and other clips joined it later, "Discard all" in a merge or "Rebuild all" could drop timelapses that were the only copy. The library now remembers that those clips are gone, also in libraries from older versions. A clip deleted outside the app keeps its place in the timeline if its trip has a timelapse. Found here, not reported.
-- Previews from a 70mai A410 that v0.8.0 and earlier imported stayed in the library, even after their trip was deleted (issue #11). Now they go with their video, and Manage offers "Remove previews…". A preview without a readable full video stays. Tell handras1 when it's released: we had told them to delete the files by hand.
+Nothing at the moment.

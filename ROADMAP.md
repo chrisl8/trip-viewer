@@ -69,13 +69,13 @@ mpv comes before the other native options because it is a complete player made f
 
 Everything here was asked for or offered by someone. Tell them in the issue when it's done. Bugs they reported are in [KNOWN_BUGS.md](KNOWN_BUGS.md).
 
-- **Wolf Box G930 support** from PartyLich ([issue #48](https://github.com/chrisl8/trip-viewer/issues/48)) is merged. Tell them when it's released, and close the issue then.
-- **Newest trips first** in the trip list, for supett ([issue #7](https://github.com/chrisl8/trip-viewer/issues/7)), is built. Tell them when it's released.
-- **Surround view export** for supett ([issue #7](https://github.com/chrisl8/trip-viewer/issues/7)) is built. Tell them when it's released.
+Nothing at the moment.
 
 ## Waiting for someone else
 
 - **Marcus-P** ([issue #30](https://github.com/chrisl8/trip-viewer/issues/30)): playback details from v0.10.2, and whether the folder window stays in front on GNOME. They also plan to build map following with a margin (F07). The playback design questions in [issue #45](https://github.com/chrisl8/trip-viewer/issues/45) come after that.
-- **PartyLich** ([pull request #47](https://github.com/chrisl8/trip-viewer/pull/47)): playback, the map and a scan with real G930 clips, because we only had made-up ones. They may also add finding G930 cards in "Import from SD", and the more precise `.NMEA` files.
+- **PartyLich** ([pull request #47](https://github.com/chrisl8/trip-viewer/pull/47)): playback, the map and a scan with real G930 clips, because we only had made-up ones. They may also add finding G930 cards in "Import from SD", and the more precise `.NMEA` files. We also asked them in [issue #48](https://github.com/chrisl8/trip-viewer/issues/48) for a few untouched files from the card, for our private test footage.
+- **supett** ([issue #7](https://github.com/chrisl8/trip-viewer/issues/7)): why 8 AVIs couldn't be made into videos. v0.10.3 shows the reasons.
+- **alinnastac** ([pull request #21](https://github.com/chrisl8/trip-viewer/pull/21)): whether v0.10.3 pairs the clips of a real VIOFO A129.
 - **handras1** ([issue #11](https://github.com/chrisl8/trip-viewer/issues/11)): whether the 70mai A410 cleans up old previews on the card by itself.
 - **Sample files** for cameras we can't support without them: Garmin Tandem from yotiko ([issue #9](https://github.com/chrisl8/trip-viewer/issues/9)), Rexing R4 from KillerOfPie ([issue #13](https://github.com/chrisl8/trip-viewer/issues/13)), and GPS for the Wolfcam X5 from megrog2 ([issue #14](https://github.com/chrisl8/trip-viewer/issues/14)).

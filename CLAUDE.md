@@ -67,7 +67,7 @@ After changing `db/`, `migration_v2.rs`, `scan/` or how ids are made, and before
 python3 scripts/update-test.py                    # build this checkout and test it, about a minute
 ```
 
-It downloads five old releases once (into `~/.cache/trip-viewer-tests`), lets each make a library with tags, a place, timelapses, a merge and a deleted clip, opens it with this version, and compares everything in the database and every file. One more library goes through 0.9.1 first, which loses tags that this version must bring back. It found that updating from 0.2 or 0.3 lost the tags of every clip that wasn't started by the front camera.
+It downloads six old releases once (into `~/.cache/trip-viewer-tests`), lets each make a library with tags, a place, timelapses, a merge and a deleted clip, opens it with this version, and compares everything in the database and every file. One more library goes through 0.9.1 first, which loses tags that this version must bring back. It found that updating from 0.2 or 0.3 lost the tags of every clip that wasn't started by the front camera.
 
 ## Testing the finished AppImage and Flatpak
 
