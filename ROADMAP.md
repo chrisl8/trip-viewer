@@ -69,16 +69,13 @@ mpv comes before the other native options because it is a complete player made f
 
 Everything here was asked for or offered by someone. Tell them in the issue when it's done. Bugs they reported are in [KNOWN_BUGS.md](KNOWN_BUGS.md).
 
-- **Review the Wolf Box G930 support** from PartyLich ([pull request #47](https://github.com/chrisl8/trip-viewer/pull/47), [issue #48](https://github.com/chrisl8/trip-viewer/issues/48)). We said we'd review it soon.
-  - Read the code before approving GitHub's test run, because it's their first pull request.
-  - It changes how every camera's MP4s are read when there is old data after the end, and raises the GPS `CACHE_VERSION`. Check that other cameras still give the same results.
-  - Nobody has tried the map or playback in the running app yet.
-  - Left out on purpose: finding G930 cards in "Import from SD", and the more precise `.NMEA` files, which they have on another branch.
+- **Wolf Box G930 support** from PartyLich ([issue #48](https://github.com/chrisl8/trip-viewer/issues/48)) is merged. Tell them when it's released, and close the issue then.
 - **Newest trips first** in the trip list, for supett ([issue #7](https://github.com/chrisl8/trip-viewer/issues/7)), is built. Tell them when it's released.
 - **Surround view export** for supett ([issue #7](https://github.com/chrisl8/trip-viewer/issues/7)) is built. Tell them when it's released.
 
 ## Waiting for someone else
 
 - **Marcus-P** ([issue #30](https://github.com/chrisl8/trip-viewer/issues/30)): playback details from v0.10.2, and whether the folder window stays in front on GNOME. They also plan to build map following with a margin (F07). The playback design questions in [issue #45](https://github.com/chrisl8/trip-viewer/issues/45) come after that.
+- **PartyLich** ([pull request #47](https://github.com/chrisl8/trip-viewer/pull/47)): playback, the map and a scan with real G930 clips, because we only had made-up ones. They may also add finding G930 cards in "Import from SD", and the more precise `.NMEA` files.
 - **handras1** ([issue #11](https://github.com/chrisl8/trip-viewer/issues/11)): whether the 70mai A410 cleans up old previews on the card by itself.
 - **Sample files** for cameras we can't support without them: Garmin Tandem from yotiko ([issue #9](https://github.com/chrisl8/trip-viewer/issues/9)), Rexing R4 from KillerOfPie ([issue #13](https://github.com/chrisl8/trip-viewer/issues/13)), and GPS for the Wolfcam X5 from megrog2 ([issue #14](https://github.com/chrisl8/trip-viewer/issues/14)).
