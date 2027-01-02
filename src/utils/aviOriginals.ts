@@ -13,10 +13,9 @@ export function removableAvis(avis: AviOriginal[]): AviOriginal[] {
   return avis.filter((a) => a.video !== null && !a.tooShort);
 }
 
-/** What to make videos of when some are too short. AVIs without one are
- *  included, because an older version refused some that work now. */
+/** What to make videos of. AVIs without one are included, because an older
+ *  version refused some that work now, and so the user can see why. */
 export function avisToRemake(avis: AviOriginal[]): AviOriginal[] {
-  if (!avis.some((a) => a.tooShort)) return [];
   return avis.filter((a) => a.tooShort || a.video === null);
 }
 

@@ -308,6 +308,8 @@ export function ManageView() {
     </th>
   );
 
+  const withoutVideo = avis.filter((a) => a.video === null).length;
+
   return (
     <div className="flex h-full flex-col overflow-hidden bg-neutral-950 text-neutral-100">
       <header className="border-b border-neutral-800 px-4 py-3">
@@ -340,7 +342,7 @@ export function ManageView() {
 
       {avis.length > 0 && (
         <div className="flex items-center gap-3 border-b border-neutral-800 px-4 py-2 text-xs text-neutral-400">
-          <span>
+          <span className="mr-auto">
             {plural(avis.length, "original AVI file")} from your camera{" "}
             {avis.length === 1 ? "takes" : "take"} up{" "}
             {formatBytes(sumAvis(avis).bytes)}.{" "}
@@ -349,11 +351,22 @@ export function ManageView() {
               : avis.some((a) => a.video)
                 ? "Keep them until Trip Viewer has made the videos again."
                 : `Trip Viewer has no MP4 of ${avis.length === 1 ? "it, so it" : "them, so they"} can only be deleted by hand, from the "AVI originals" folder.`}
+            {withoutVideo > 0 &&
+              removableAvis(avis).length > 0 &&
+              ` ${withoutVideo} of them ${withoutVideo === 1 ? "has no MP4 and stays" : "have no MP4 and stay"}.`}
           </span>
+          {withoutVideo > 0 && !avis.some((a) => a.tooShort) && (
+            <button
+              onClick={() => setRemaking(true)}
+              className="shrink-0 rounded-md border border-neutral-700 px-3 py-1 text-neutral-300 hover:bg-neutral-800"
+            >
+              Make missing videos…
+            </button>
+          )}
           {removableAvis(avis).length > 0 && (
             <button
               onClick={() => setRemovingAvis(true)}
-              className="ml-auto shrink-0 rounded-md border border-neutral-700 px-3 py-1 text-neutral-300 hover:bg-neutral-800"
+              className="shrink-0 rounded-md border border-neutral-700 px-3 py-1 text-neutral-300 hover:bg-neutral-800"
             >
               Remove AVI files…
             </button>

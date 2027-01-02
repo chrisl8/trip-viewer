@@ -32,9 +32,16 @@ export function removeAviOriginal(name: string): Promise<boolean> {
   return invoke<boolean>("remove_avi_original", { name });
 }
 
+export interface RemakeReport {
+  outcome: "made" | "notNeeded" | "unusable" | "failed";
+  /** Why there is no new video, if there should be one. */
+  reason: string | null;
+  logPath: string | null;
+}
+
 /** Make the MP4 of one AVI again, or for the first time. */
 export function remakeAviVideo(
   name: string,
-): Promise<"made" | "notNeeded" | "unusable"> {
+): Promise<RemakeReport> {
   return invoke("remake_avi_video", { name });
 }
