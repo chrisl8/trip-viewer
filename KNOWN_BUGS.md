@@ -44,7 +44,7 @@ Work on 6 and 8 together, because they probably affect each other. This is step 
 
 ### 11. VIOFO front and rear files more than 3 seconds apart aren't paired
 - **What happens:** their names can be up to 5 s apart. Such a pair shows as two separate clips.
-- **How sure:** reported on the VIOFO pull requests, where we promised to fix it separately. The limit is still 3 s (`SEGMENT_FUZZY_WINDOW_S` in `src-tauri/src/scan/grouping.rs`).
+- **How sure:** reported by alinnastac for a VIOFO A129 Duo on the VIOFO pull requests, where we promised to fix it separately. The videos themselves start at nearly the same moment; only the names differ. The limit is still 3 s (`SEGMENT_FUZZY_WINDOW_S` in `src-tauri/src/scan/grouping.rs`).
 - **Careful:** timelapses, the check before deleting originals, and events-only imports use the same rule.
 
 ### 12. A camera can lag in a timelapse after it dropped video
@@ -54,7 +54,7 @@ Work on 6 and 8 together, because they probably affect each other. This is step 
 
 ### 13. Old 70mai A410 previews stay in the library
 - **What happens:** previews that v0.8.0 and earlier imported (`…F_1.MP4`, about 27 MB each) are hidden, but still take up space, and deleting their trip doesn't remove them. The user has to delete them by hand.
-- **How sure:** known since the fix in v0.8.1.
+- **How sure:** known since the fix in v0.8.1. It affects handras1 (issue #11), who reported the previews.
 
 ## Fourth: small things, mostly quick
 
@@ -76,6 +76,11 @@ Work on 6 and 8 together, because they probably affect each other. This is step 
 
 ### 20. Upgrading Tauri doesn't start the updater check
 - **What happens:** `verify-dry-run.yml` doesn't watch `package-lock.json`, so after an upgrade it has to be started by hand.
+
+### 26. "Make videos again" doesn't say which videos failed, or why (issue #7)
+- **What happens:** it only shows how many videos it made and how many it couldn't. Nothing is written to `.logs`, so the user can't find the failed ones.
+- **How sure:** reported by supett (49 made, 8 not), and confirmed in the code: `remake` in `src-tauri/src/avi_originals.rs` throws the converter's reason away and returns `Unusable`.
+- **Fix:** write a log as imports do (`import/logger.rs`), with every file and the reason.
 
 ### 25. Jumping to another clip while the next one loads stops playback
 - **What happens:** when one clip has just ended and the next is still loading, a click on the timeline in a third clip loads that clip, but doesn't play it. Clicking Play helps.

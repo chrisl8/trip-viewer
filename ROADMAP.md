@@ -8,7 +8,7 @@ Trip Viewer plays up to four videos at once in the web engine that each system p
 
 ### 1. Better playback reports
 
-**Built, in the next release.** The "Copy playback details" button in Settings lets people show us what happened without a long test report. The app always keeps about the last 10 minutes in memory:
+**Done, in v0.10.0.** The "Copy playback details" button in Settings lets people show us what happened without a long test report. The app always keeps about the last 10 minutes in memory:
 
 - Events: stalls, watchdog restarts, drift corrections, seeks, clip changes, and the playback time jumping backwards.
 - About once a second: each camera's position and whether it is playing.
@@ -67,4 +67,22 @@ mpv comes before the other native options because it is a complete player made f
 
 ## Surround view export
 
-Asked for in [issue #7](https://github.com/chrisl8/trip-viewer/issues/7). Clip export will be able to save all four GM Surround Vision cameras in one video, arranged like the surround view in the player: front above rear, with the mirrors turned beside them. It adds a layout to the existing export, and comes after the encoding and sidebar pull requests that are waiting for review.
+Asked for in [issue #7](https://github.com/chrisl8/trip-viewer/issues/7). Clip export will be able to save all four GM Surround Vision cameras in one video, arranged like the surround view in the player: front above rear, with the mirrors turned beside them. It adds a layout to the existing export. The pull requests it waited for are merged. Promised to supett.
+
+## People who are waiting for us
+
+Everything here was asked for or offered by someone. Tell them in the issue when it's done. Bugs they reported are in [KNOWN_BUGS.md](KNOWN_BUGS.md).
+
+- **Review the Wolf Box G930 support** from PartyLich ([pull request #47](https://github.com/chrisl8/trip-viewer/pull/47), [issue #48](https://github.com/chrisl8/trip-viewer/issues/48)). We said we'd review it soon.
+  - Read the code before approving GitHub's test run, because it's their first pull request.
+  - It changes how every camera's MP4s are read when there is old data after the end, and raises the GPS `CACHE_VERSION`. Check that other cameras still give the same results.
+  - Nobody has tried the map or playback in the running app yet.
+  - Left out on purpose: finding G930 cards in "Import from SD", and the more precise `.NMEA` files, which they have on another branch.
+- **Newest trips first** in the trip list, as an option. Asked for by supett ([issue #7](https://github.com/chrisl8/trip-viewer/issues/7)).
+- **Surround view export** for supett, see above.
+
+## Waiting for someone else
+
+- **Marcus-P** ([issue #30](https://github.com/chrisl8/trip-viewer/issues/30)): playback details from v0.10.2, and whether the folder window stays in front on GNOME. They also plan to build map following with a margin (F07). The playback design questions in [issue #45](https://github.com/chrisl8/trip-viewer/issues/45) come after that.
+- **handras1** ([issue #11](https://github.com/chrisl8/trip-viewer/issues/11)): whether the 70mai A410 cleans up old previews on the card by itself.
+- **Sample files** for cameras we can't support without them: Garmin Tandem from yotiko ([issue #9](https://github.com/chrisl8/trip-viewer/issues/9)), Rexing R4 from KillerOfPie ([issue #13](https://github.com/chrisl8/trip-viewer/issues/13)), and GPS for the Wolfcam X5 from megrog2 ([issue #14](https://github.com/chrisl8/trip-viewer/issues/14)).
