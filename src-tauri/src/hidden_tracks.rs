@@ -69,14 +69,26 @@ fn try_find<F: Read + Seek>(file: &mut F, len: u64) -> io::Result<Vec<u64>> {
     Ok(if has_video { hidden } else { Vec::new() })
 }
 
+/// Doesn't look past the box it finds: a Wolf Box G930 leaves old data after
+/// the end of its videos.
 fn child<F: Read + Seek>(file: &mut F, from: u64, to: u64, kind: &[u8; 4]) -> io::Result<Mp4Box> {
-    boxes(file, from, to)?
-        .into_iter()
-        .find(|b| &b.kind == kind)
+    boxes_until(file, from, to, Some(kind))?
+        .pop()
+        .filter(|b| &b.kind == kind)
         .ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
 
 fn boxes<F: Read + Seek>(file: &mut F, from: u64, to: u64) -> io::Result<Vec<Mp4Box>> {
+    boxes_until(file, from, to, None)
+}
+
+/// The boxes up to and including the first one of kind `last`.
+fn boxes_until<F: Read + Seek>(
+    file: &mut F,
+    from: u64,
+    to: u64,
+    last: Option<&[u8; 4]>,
+) -> io::Result<Vec<Mp4Box>> {
     let mut found = Vec::new();
     let mut start = from;
     while to.saturating_sub(start) >= 8 {
@@ -100,6 +112,9 @@ fn boxes<F: Read + Seek>(file: &mut F, from: u64, to: u64) -> io::Result<Vec<Mp4
             return Err(io::ErrorKind::InvalidData.into());
         };
         found.push(Mp4Box { kind, start, body, end });
+        if last == Some(&kind) {
+            break;
+        }
         start = end;
     }
     Ok(found)
@@ -154,6 +169,15 @@ mod tests {
             }
             assert_eq!(sent, expected, "in parts of {size}");
         }
+    }
+
+    /// A Wolf Box G930 leaves old data after the end of its videos.
+    #[test]
+    fn hides_tracks_when_old_data_follows_the_video() {
+        let original = clip(&[track(b"vide"), track(b"meta"), track(b"meta")]);
+        let found = hidden(&original);
+        assert_eq!(found.len(), 2);
+        assert_eq!(hidden(&[&original[..], &[0xff; 30]].concat()), found);
     }
 
     #[test]

@@ -13,6 +13,7 @@
 //! `'error'` and the segment can be retried on version bump.
 
 use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
@@ -20,11 +21,12 @@ use symphonia::core::audio::{AudioBufferRef, Signal};
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::FormatOptions;
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
 use crate::error::AppError;
+use crate::metadata::mp4_probe::complete_video_end;
 use crate::scans::{CostTier, Scan, ScanContext};
 use crate::tags::{Tag, TagCategory, TagSource};
 
@@ -110,11 +112,47 @@ fn make_tag(
     }
 }
 
+/// Tells symphonia where the video ends. A Wolf Box G930 leaves old data after
+/// it, which symphonia takes for a damaged file.
+struct VideoSource {
+    file: File,
+    len: u64,
+}
+
+impl VideoSource {
+    fn open(path: &Path) -> std::io::Result<Self> {
+        let file = File::open(path)?;
+        let len = file.metadata()?.len();
+        Ok(Self { file, len: complete_video_end(path).unwrap_or(len) })
+    }
+}
+
+impl Read for VideoSource {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.file.read(buf)
+    }
+}
+
+impl Seek for VideoSource {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.file.seek(to)
+    }
+}
+
+impl MediaSource for VideoSource {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.len)
+    }
+}
+
 /// Returns `Ok(None)` when no audio track exists, `Ok(Some(db))` when
 /// decoding yielded samples, or `Err` when the probe itself failed.
 fn measure_rms_db(path: &Path, cancel: &crate::scans::CancelFlag) -> Result<Option<f32>, AppError> {
-    let file = File::open(path)?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let source = VideoSource::open(path)?;
+    let mss = MediaSourceStream::new(Box::new(source), Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
         hint.with_extension(ext);
@@ -212,5 +250,22 @@ fn accumulate_rms(buf: &AudioBufferRef, sum_sq: &mut f64, n: &mut u64) {
         // sample formats (U8/S8/S24/U16/U32/F64) aren't produced by
         // these codec paths, so skipping is safe in practice.
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_data_after_the_video_is_not_read_as_part_of_it() {
+        let empty_box = |kind: &[u8; 4]| [&[0, 0, 0, 8], &kind[..]].concat();
+        let video = [empty_box(b"ftyp"), empty_box(b"mdat"), empty_box(b"moov")].concat();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        // The second isn't an MP4, so it counts as a whole.
+        for (bytes, len) in [([&video[..], &[0xff; 30]].concat(), 24), (vec![0xff; 30], 30)] {
+            std::fs::write(file.path(), bytes).unwrap();
+            assert_eq!(VideoSource::open(file.path()).unwrap().byte_len(), Some(len));
+        }
     }
 }

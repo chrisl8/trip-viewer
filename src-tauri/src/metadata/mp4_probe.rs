@@ -18,7 +18,7 @@ fn open_mp4(path: &Path) -> mp4::Result<Mp4Reader<BufReader<File>>> {
 
 /// Where the last box of a plain `ftyp`, `moov`, `mdat` file ends. `None` if
 /// one of them is missing or cut short, or the file has any other boxes.
-fn complete_video_end(path: &Path) -> Option<u64> {
+pub(crate) fn complete_video_end(path: &Path) -> Option<u64> {
     let mut file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     let (mut pos, mut moov, mut mdat) = (0u64, false, false);
