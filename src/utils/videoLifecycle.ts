@@ -6,6 +6,9 @@ const IS_LINUX =
 const NEAR_END_S = 1;
 const MAX_LOOP_MS = 1000;
 
+/** Videos that were last seen near their end, and not moved since. */
+const nearEnd = new WeakSet<HTMLVideoElement>();
+
 /**
  * Release a `<video>` element's media pipeline immediately.
  *
@@ -45,6 +48,7 @@ export function restoreVideo(video: HTMLVideoElement, src: string): void {
  * loops only until then. Otherwise it would never end.
  */
 export function loadVideo(video: HTMLVideoElement, src: string): void {
+  nearEnd.delete(video);
   if (IS_LINUX) {
     video.loop = true;
     video.addEventListener("loadeddata", () => (video.loop = false), { once: true });
@@ -67,6 +71,7 @@ export function loadVideo(video: HTMLVideoElement, src: string): void {
  * and it never loops for long.
  */
 export function seekVideo(video: HTMLVideoElement, time: number): void {
+  nearEnd.delete(video);
   const last = video.duration - NEAR_END_S;
   if (IS_LINUX && video.currentTime < last && time < last) {
     video.loop = true;
@@ -79,4 +84,31 @@ export function seekVideo(video: HTMLVideoElement, time: number): void {
     video.addEventListener("seeked", stopLooping);
   }
   video.currentTime = time;
+}
+
+/**
+ * Calls `onRestart` when a video that played to its end starts over at 0:00
+ * although nobody asked for that. WebKitGTK does this now and then, mostly
+ * after a jump to the last seconds (see `seekVideo`). Returns a function that
+ * stops watching.
+ */
+export function watchForRestart(video: HTMLVideoElement, onRestart: () => void): () => void {
+  const onTime = () => {
+    if (video.seeking) return;
+    // It comes about four times a second, so the last one can be a bit earlier.
+    const margin = NEAR_END_S * Math.max(1, video.playbackRate);
+    if (video.currentTime > video.duration - margin) nearEnd.add(video);
+    else nearEnd.delete(video);
+  };
+  const onSeeking = () => {
+    if (!nearEnd.has(video) || video.currentTime > video.duration / 2) return;
+    nearEnd.delete(video);
+    onRestart();
+  };
+  video.addEventListener("timeupdate", onTime);
+  video.addEventListener("seeking", onSeeking);
+  return () => {
+    video.removeEventListener("timeupdate", onTime);
+    video.removeEventListener("seeking", onSeeking);
+  };
 }

@@ -334,7 +334,8 @@ def play_through(app):
                     flush=True,
                 )
                 browser.jump(10)
-                browser.click(PLAY)
+                if at["stopped"]:  # Otherwise it still plays.
+                    browser.click(PLAY)
                 time.sleep(1)
 
         browser.button(TRIP)

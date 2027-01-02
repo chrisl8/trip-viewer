@@ -744,6 +744,71 @@ describe("SyncEngine when a restart of the master never finishes", () => {
   });
 });
 
+describe("SyncEngine when WebKitGTK starts a camera over at its end", () => {
+  async function playing() {
+    const front = new FakeVideo();
+    const rear = new FakeVideo();
+    const ended = vi.fn(() => useStore.getState().setIsPlaying(false));
+    front.addEventListener("ended", ended);
+    const engine = engineFor(front, [rear]);
+    await engine.play();
+    return { front, rear, ended, engine };
+  }
+
+  function moveTo(video: FakeVideo, time: number, event: string) {
+    video.currentTime = time;
+    video.dispatchEvent(new Event(event));
+  }
+
+  it("ends the clip if it is the master, and plays from the start after that", async () => {
+    const { front, rear, ended, engine } = await playing();
+    moveTo(front, 299.9, "timeupdate");
+    moveTo(front, 0, "seeking");
+    expect(ended).toHaveBeenCalledOnce();
+    expect(front.paused && rear.paused).toBe(true);
+    expect(front.currentTime).toBe(300);
+
+    front.ended = true;
+    await engine.play();
+    front.ended = false;
+    moveTo(front, 0, "seeking");
+    expect(ended).toHaveBeenCalledOnce();
+    expect(front.paused).toBe(false);
+  });
+
+  it("leaves the video alone if the next clip follows", async () => {
+    const { front, ended } = await playing();
+    ended.mockImplementation(() => {});
+    moveTo(front, 299.9, "timeupdate");
+    moveTo(front, 0, "seeking");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ended).toHaveBeenCalledOnce();
+    expect(front.paused).toBe(true);
+    expect(front.currentTime).toBe(0);
+  });
+
+  it("keeps another camera on its last picture", async () => {
+    const { front, rear, ended } = await playing();
+    moveTo(front, 299.5, "timeupdate");
+    moveTo(rear, 299.9, "timeupdate");
+    moveTo(rear, 0.1, "seeking");
+    expect(rear.paused).toBe(true);
+    expect(rear.currentTime).toBe(300);
+    expect(front.paused).toBe(false);
+    expect(ended).not.toHaveBeenCalled();
+  });
+
+  it("doesn't mistake the user's own jump for it", async () => {
+    const { front, ended, engine } = await playing();
+    moveTo(front, 299.9, "timeupdate");
+    engine.seek(0);
+    front.dispatchEvent(new Event("seeking"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ended).not.toHaveBeenCalled();
+    expect(front.paused).toBe(false);
+  });
+});
+
 describe("SyncEngine when a start doesn't finish", () => {
   beforeEach(() => {
     vi.spyOn(console, "warn").mockImplementation(() => {});

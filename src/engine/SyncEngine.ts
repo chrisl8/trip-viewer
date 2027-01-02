@@ -1,4 +1,4 @@
-import { seekVideo } from "../utils/videoLifecycle";
+import { seekVideo, watchForRestart } from "../utils/videoLifecycle";
 import { useStore } from "../state/store";
 import { type CurveSegment, coverageAt, fileToConcat } from "../utils/speedCurve";
 import { logPlayback, noteClock, resetClock } from "./playbackLog";
@@ -209,6 +209,7 @@ export class SyncEngine {
     this.attachSlaveReconciler();
     this.attachHoldCheck();
     this.attachGapCheck();
+    this.attachRestartCheck();
   }
 
   start(): void {
@@ -469,6 +470,26 @@ export class SyncEngine {
         this.slaveLabels[i],
         s.currentTime - this.slaveTime(i, masterT),
       ]),
+    );
+  }
+
+  /** Ends a camera that WebKitGTK started over at the end of its clip. */
+  private attachRestartCheck(): void {
+    if (!ENABLE_DRIFT_REANCHOR) return;
+    const watch = (v: HTMLVideoElement, label: string, end: () => void) => {
+      const stop = watchForRestart(v, () => {
+        logPlayback(`${label} started over by itself at its end, stopping it`);
+        end();
+      });
+      this.cleanups.push(stop);
+    };
+    watch(this.master, this.masterLabel, () => this.endMaster());
+    this.slaves.forEach((s, i) =>
+      watch(s, this.slaveLabels[i], () => {
+        this.held.delete(s);
+        s.pause();
+        seekVideo(s, s.duration);
+      }),
     );
   }
 
@@ -807,15 +828,24 @@ export class SyncEngine {
     if (m.currentTime < END_MARGIN_S) return false;
     if (!(m.duration - m.currentTime < MIN_LEFT_S * m.playbackRate)) return false;
     logPlayback("Too close to the end to play");
+    this.endMaster();
+    return true;
+  }
+
+  /** What happens when the master has played to its end. */
+  private endMaster(): void {
+    const m = this.master;
+    ++this.transportGeneration;
     this.startPending = false;
-    m.dispatchEvent(new Event("ended"));
+    this.pauseIntentional = true;
+    m.pause();
+    if (useStore.getState().isPlaying) m.dispatchEvent(new Event("ended"));
     // Otherwise the next clip follows.
     if (!useStore.getState().isPlaying) {
       this.pause();
       // Play then starts from the beginning, as after any other end.
       seekVideo(m, m.duration);
     }
-    return true;
   }
 
   pause(): void {

@@ -77,6 +77,11 @@ Work on 6 and 8 together, because they probably affect each other. This is step 
 ### 20. Upgrading Tauri doesn't start the updater check
 - **What happens:** `verify-dry-run.yml` doesn't watch `package-lock.json`, so after an upgrade it has to be started by hand.
 
+### 25. Jumping to another clip while the next one loads stops playback
+- **What happens:** when one clip has just ended and the next is still loading, a click on the timeline in a third clip loads that clip, but doesn't play it. Clicking Play helps.
+- **How sure:** seen once, with four copies of the app running at the same time. The playback details show both clips loading and no "Play" after that. Older than v0.10.2.
+- **Where:** probably `shouldAutoPlay` in `PlayerShell.tsx`.
+
 ## Waiting for more information
 
 - **Silent playback at the start (issue #30, F01):** reported once, on a source build of v0.8.0. The volume was at zero and raising it helped. It didn't come back.
@@ -97,3 +102,4 @@ They affect v0.10.1 and earlier:
 - In the AppImage, the first video after a launch stood still for as long as the user had waited before clicking Play. Its PulseAudio library from Ubuntu 22.04 reported the wrong time on computers with PipeWire, and the cameras take their time from the sound. Now it carries PulseAudio 17 (`scripts/ci-libpulse.sh`).
 - On Linux, a click on the app put an open folder or file window behind it (issue #30, F13), because the dialog library didn't say which window it belonged to. The app now opens these windows itself (`file_window.rs`).
 - In the Flatpak, the app quit after choosing a file or folder if the desktop couldn't pass on the path. Now it shows a message.
+- On Linux, a trip sometimes started over by itself after playing to its end, mostly after a jump to its last seconds. v0.10.1 made that rarer. WebKitGTK restarts the video, so the app now notices that and stops it (`watchForRestart` in `videoLifecycle.ts`).
