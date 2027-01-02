@@ -1121,7 +1121,7 @@ where
 /// Resolve the sibling channel file for a front-channel path by
 /// delegating to the scan layer's fuzzy matcher. The scanner accepts
 /// 1-2 second per-channel timestamp skew (empirical Wolf Box behavior)
-/// via `SEGMENT_FUZZY_WINDOW_S` — a naive filename letter-swap misses
+/// via `fuzzy_window_s` — a naive filename letter-swap misses
 /// those siblings, which caused the false-positive "missing files"
 /// diagnosis that preceded this refactor.
 ///

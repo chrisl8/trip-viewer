@@ -2,7 +2,7 @@
 
 Every bug we know of that isn't fixed, in the order to fix them. Last checked against the code on 2026-12-31 (`4d5f3cf`). Features and bigger playback work are in [ROADMAP.md](ROADMAP.md).
 
-When you fix one, delete its entry and say so in the commit. Add new ones here, not in a separate list. Don't renumber: other notes may point to the numbers. Numbers 2 to 5, 7, 14, 21 to 24 and 26 are fixed.
+When you fix one, delete its entry and say so in the commit. Add new ones here, not in a separate list. Don't renumber: other notes may point to the numbers. Numbers 2 to 5, 7, 11, 14, 21 to 24 and 26 are fixed.
 
 **How sure we are** is part of each entry: *reproduced* means it was seen here, *from the code* means nobody has triggered it yet, *reported* means only a user has seen it.
 
@@ -41,11 +41,6 @@ Work on 6 and 8 together, because they probably affect each other. This is step 
 - **Next:** nothing until it comes back. `scripts/real_app.py` then prints `THE APP FROZE` and a command that shows what every thread was doing.
 
 ## Third: wrong results for some cameras
-
-### 11. VIOFO front and rear files more than 3 seconds apart aren't paired
-- **What happens:** their names can be up to 5 s apart. Such a pair shows as two separate clips.
-- **How sure:** reported by alinnastac for a VIOFO A129 Duo on the VIOFO pull requests, where we promised to fix it separately. The videos themselves start at nearly the same moment; only the names differ. The limit is still 3 s (`SEGMENT_FUZZY_WINDOW_S` in `src-tauri/src/scan/grouping.rs`).
-- **Careful:** timelapses, the check before deleting originals, and events-only imports use the same rule.
 
 ### 12. A camera can lag in a timelapse after it dropped video
 - **What happens:** in one real trip, Front lost 4 s and Rear 8 s of video while the sound went on. Those cameras then lag up to about 1 s of playback at 8x for the rest of the timelapse.
@@ -107,3 +102,4 @@ They affect v0.10.2 and earlier:
 
 - In an exported clip, a camera whose recording ended early kept showing its last picture. Cameras could also be out of step if the clip started after that end, or if the front recording was the short one. The missing part is now empty, and a message says so.
 - "Make videos again" didn't say which AVI files failed, or why (issue #7). Now the dialog lists them with the reason, and `.logs/dashcam-<date>-videos.log` has every file. If no video is too short but some AVIs have none, Manage now offers "Make missing videos…". Tell supett when it's released.
+- Front and rear files of a VIOFO whose names are 4 or 5 seconds apart showed as two clips (reported by alinnastac in PR #21, for an A129 Duo). Now they are one. In a library that already has them as two, tags and timelapses move to the joined clip. Tell alinnastac when it's released.

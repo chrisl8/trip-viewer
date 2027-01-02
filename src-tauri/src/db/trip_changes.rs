@@ -14,10 +14,14 @@
 //! 3. `realign`: timelapses and routes count seconds from the start of the
 //!    trip, so they are moved to where their footage is now.
 //!
+//! Two clips can also turn out to be two cameras' files of one recording.
+//! `find_joined` and `hand_over_tags` keep what belonged to the second one.
+//!
 //! Nothing is thrown away that couldn't be made again from clips that are
 //! still in the library. If that isn't certain, the old entry stays.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
@@ -29,6 +33,10 @@ use crate::timelapse::speed_curve::{deserialize_curve, serialize_curve, CurveSeg
 
 /// Slack when comparing summed durations, for rounding.
 const TOLERANCE_S: f64 = 0.1;
+
+/// How much shorter than the clip it joined one camera's file can be and still
+/// count as the whole recording.
+const JOINED_SLACK_S: f64 = 1.0;
 
 #[derive(Debug, Clone, PartialEq)]
 struct Clip {
@@ -58,6 +66,8 @@ fn load_clips(conn: &Connection) -> Result<Clips, AppError> {
 pub(super) struct Before {
     clips: Clips,
     trip_of: HashMap<String, String>,
+    /// Clips that are now another clip's extra cameras, and that clip.
+    joined: HashMap<String, String>,
 }
 
 impl Before {
@@ -67,7 +77,53 @@ impl Before {
             .iter()
             .flat_map(|(trip, clips)| clips.iter().map(|c| (c.id.clone(), trip.clone())))
             .collect();
-        Ok(Self { clips, trip_of })
+        Ok(Self { clips, trip_of, joined: HashMap::new() })
+    }
+
+    /// Finds the clips that the scan shows as part of another one. Must run
+    /// before the scan is saved.
+    pub fn find_joined(
+        &mut self,
+        conn: &Connection,
+        trips: &[Trip],
+        archive_root: &Path,
+    ) -> Result<(), AppError> {
+        let segments = || trips.iter().flat_map(|t| &t.segments);
+        let scanned: HashSet<String> = segments().map(|s| s.id.to_string()).collect();
+        let mut stmt =
+            conn.prepare("SELECT id, master_path FROM segments WHERE is_tombstone = 0")?;
+        let gone: HashMap<String, String> = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, String>(0)?)))?
+            .filter(|row| !matches!(row, Ok((_, id)) if scanned.contains(id)))
+            .collect::<Result<_, _>>()?;
+        if gone.is_empty() {
+            return Ok(());
+        }
+        for segment in segments() {
+            for channel in &segment.channels {
+                let path = super::segments::relativize_for_storage(&channel.file_path, archive_root);
+                if let Some(id) = gone.get(&path) {
+                    self.joined.insert(id.clone(), segment.id.to_string());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives the joined clips' own tags to the clip they are part of now. Not
+    /// those from analyzing one camera's file: they may not be true for both.
+    /// Must run before stale rows are deleted.
+    pub fn hand_over_tags(&self, conn: &Connection) -> Result<(), AppError> {
+        for (old, new) in &self.joined {
+            conn.execute(
+                "UPDATE tags SET segment_id = ?1
+                 WHERE segment_id = ?2 AND source = 'user'
+                   AND name NOT IN (SELECT name FROM tags
+                                    WHERE segment_id = ?1 AND source = 'user')",
+                params![new, old],
+            )?;
+        }
+        Ok(())
     }
 
     /// Trips whose first clip, the one that gave them their id, is now in `trip`.
@@ -289,25 +345,48 @@ struct Move {
     to: f64,
     /// `None` if the clip is no longer in the trip.
     by: Option<f64>,
+    /// Only for a clip that is now part of another one: that one's length
+    /// compared to its own. Two cameras' files of one recording differ by a
+    /// fraction of a second.
+    joined: Option<f64>,
 }
 
 impl Moves {
     /// `None` if none of the clips are in the trip any more.
-    fn between(old: &[Clip], new: &[Clip]) -> Option<Self> {
+    fn between(
+        old: &[Clip],
+        new: &[Clip],
+        joined: &HashMap<String, String>,
+    ) -> Option<Self> {
         let mut start = 0.0;
-        let mut now: HashMap<&str, f64> = HashMap::new();
+        let mut now: HashMap<&str, (f64, f64)> = HashMap::new();
         for clip in new {
-            now.insert(&clip.id, start);
+            now.insert(&clip.id, (start, clip.duration_s));
             start += clip.duration_s;
         }
         let mut moves: Vec<Move> = Vec::new();
         let mut from = 0.0;
         for clip in old {
-            let by = now.get(clip.id.as_str()).map(|now| now - from);
             let to = from + clip.duration_s;
+            let into = joined.get(&clip.id).and_then(|id| now.get(id.as_str()));
+            if let (None, Some((start, length))) = (now.get(clip.id.as_str()), into) {
+                let by = Some(start - from);
+                // Much shorter means that camera stopped early. Then its
+                // timelapse must not claim to show the rest.
+                let longer = length - clip.duration_s;
+                let scale = if longer > JOINED_SLACK_S || clip.duration_s <= 0.0 {
+                    1.0
+                } else {
+                    length / clip.duration_s
+                };
+                moves.push(Move { from, to, by, joined: Some(scale) });
+                from = to;
+                continue;
+            }
+            let by = now.get(clip.id.as_str()).map(|(now, _)| now - from);
             match moves.last_mut() {
-                Some(last) if same(last.by, by) => last.to = to,
-                _ => moves.push(Move { from, to, by }),
+                Some(last) if last.joined.is_none() && same(last.by, by) => last.to = to,
+                _ => moves.push(Move { from, to, by, joined: None }),
             }
             from = to;
         }
@@ -317,7 +396,7 @@ impl Moves {
     }
 
     fn is_empty(&self) -> bool {
-        self.0.iter().all(|m| same(m.by, Some(0.0)))
+        self.0.iter().all(|m| m.joined.is_none() && same(m.by, Some(0.0)))
     }
 
     fn all_clips_stayed(&self) -> bool {
@@ -337,9 +416,10 @@ impl Moves {
                     continue;
                 }
                 let by = m.by?;
+                let place = |at: f64| m.from + by + (at - m.from) * m.joined.unwrap_or(1.0);
                 out.push(CurveSegment {
-                    concat_start: start + by,
-                    concat_end: end + by,
+                    concat_start: place(start),
+                    concat_end: place(end),
                     rate: part.rate,
                 });
             }
@@ -352,6 +432,9 @@ impl Moves {
             .into_iter()
             .filter_map(|p| {
                 let m = self.0.iter().find(|m| p.t_offset_s <= m.to)?;
+                if m.joined.is_some() {
+                    return None; // the clip it joined has points for the same moments
+                }
                 Some(GpsPoint { t_offset_s: p.t_offset_s + m.by?, ..p })
             })
             .collect()
@@ -377,7 +460,7 @@ pub(super) fn realign(
     for trip in trips {
         let id = trip.id.to_string();
         let Some(new) = after.get(&id) else { continue };
-        let moves_from = |old: &str| Moves::between(before.clips.get(old)?, new);
+        let moves_from = |old: &str| Moves::between(before.clips.get(old)?, new, &before.joined);
 
         let timelapses_from = absorbed.timelapses_from.get(&id).unwrap_or(&id);
         if let Some(moves) = moves_from(timelapses_from).filter(|m| !m.is_empty()) {
@@ -781,5 +864,58 @@ mod tests {
         let now = lib.scan(&[&[A, B], &[D]]);
         assert_eq!(now.len(), 2);
         assert_eq!(now[0], old);
+    }
+
+    /// A VIOFO's cameras used to be two clips if their names were more than 3
+    /// seconds apart. Scans now find one clip with both.
+    #[test]
+    fn a_clip_that_joins_another_one_keeps_its_tags_and_timelapses() {
+        let lib = Library::new();
+        // Front and rear of two recordings, each a clip of its own.
+        let (f1, r1, f2, r2) = ((0, 180.0), (4, 180.2), (180, 60.0), (185, 60.0));
+        let id = lib.scan(&[&[f1, r1, f2, r2]]).remove(0);
+        lib.timelapse(&id, "front", &[(0.0, 180.0, 16), (360.2, 420.2, 16)]);
+        lib.timelapse(&id, "rear", &[(180.0, 360.2, 16), (420.2, 480.2, 16)]);
+        lib.route(&id, &[10.0, 190.0, 370.2]);
+        let mut joined = trip(lib.dir.path(), &[f1, f2]);
+        for (clip, rear) in joined.segments.iter_mut().zip([r1, r2]) {
+            clip.channels.extend(trip(lib.dir.path(), &[rear]).segments.remove(0).channels);
+        }
+        let front = joined.segments[0].id.to_string();
+        let rear = trip(lib.dir.path(), &[r1]).segments[0].id.to_string();
+        let mut conn = lib.db.lock().unwrap();
+        for (clip, name) in [(&front, "both"), (&rear, "both"), (&rear, "crash")] {
+            crate::db::tags::insert_user_tag_for_segments(&mut conn, std::slice::from_ref(clip), name, None).unwrap();
+        }
+        // What a scan said about the rear camera's clip isn't true for both.
+        conn.execute(
+            "INSERT INTO tags (segment_id, name, category, source, scan_id, created_ms)
+             VALUES (?1, 'silent', 'c', 'system', 's', 0)",
+            [&rear],
+        )
+        .unwrap();
+
+        let shown = persist_and_gc(&mut conn, &[joined], 9000, lib.dir.path()).unwrap();
+        assert_eq!(shown[0].id.to_string(), id);
+        let mut names: Vec<String> = crate::db::tags::tags_for_segment(&conn, &front)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        names.sort();
+        assert_eq!(names, ["both", "crash"]);
+        // Otherwise they could never be made again.
+        assert!(!crate::timelapse::coverage::may_hold_only_copy(&conn, &id).unwrap());
+        drop(conn);
+
+        assert_eq!(lib.count("SELECT count(*) FROM segments"), 2);
+        assert_eq!(lib.count("SELECT count(*) FROM tags"), 2);
+        for (_, file, curve) in lib.timelapses() {
+            let curve: Vec<_> = curve.iter().map(|c| (c.0.round(), c.1.round(), c.2)).collect();
+            assert_eq!(curve, [(0.0, 180.0, 16), (180.0, 240.0, 16)], "{file}");
+        }
+        // The rear clip's points are for the same moments as the front's.
+        let at: Vec<f64> = lib.routes(&id).iter().map(|p| p.0.round()).collect();
+        assert_eq!(at, [10.0, 190.0]);
     }
 }

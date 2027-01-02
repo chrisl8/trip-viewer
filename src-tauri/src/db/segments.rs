@@ -110,7 +110,7 @@ fn absolutize_stored(stored: &str, archive_root: &Path) -> String {
 /// the archive root — happens during scans of folders outside the
 /// active archive, which we accept rather than reject so the scanner
 /// stays usable while PR 3 wires up explicit archive switching.
-fn relativize_for_storage(absolute: &str, archive_root: &Path) -> String {
+pub(super) fn relativize_for_storage(absolute: &str, archive_root: &Path) -> String {
     if absolute.is_empty() {
         return String::new();
     }
@@ -448,7 +448,8 @@ pub fn persist_and_gc(
 ) -> Result<Vec<Trip>, AppError> {
     let tx = conn.transaction()?;
     let previous_gps_members = gps_memberships(&tx)?;
-    let before = trip_changes::Before::load(&tx)?;
+    let mut before = trip_changes::Before::load(&tx)?;
+    before.find_joined(&tx, trips, archive_root)?;
     trip_changes::keep_ids(&tx, &before, trips, scan_started_ms)?;
 
     // Apply user merges before persisting. A merge directive says
@@ -540,6 +541,8 @@ pub fn persist_and_gc(
             )?;
         }
     }
+
+    before.hand_over_tags(&tx)?;
 
     // GC: delete tags first (no FK cascade in sqlite without explicit pragma
     // on each connection), then segments, then trips. Trips referenced by

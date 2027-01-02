@@ -251,6 +251,21 @@ mod tests {
     }
 
     #[test]
+    fn viofo_cameras_named_5_seconds_apart_are_imported_together() {
+        let selected = [
+            "DCIM/MOVIE/2025_0706_201000_001F.MP4",
+            "DCIM/MOVIE/2025_0706_201005_002R.MP4",
+            "DCIM/RO/2025_0706_201300_003F.MP4",
+            "DCIM/RO/2025_0706_201305_004R.MP4",
+            "DCIM/MOVIE/2025_0706_201600_005F.MP4",
+            "DCIM/MOVIE/2025_0706_201605_006R.MP4",
+        ];
+        let mut files = selected.to_vec();
+        files.push("DCIM/MOVIE/2025_0706_201900_007F.MP4");
+        check(&files, &selected);
+    }
+
+    #[test]
     fn gm_avi_and_mp4_events_include_protected_parking_events() {
         check(
             &[

@@ -104,7 +104,7 @@ Trip Viewer is a **Tauri v2** desktop app: Rust backend (`src-tauri/src/`) commu
 
 ### Rust backend module map
 
-- **`scan/`** — folder scanner. Parses Wolf Box filenames (`YYYY_MM_DD_HHMMSS_EE_C.MP4`), fuzzy-matches triplets within a 3-second window, merges segments into trips with a 120s gap threshold. Uses `rayon` for parallel metadata probing.
+- **`scan/`** — folder scanner. Parses Wolf Box filenames (`YYYY_MM_DD_HHMMSS_EE_C.MP4`), fuzzy-matches triplets within a 3-second window (5 for VIOFO, see `fuzzy_window_s`), merges segments into trips with a 120s gap threshold. Uses `rayon` for parallel metadata probing.
 - **`gps/`** — custom binary parser for the **ShenShu MetaData format** used by Wolf Box firmware. This was reverse-engineered — no upstream spec exists. Decodes NMEA DDMM.MMMM coordinates from the `gpmd` track. Other brands have their own decoders here. Read clips through `extract_for_kind` / `extract_clips`, which use the per-clip cache in `cache.rs` (`<archive>/.tripviewer/gps_cache.db`, safe to delete); bump `CACHE_VERSION` or `GPS_PARSER_VERSION` when a decoder's output changes. `trip_gps` in the main database is not a cache: it can be the only copy once originals are deleted.
 - **`metadata/`** — MP4 probe using the `mp4` crate (pure Rust, **no ffprobe dependency** — this is a locked decision, see DESIGN.md). Scans reuse results from `cache.rs` (`<archive>/.tripviewer/metadata_cache.db`, safe to delete); bump its `PROBE_VERSION` when the probe's output changes.
 - **`import/`** — SD card import pipeline (11 submodules). **Safety-critical**: files are SHA-256 hashed during copy, re-hashed on the destination, and the source is only wiped after every file is verified. See "Import pipeline invariants" below.

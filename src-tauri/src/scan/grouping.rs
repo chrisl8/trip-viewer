@@ -20,6 +20,17 @@ pub const ASSUMED_SEGMENT_DURATION_S: f64 = 180.0;
 /// the same `group_key` are already considered a segment, but if two
 /// segments share a key within this window we merge them.
 pub const SEGMENT_FUZZY_WINDOW_S: i64 = 3;
+/// A VIOFO A129 Duo names its front and rear files up to 5 seconds apart,
+/// although the videos start at nearly the same moment (PR #21).
+const VIOFO_FUZZY_WINDOW_S: i64 = 5;
+
+/// How far apart the names of one recording's files can be, in seconds.
+pub(crate) fn fuzzy_window_s(camera: naming::CameraKind) -> i64 {
+    match camera {
+        naming::CameraKind::Viofo => VIOFO_FUZZY_WINDOW_S,
+        _ => SEGMENT_FUZZY_WINDOW_S,
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct GroupingInput {
@@ -58,7 +69,7 @@ pub fn group(
         segments.push((make_segment(bucket, archive_root), mode));
     }
 
-    // Merge segments whose start times are within SEGMENT_FUZZY_WINDOW_S
+    // Merge segments whose start times are within `fuzzy_window_s`
     // and share an event_mode. This catches cases where two parsers
     // generated slightly different group_keys for what should be one segment
     // (e.g. filename clock skew pushing across a second boundary).
@@ -134,7 +145,7 @@ fn make_channel(item: GroupingInput) -> Channel {
 }
 
 /// Merge compatible segments whose start times are within
-/// `SEGMENT_FUZZY_WINDOW_S`, share `is_event`, **and have no overlapping
+/// `fuzzy_window_s`, share `is_event`, **and have no overlapping
 /// channel labels**. VIOFO additionally retains recording mode throughout the
 /// window search. This handles timestamp skew across channels from the
 /// same camera (Wolf Box's per-channel timestamps can drift by 1s) while
@@ -143,9 +154,10 @@ fn make_channel(item: GroupingInput) -> Channel {
 fn merge_fuzzy_neighbors(segments: Vec<(Segment, EventMode)>) -> Vec<Segment> {
     let mut out: Vec<(Segment, EventMode)> = Vec::with_capacity(segments.len());
     for (seg, mode) in segments {
+        let window_s = fuzzy_window_s(seg.camera_kind);
         let compatible = |(last, last_mode): &(Segment, EventMode)| {
             let within_window =
-                (seg.start_time - last.start_time).num_seconds().abs() <= SEGMENT_FUZZY_WINDOW_S;
+                (seg.start_time - last.start_time).num_seconds().abs() <= window_s;
             let same_event_mode = last.is_event == seg.is_event;
             let same_recording_mode =
                 seg.camera_kind != naming::CameraKind::Viofo || *last_mode == mode;
@@ -168,7 +180,7 @@ fn merge_fuzzy_neighbors(segments: Vec<(Segment, EventMode)>) -> Vec<Segment> {
                     (seg.start_time - out[*index].0.start_time)
                         .num_seconds()
                         .abs()
-                        <= SEGMENT_FUZZY_WINDOW_S
+                        <= window_s
                 })
                 .find(|index| compatible(&out[*index]))
         } else {
@@ -281,7 +293,7 @@ fn close_trip(segments: Vec<Segment>) -> Trip {
 /// front file, find its rear" case used by the timelapse encoder. We
 /// *cannot* just swap the channel letter in the filename: Wolf Box
 /// routinely records per-channel timestamps skewed by 1-2 seconds
-/// (the scanner tolerates this via `SEGMENT_FUZZY_WINDOW_S`), and a
+/// (the scanner tolerates this via `fuzzy_window_s`), and a
 /// naive string swap produces paths that don't exist when skew is
 /// present.
 ///
@@ -421,7 +433,7 @@ pub fn find_sibling_in_listing(
         let delta = (entry.parsed.start_time - anchor.start_time)
             .num_seconds()
             .abs();
-        if delta > SEGMENT_FUZZY_WINDOW_S {
+        if delta > fuzzy_window_s(anchor.camera_kind) {
             continue;
         }
         let rank = (naming::copy_number(&entry.path) != copy, delta);
@@ -534,6 +546,38 @@ mod tests {
             assert_eq!(segments[0].channels.len(), 2);
             assert_eq!(segments[0].is_event, is_event);
         }
+    }
+
+    #[test]
+    fn viofo_cameras_up_to_5_seconds_apart_are_one_clip() {
+        let paired = |a: &str, b: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let inputs: Vec<GroupingInput> = [a, b]
+                .iter()
+                .map(|name| {
+                    let path = dir.path().join(name);
+                    std::fs::write(&path, []).unwrap();
+                    GroupingInput { parsed: naming::parse(name).unwrap(), path }
+                })
+                .collect();
+            // Timelapses and deletes look for the other camera's file this way.
+            let other = &inputs[1];
+            let found = find_sibling_file(&inputs[0].path, &other.parsed.channel_label).unwrap();
+            let found = found.as_ref() == Some(&other.path);
+            let trips = group(inputs, DEFAULT_TRIP_GAP_SECONDS, dir.path()).trips;
+            let grouped = trips.iter().map(|t| t.segments.len()).sum::<usize>() == 1;
+            assert_eq!(grouped, found, "{a} {b}");
+            grouped
+        };
+        assert!(paired("2026_1123_104311_003F.MP4", "2026_1123_104316_004R.MP4"));
+        assert!(paired("2026_1123_104316_004F.MP4", "2026_1123_104311_003R.MP4"));
+        // In parking mode, the rear camera can come first.
+        assert!(paired("2026_1123_104311_029PR.MP4", "2026_1123_104316_030PF.MP4"));
+        assert!(!paired("2026_1123_104311_003F.MP4", "2026_1123_104317_004R.MP4"));
+        assert!(!paired("2026_1123_104311_003F.MP4", "2026_1123_104316_004PR.MP4"));
+        // Other cameras are more exact.
+        assert!(paired("2026_03_22_164128_02_F.MP4", "2026_03_22_164131_02_R.MP4"));
+        assert!(!paired("2026_03_22_164128_02_F.MP4", "2026_03_22_164132_02_R.MP4"));
     }
 
     #[test]

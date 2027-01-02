@@ -17,7 +17,7 @@ use serde::Serialize;
 use crate::db::timelapse_jobs::STATUS_DONE;
 use crate::error::AppError;
 use crate::scan::grouping::{
-    camera_folders, find_sibling_in_listing, read_camera_listing, ListingEntry, SEGMENT_FUZZY_WINDOW_S,
+    camera_folders, find_sibling_in_listing, fuzzy_window_s, read_camera_listing, ListingEntry,
 };
 use crate::scan::naming;
 use crate::timelapse::speed_curve::deserialize_curve;
@@ -314,7 +314,7 @@ fn nearby_files<'a>(master: &Path, listings: &'a mut Listings) -> &'a [ListingEn
         Some(listing)
     });
     let Some(listing) = listing else { return &[] };
-    let window = chrono::Duration::seconds(SEGMENT_FUZZY_WINDOW_S);
+    let window = chrono::Duration::seconds(fuzzy_window_s(anchor.camera_kind));
     let from = listing.partition_point(|e| e.parsed.start_time < anchor.start_time - window);
     let to = listing.partition_point(|e| e.parsed.start_time <= anchor.start_time + window);
     &listing[from..to]
@@ -586,6 +586,23 @@ mod tests {
             assert_eq!(assess(&conn, &a, "t").missing.len(), 3, "{rear}");
             assert!(!check(&conn, &a, &["t"], false), "{rear}");
         }
+    }
+
+    #[test]
+    fn a_viofo_rear_file_named_5_seconds_later_is_expected() {
+        let db = open_in_memory().unwrap();
+        let conn = db.lock().unwrap();
+        let a = TestArchive::new();
+        a.add_trip(&conn, "T1", 10, "F");
+        let pair = ["2026_0809_100100_003F.MP4", "2026_0809_100105_004R.MP4"];
+        a.add_clip(&conn, "T1", 1, &pair);
+        a.add_all_done(&conn, "T1", "F");
+        a.set_shown(&conn, "T1", "F", &[(0.0, 120.0)]);
+
+        let c = assess(&conn, &a, "T1");
+        assert_eq!(c.missing.len(), TIERS.len());
+        assert!(c.missing.iter().all(|m| m.channel == Channel::Rear));
+        assert!(!check(&conn, &a, &["T1"], false));
     }
 
     #[test]
