@@ -56,6 +56,12 @@ Work on 6 and 8 together, because they probably affect each other. This is step 
 - **What happens:** previews that v0.8.0 and earlier imported (`…F_1.MP4`, about 27 MB each) are hidden, but still take up space, and deleting their trip doesn't remove them. The user has to delete them by hand.
 - **How sure:** known since the fix in v0.8.1. It affects handras1 (issue #11), who reported the previews.
 
+### 27. An export of several recordings can leave out the first one
+- **What happens:** if the recordings have B-frames (pictures stored out of order), the export starts with the second recording. With a keyframe every second, only up to a second is missing. Nothing warns about it.
+- **How sure:** reproduced with ffmpeg alone, versions 8.0.1 and 8.1.4. The second one is in our Flatpak. Version 9.1 is fine. Only clips made or converted with ffmpeg are affected: none of the camera originals we have use B-frames.
+- **Where:** `build_args` in `src-tauri/src/export/layout.rs` seeks with `-ss` in a list of files. Without `-ss`, the same list is read correctly. To try it: two clips from `libx264` with its default settings, in a concat list, read with `-ss 0`.
+- **Not checked:** timelapses, which also join recordings.
+
 ## Fourth: small things, mostly quick
 
 ### 15. Folder import refusals start with "internal error:"
@@ -99,4 +105,5 @@ Work on 6 and 8 together, because they probably affect each other. This is step 
 
 They affect v0.10.2 and earlier:
 
+- In an exported clip, a camera whose recording ended early kept showing its last picture. Cameras could also be out of step if the clip started after that end, or if the front recording was the short one. The missing part is now empty, and a message says so.
 - "Make videos again" didn't say which AVI files failed, or why (issue #7). Now the dialog lists them with the reason, and `.logs/dashcam-<date>-videos.log` has every file. If no video is too short but some AVIs have none, Manage now offers "Make missing videos…". Tell supett when it's released.
