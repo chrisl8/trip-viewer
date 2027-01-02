@@ -1,7 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { open } from "@tauri-apps/plugin-dialog";
-import { oneFileWindow } from "../utils/oneFileWindow";
+import { pickProgram } from "./dialog";
 
 export type TimelapseTier = "8x" | "16x" | "60x";
 export type TimelapseChannel = "F" | "I" | "R" | "ML" | "MR";
@@ -167,25 +166,9 @@ export function countOrphanTimelapseFiles(): Promise<number> {
 }
 
 
-/**
- * File-picker for the ffmpeg binary. Filters to .exe on Windows; Unix
- * systems allow any file since the binary has no extension. Returns
- * the selected absolute path or null if the user cancelled.
- */
-export async function pickFfmpegBinary(): Promise<string | null> {
-  const isWindows = navigator.userAgent.toLowerCase().includes("windows");
-  const selected = await oneFileWindow(() =>
-    open({
-      multiple: false,
-      directory: false,
-      title: "Locate your ffmpeg executable",
-      filters: isWindows
-        ? [{ name: "Executable", extensions: ["exe"] }]
-        : undefined,
-    }),
-  );
-  if (typeof selected === "string") return selected;
-  return null;
+/** Resolves null if the user cancels. */
+export function pickFfmpegBinary(): Promise<string | null> {
+  return pickProgram("Locate your ffmpeg executable");
 }
 
 // ── Event listeners ────────────────────────────────────────────────────

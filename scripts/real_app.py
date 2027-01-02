@@ -197,6 +197,12 @@ class Browser:
         if not wait_until(True):
             sys.exit(f"the window '{title}' didn't open")
         time.sleep(1)  # It selects its suggested name a moment later.
+        # Otherwise the desktop may show it behind the app.
+        parent = subprocess.run(
+            ["xprop", "-id", windows()[-1], "WM_TRANSIENT_FOR"], stdout=subprocess.PIPE, text=True
+        ).stdout
+        if "window id" not in parent:
+            sys.exit(f"the window '{title}' doesn't belong to the app's window")
         for _ in range(3):
             # A Flatpak's is from another program, and may not get the keyboard.
             subprocess.run(["xdotool", "windowfocus", "--sync", windows()[-1]], check=True)
@@ -375,7 +381,7 @@ def install_flatpak(bundle, folder):
 def build(app=None):
     """The app to test: the one given, or a new build of this checkout. An
     AppImage or a Flatpak works too."""
-    for tool in ("kwin_wayland", "WebKitWebDriver", "dbus-run-session", "xdotool", "ffprobe"):
+    for tool in ("kwin_wayland", "WebKitWebDriver", "dbus-run-session", "xdotool", "xprop", "ffprobe"):
         if not shutil.which(tool):
             sys.exit(f"{tool} is missing")
     if not app:

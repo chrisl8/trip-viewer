@@ -6,6 +6,7 @@ mod db;
 mod deletion;
 mod error;
 mod export;
+mod file_window;
 mod flatpak;
 pub mod gps;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -296,6 +297,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            file_window::choose_path,
             archive::open_archive,
             archive::close_archive,
             archive::current_archive,

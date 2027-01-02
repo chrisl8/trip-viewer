@@ -124,6 +124,7 @@ Trip Viewer is a **Tauri v2** desktop app: Rust backend (`src-tauri/src/`) commu
 - **`window_size.rs`** — saves and restores the window's size on Linux. The window-state plugin does it elsewhere; on Wayland its size includes the title bar and shadow, so the window grew at every launch.
 - **`speed_unit.rs`** — km/h or mph. "Automatic" follows the region in the system's locale, not its language, and stays with mph when there is no region.
 - **`flatpak.rs`** — what differs inside a Flatpak (built by `flatpak/build.sh`): no self-update, ffmpeg from the runtime, trash through the desktop. Always delete with `flatpak::move_to_trash`, never `trash::delete`.
+- **`file_window.rs`** — the system's folder and file windows on Linux. The dialog plugin's can end up behind the app there, and crash a Flatpak. The page opens all of them through `src/ipc/dialog.ts`, which uses the plugin on Windows and macOS.
 - **`outside_program.rs`** — starts ffmpeg and every other program that isn't part of the app, without the library paths an AppImage sets, and without a console window on Windows. Always use its `command`, never `Command::new`. The page opens links with its `open_link`, not the opener plugin.
 - **`error.rs`** — `AppError` enum with `thiserror`; implements `Serialize` for automatic JSON conversion to the frontend.
 
