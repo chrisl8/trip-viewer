@@ -17,6 +17,8 @@ export function RemakeVideosDialog({ avis, onClose }: Props) {
   const [todo] = useState(avis);
   const [done, setDone] = useState<number | null>(null);
   const [result, setResult] = useState<string | null>(null);
+  const [failed, setFailed] = useState<{ name: string; reason: string }[]>([]);
+  const [logPath, setLogPath] = useState<string | null>(null);
   const stop = useRef(false);
   const made = useRef(0);
   const busy = done !== null && result === null;
@@ -48,28 +50,30 @@ export function RemakeVideosDialog({ avis, onClose }: Props) {
   });
 
   async function run() {
-    let unusable = 0;
-    const errors: string[] = [];
+    const failures: typeof failed = [];
     setDone(0);
     for (const [i, avi] of todo.entries()) {
       if (stop.current) break;
       try {
-        const outcome = await remakeAviVideo(avi.name);
-        if (outcome === "made") made.current++;
-        else if (outcome === "unusable") unusable++;
+        const report = await remakeAviVideo(avi.name);
+        if (report.outcome === "made") made.current++;
+        if (report.reason) failures.push({ name: avi.name, reason: report.reason });
+        if (report.logPath) setLogPath(report.logPath);
       } catch (e) {
-        errors.push(e instanceof Error ? e.message : String(e));
+        failures.push({
+          name: avi.name,
+          reason: e instanceof Error ? e.message : String(e),
+        });
       }
       setDone(i + 1);
     }
+    setFailed(failures);
     setResult(
       [
         `${plural(made.current, "video")} made.`,
         stop.current && "You stopped before the rest.",
-        unusable > 0 &&
-          `${plural(unusable, "AVI file")} can't be made into a video, because too much of the recording is damaged or missing.`,
-        errors.length > 0 &&
-          `${plural(errors.length, "video")} couldn't be made: ${errors[0]}`,
+        failures.length > 0 &&
+          `${plural(failures.length, "AVI file")} couldn't be made into a video. Each one is listed below with the reason, and is still in "AVI originals".`,
         made.current > 0 &&
           "If you already made timelapses of these trips, rebuild them in the Timelapse tab.",
       ]
@@ -78,7 +82,7 @@ export function RemakeVideosDialog({ avis, onClose }: Props) {
     );
   }
 
-  const title = "Make videos again?";
+  const title = short > 0 ? "Make videos again?" : "Make missing videos?";
   return createPortal(
     <div
       className="fixed inset-0 z-40 flex items-center justify-center bg-black/60"
@@ -91,15 +95,18 @@ export function RemakeVideosDialog({ avis, onClose }: Props) {
         className="flex max-h-[90vh] w-[30rem] flex-col gap-3 overflow-y-auto rounded-md border border-neutral-700 bg-neutral-900 p-4 text-sm text-neutral-300"
       >
         <h2 className="text-base font-semibold text-neutral-100">{title}</h2>
-        <p>
-          Trip Viewer makes {plural(short, "video")} again from the AVI files,
-          with everything that can be saved. Each old video is replaced only
-          after its new one is finished and checked.
-        </p>
+        {short > 0 && (
+          <p>
+            Trip Viewer makes {plural(short, "video")} again from the AVI files,
+            with everything that can be saved. Each old video is replaced only
+            after its new one is finished and checked.
+          </p>
+        )}
         {without > 0 && (
           <p>
-            It also tries {plural(without, "AVI file")} that{" "}
-            {without === 1 ? "has" : "have"} no video yet.
+            {short > 0 ? "It also tries" : "Trip Viewer tries"}{" "}
+            {plural(without, "AVI file")} that {without === 1 ? "has" : "have"}{" "}
+            no video yet. If one can&apos;t be made, you&apos;ll see why.
           </p>
         )}
         <p className="text-xs text-neutral-500">
@@ -109,6 +116,24 @@ export function RemakeVideosDialog({ avis, onClose }: Props) {
         {result && (
           <p className="rounded-md bg-neutral-800 px-2 py-2 text-xs text-neutral-200">
             {result}
+          </p>
+        )}
+        {failed.length > 0 && (
+          <ul
+            aria-label="AVI files without a new video"
+            className="max-h-48 shrink-0 select-text overflow-y-auto rounded-md bg-neutral-800 px-2 py-2 text-xs"
+          >
+            {failed.map((f) => (
+              <li key={f.name} className="mb-2 last:mb-0">
+                <div className="break-all text-neutral-200">{f.name}</div>
+                <div className="text-neutral-400">{f.reason}</div>
+              </li>
+            ))}
+          </ul>
+        )}
+        {result && logPath && (
+          <p className="select-text break-all text-xs text-neutral-500">
+            Log: {logPath}
           </p>
         )}
         <div className="flex items-center justify-end gap-2">

@@ -17,8 +17,10 @@ describe("AVI originals", () => {
     expect(removableAvis([good, short, none])).toEqual([good]);
   });
 
-  it("also tries AVIs without a video, but only if there are short ones", () => {
+  it("also tries AVIs without a video", () => {
     expect(avisToRemake([good, short, none])).toEqual([short, none]);
-    expect(avisToRemake([good, none])).toEqual([]);
+    // So that the user can see again why they have none.
+    expect(avisToRemake([good, none])).toEqual([none]);
+    expect(avisToRemake([good])).toEqual([]);
   });
 });

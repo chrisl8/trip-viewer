@@ -2,7 +2,7 @@
 
 Every bug we know of that isn't fixed, in the order to fix them. Last checked against the code on 2026-12-31 (`4d5f3cf`). Features and bigger playback work are in [ROADMAP.md](ROADMAP.md).
 
-When you fix one, delete its entry and say so in the commit. Add new ones here, not in a separate list. Don't renumber: other notes may point to the numbers. Numbers 2 to 5, 7, 14 and 21 to 24 are fixed.
+When you fix one, delete its entry and say so in the commit. Add new ones here, not in a separate list. Don't renumber: other notes may point to the numbers. Numbers 2 to 5, 7, 14, 21 to 24 and 26 are fixed.
 
 **How sure we are** is part of each entry: *reproduced* means it was seen here, *from the code* means nobody has triggered it yet, *reported* means only a user has seen it.
 
@@ -56,6 +56,12 @@ Work on 6 and 8 together, because they probably affect each other. This is step 
 - **What happens:** previews that v0.8.0 and earlier imported (`…F_1.MP4`, about 27 MB each) are hidden, but still take up space, and deleting their trip doesn't remove them. The user has to delete them by hand.
 - **How sure:** known since the fix in v0.8.1. It affects handras1 (issue #11), who reported the previews.
 
+### 27. An export of several recordings can leave out the first one
+- **What happens:** if the recordings have B-frames (pictures stored out of order), the export starts with the second recording. With a keyframe every second, only up to a second is missing. Nothing warns about it.
+- **How sure:** reproduced with ffmpeg alone, versions 8.0.1 and 8.1.4. The second one is in our Flatpak. Version 9.1 is fine. Only clips made or converted with ffmpeg are affected: none of the camera originals we have use B-frames.
+- **Where:** `build_args` in `src-tauri/src/export/layout.rs` seeks with `-ss` in a list of files. Without `-ss`, the same list is read correctly. To try it: two clips from `libx264` with its default settings, in a concat list, read with `-ss 0`.
+- **Not checked:** timelapses, which also join recordings.
+
 ## Fourth: small things, mostly quick
 
 ### 15. Folder import refusals start with "internal error:"
@@ -77,11 +83,6 @@ Work on 6 and 8 together, because they probably affect each other. This is step 
 ### 20. Upgrading Tauri doesn't start the updater check
 - **What happens:** `verify-dry-run.yml` doesn't watch `package-lock.json`, so after an upgrade it has to be started by hand.
 
-### 26. "Make videos again" doesn't say which videos failed, or why (issue #7)
-- **What happens:** it only shows how many videos it made and how many it couldn't. Nothing is written to `.logs`, so the user can't find the failed ones.
-- **How sure:** reported by supett (49 made, 8 not), and confirmed in the code: `remake` in `src-tauri/src/avi_originals.rs` throws the converter's reason away and returns `Unusable`.
-- **Fix:** write a log as imports do (`import/logger.rs`), with every file and the reason.
-
 ### 25. Jumping to another clip while the next one loads stops playback
 - **What happens:** when one clip has just ended and the next is still loading, a click on the timeline in a third clip loads that clip, but doesn't play it. Clicking Play helps.
 - **How sure:** seen once, with four copies of the app running at the same time. The playback details show both clips loading and no "Play" after that. Older than v0.10.2.
@@ -102,4 +103,7 @@ Work on 6 and 8 together, because they probably affect each other. This is step 
 
 ## Fixed on `main`, not released yet
 
-Nothing at the moment.
+They affect v0.10.2 and earlier:
+
+- In an exported clip, a camera whose recording ended early kept showing its last picture. Cameras could also be out of step if the clip started after that end, or if the front recording was the short one. The missing part is now empty, and a message says so.
+- "Make videos again" didn't say which AVI files failed, or why (issue #7). Now the dialog lists them with the reason, and `.logs/dashcam-<date>-videos.log` has every file. If no video is too short but some AVIs have none, Manage now offers "Make missing videos…". Tell supett when it's released.

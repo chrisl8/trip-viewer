@@ -19,6 +19,7 @@ use crate::avi::{self, source, source_hash};
 use crate::deletion::{ensure_archive_reachable, TrashFn};
 use crate::error::AppError;
 use crate::import::hasher::hash_file;
+use crate::import::logger;
 use crate::scan::naming::split_copy_number;
 
 /// AVIs go here, unchanged. Not scanned, since the player can't show them.
@@ -41,15 +42,24 @@ fn looks_too_short(video: u64, avi: u64) -> bool {
     avi.saturating_sub(video) > (avi / 20).min(500_000)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Remade {
+#[derive(Debug, PartialEq, Eq)]
+enum Remade {
     /// The library has a new video of this AVI.
     Made,
     /// It has a good one already.
     NotNeeded,
-    /// Nothing in the AVI can be played. An old video stays.
-    Unusable,
+    /// Nothing in the AVI can be played, and why. An old video stays.
+    Unusable(String),
+}
+
+/// What happened to one AVI, for the page.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemakeReport {
+    outcome: &'static str,
+    /// Why there is no new video, if there should be one.
+    reason: Option<String>,
+    log_path: Option<PathBuf>,
 }
 
 struct Entry {
@@ -213,7 +223,7 @@ fn remake(name: &str, root: &Path) -> Result<Remade, AppError> {
         Ok(_) => {}
         // The converter's own refusals. Anything else, such as a full disk, is
         // an error.
-        Err(AppError::Internal(_)) => return Ok(Remade::Unusable),
+        Err(AppError::Internal(why)) => return Ok(Remade::Unusable(why)),
         Err(e) => return Err(e),
     }
     let result = match old {
@@ -225,6 +235,24 @@ fn remake(name: &str, root: &Path) -> Result<Remade, AppError> {
     }
     result?;
     Ok(Remade::Made)
+}
+
+fn remake_and_log(name: &str, root: &Path) -> Result<RemakeReport, AppError> {
+    // Without its drive, this would make a log in the empty folder left behind.
+    ensure_archive_reachable(root)?;
+    let (outcome, reason) = match remake(name, root) {
+        Ok(Remade::Made) => ("made", None),
+        Ok(Remade::NotNeeded) => ("notNeeded", None),
+        Ok(Remade::Unusable(why)) => ("unusable", Some(why)),
+        Err(e) => ("failed", Some(e.to_string())),
+    };
+    let (level, text) = match &reason {
+        Some(why) => ("ERROR", why.as_str()),
+        None if outcome == "made" => ("INFO", "video made"),
+        None => ("INFO", "already has a good video"),
+    };
+    let log_path = logger::append(&root.join(".logs"), "videos", level, &format!("{name}: {text}"));
+    Ok(RemakeReport { outcome, reason, log_path: log_path.ok() })
 }
 
 fn free_name(videos: &Path, base: &str) -> std::io::Result<PathBuf> {
@@ -283,8 +311,8 @@ pub async fn remove_avi_original(name: String, slot: State<'_, ArchiveSlot>) -> 
 
 /// One at a time, like `remove_avi_original`.
 #[tauri::command]
-pub async fn remake_avi_video(name: String, slot: State<'_, ArchiveSlot>) -> Result<Remade, AppError> {
-    remake(&name, require_db(&slot)?.archive_root())
+pub async fn remake_avi_video(name: String, slot: State<'_, ArchiveSlot>) -> Result<RemakeReport, AppError> {
+    remake_and_log(&name, require_db(&slot)?.archive_root())
 }
 
 #[cfg(test)]
@@ -403,9 +431,59 @@ pub(crate) mod tests {
         avi::convert(&start, &hash_file(&avi).unwrap(), &video).unwrap();
         mark_old(&video);
         let before = fs::read(&video).unwrap();
-        assert_eq!(remake(&name, root).unwrap(), Remade::Unusable);
+        assert!(matches!(remake(&name, root).unwrap(), Remade::Unusable(_)));
         assert_eq!(fs::read(&video).unwrap(), before);
         assert_eq!(fs::read_dir(root.join("Videos")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn the_log_says_which_videos_failed_and_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let good = format!("{NAME}.avi");
+        add(root, &good, None, 1);
+        fs::write(root.join(AVI_FOLDER).join("bad.avi"), b"damaged").unwrap();
+
+        let made = remake_and_log(&good, root).unwrap();
+        assert_eq!((made.outcome, &made.reason), ("made", &None));
+        let bad = remake_and_log("bad.avi", root).unwrap();
+        assert_eq!(bad.outcome, "unusable");
+        let reason = bad.reason.unwrap();
+        assert!(reason.starts_with("This AVI can't be converted: "), "{reason}");
+
+        let path = bad.log_path.unwrap();
+        assert_eq!(Some(&path), made.log_path.as_ref());
+        assert_eq!(path.parent(), Some(root.join(".logs").as_path()));
+        let log = fs::read_to_string(path).unwrap();
+        let lines: Vec<_> = log.lines().collect();
+        assert_eq!(lines.len(), 2, "{log}");
+        assert!(lines[0].ends_with(&format!("[INFO] {good}: video made")), "{log}");
+        assert!(lines[1].ends_with(&format!("[ERROR] bad.avi: {reason}")), "{log}");
+    }
+
+    #[test]
+    fn the_log_has_other_errors_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let name = format!("{NAME}.avi");
+        add(root, &name, None, 1);
+        fs::remove_dir(root.join("Videos")).unwrap();
+        fs::write(root.join("Videos"), b"not a folder").unwrap();
+        let report = remake_and_log(&name, root).unwrap();
+        assert_eq!(report.outcome, "failed");
+        let log = fs::read_to_string(report.log_path.unwrap()).unwrap();
+        assert!(log.contains(&report.reason.unwrap()), "{log}");
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_written_does_not_stop_the_video() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let name = format!("{NAME}.avi");
+        add(root, &name, None, 1);
+        fs::write(root.join(".logs"), b"not a folder").unwrap();
+        let report = remake_and_log(&name, root).unwrap();
+        assert_eq!((report.outcome, report.log_path), ("made", None));
     }
 
     #[test]

@@ -5,6 +5,20 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+fn line(level: &str, msg: &str) -> String {
+    format!("{} [{level}] {msg}", Local::now().format("%Y-%m-%dT%H:%M:%S%.3f"))
+}
+
+/// Adds one line to today's `dashcam-YYYY-MM-DD-<topic>.log`, for work that
+/// isn't an import. `ImportLogger::rotate` removes these logs too.
+pub(crate) fn append(logs_dir: &Path, topic: &str, level: &str, msg: &str) -> std::io::Result<PathBuf> {
+    fs::create_dir_all(logs_dir)?;
+    let path = logs_dir.join(format!("dashcam-{}-{topic}.log", Local::now().format("%Y-%m-%d")));
+    let mut file = File::options().create(true).append(true).open(&path)?;
+    writeln!(file, "{}", line(level, msg))?;
+    Ok(path)
+}
+
 pub(crate) struct ImportLogger {
     writer: BufWriter<File>,
     path: PathBuf,
@@ -50,8 +64,7 @@ impl ImportLogger {
     }
 
     fn write_line(&mut self, level: &str, msg: &str) {
-        let ts = Local::now().format("%Y-%m-%dT%H:%M:%S%.3f");
-        let _ = writeln!(self.writer, "{ts} [{level}] {msg}");
+        let _ = writeln!(self.writer, "{}", line(level, msg));
     }
 
     /// Delete logs older than `max_age` from the logs directory.
